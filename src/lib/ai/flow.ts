@@ -288,6 +288,53 @@ interface Section {
   paragraphs: string[];
 }
 
+/**
+ * Deterministic last-resort condensation for a raw section the model returned
+ * over its measured frame budget. Removes the shortest whole sentence that
+ * clears the excess so the result lands just under the cap and stays inside
+ * the section's fill window (dropping a long sentence can undershoot the
+ * minimum and leave the page underfull, which fails acceptance just like
+ * overflow). A word-boundary cut happens only when whole sentences cannot
+ * reach the window; reading order is always preserved. The paginator still
+ * decides acceptance - this only guarantees the repair loop can converge
+ * instead of exhausting its repair budget on overlong revisions.
+ */
+export function condenseTextToCharBudget(text: string, maxChars: number, minChars = 0): string {
+  const normalized = text.trim().replace(/\r\n?/g, "\n");
+  if (normalized.length <= maxChars) return normalized;
+  const sentences = normalized
+    .split("\n")
+    .map((paragraph) => paragraph.trim())
+    .filter(Boolean)
+    .map((paragraph) => paragraph.split(/(?<=[.!?…])\s+/).filter(Boolean));
+  const render = () => sentences.map((group) => group.join(" ")).filter(Boolean).join("\n");
+  while (render().length > maxChars) {
+    const excess = render().length - maxChars;
+    let shortestSufficient: { p: number; s: number; len: number } | null = null;
+    let longest: { p: number; s: number; len: number } | null = null;
+    let count = 0;
+    for (let p = 0; p < sentences.length; p++) {
+      for (let s = 0; s < sentences[p].length; s++) {
+        count++;
+        const len = sentences[p][s].length;
+        if (len >= excess && (!shortestSufficient || len < shortestSufficient.len)) shortestSufficient = { p, s, len };
+        if (!longest || len > longest.len) longest = { p, s, len };
+      }
+    }
+    const pick = shortestSufficient ?? longest;
+    if (!pick || count <= 1) break;
+    sentences[pick.p].splice(pick.s, 1);
+  }
+  let condensed = render();
+  if (condensed.length > maxChars || condensed.length < minChars) {
+    const slice = normalized.slice(0, maxChars);
+    const cut = slice.lastIndexOf(" ");
+    const trimmed = (cut > 0 ? slice.slice(0, cut) : slice).trimEnd();
+    if (condensed.length > maxChars || trimmed.length > condensed.length) condensed = trimmed;
+  }
+  return condensed;
+}
+
 /** Map soft-wrapped lines back to source offsets without inventing newlines or spaces. */
 function wrappedLineEnds(paragraph: string, slot: AiTemplateSlot): number[] {
   const lines = measureTextBlock(paragraph, slot.box.width, styleOf(slot)).lines;

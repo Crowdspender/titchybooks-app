@@ -26,7 +26,7 @@ import {
   type ValidatePlanOptions,
 } from "./composer";
 import { normalizeContentPlan, parseContentPlan, parseContentRepair, type ContentPlan, type ContentRepair } from "./content-plan";
-import { interiorFlowPages, interiorFlowRepairTargets, interiorFlowSlotIds, interiorFlowWindow, paginatePlan, prepareAiBookLayout, type FlowWindow } from "./flow";
+import { condenseTextToCharBudget, interiorFlowPages, interiorFlowRepairTargets, interiorFlowSlotIds, interiorFlowWindow, paginatePlan, prepareAiBookLayout, type FlowWindow } from "./flow";
 import { applyPrintPalette, printSafetyIssues, selectPrintPalette } from "./print-palette";
 import { getOpenAIClient, getOpenAIModel } from "./client";
 import { AssetReferenceError } from "@/lib/assets/references";
@@ -412,6 +412,20 @@ async function repairContent(
   if (measuredTargets.length > 0 && targets.size === 0) return base;
   const targetPrompts = set.prompts.filter((slot) => targets.has(slot.id));
   if (targetPrompts.length === 0) return writeContent(concept, set);
+  // Flow slots are exempt from slot character caps (pagination repacks them),
+  // so the measured per-frame budget is the only length gate. Enforce it in
+  // code: models routinely return "condensed" sections still over the cap,
+  // which otherwise burns every repair attempt without converging. While text
+  // overflows, an "expand" target must not grow past its frame either.
+  const hasOverflow = feedback.some((issue) => issue.code === "flow-overflow");
+  const condenseBudget = measuredTargets.filter(
+    (target) => targets.has(target.slotId) && (target.action === "condense" || (hasOverflow && target.action === "expand")),
+  );
+  const charsOf = (plan: ContentPlan, slotId: string) =>
+    (plan.overrides.find((entry) => entry.templateElementId === slotId)?.text ?? "")
+      .trim().replace(/\r\n?/g, "\n").length;
+  const overruns = (plan: ContentPlan) =>
+    condenseBudget.filter((target) => charsOf(plan, target.slotId) > target.targetMaxChars);
   const system = bookRepairSystemPrompt();
   const user = bookRepairUserPrompt({
     concept,
@@ -424,6 +438,7 @@ async function repairContent(
     unchangedBodyChars: measuredTargets.filter((target) => !targets.has(target.slotId)).reduce((sum, target) => sum + target.currentChars, 0),
   });
   let lastError = "The AI returned an invalid repair.";
+  let lastSlotValid: ContentPlan | null = null;
   for (let attempt = 0; attempt <= PLAN_ATTEMPTS; attempt++) {
     const prompt =
       attempt === 0
@@ -440,9 +455,35 @@ async function repairContent(
       lastError = summarizeIssues(validation.issues);
       continue;
     }
+    lastSlotValid = merged;
+    const over = overruns(merged);
+    if (over.length > 0) {
+      lastError = over
+        .map((target) => `"${target.slotId}" must be at most ${target.targetMaxChars} characters; your revision has ${charsOf(merged, target.slotId)}. Condense that section further while preserving its facts.`)
+        .join(" ");
+      continue;
+    }
     return merged;
   }
-  throw new Error(`The AI could not repair the rejected pages: ${lastError}`);
+  // The model never met the measured budget: condense the overlong sections
+  // deterministically at sentence boundaries so the book can still be fit.
+  const fallbackBase = lastSlotValid ?? base;
+  const over = overruns(fallbackBase);
+  if (over.length === 0) {
+    throw new Error(`The AI could not repair the rejected pages: ${lastError}`);
+  }
+  const condensed: ContentPlan = {
+    ...fallbackBase,
+    overrides: fallbackBase.overrides.map((entry) => {
+      const target = over.find((candidate) => candidate.slotId === entry.templateElementId);
+      return target ? { ...entry, text: condenseTextToCharBudget(entry.text, target.targetMaxChars, target.targetMinChars) } : entry;
+    }),
+  };
+  const validation = validatePlanAgainstSlots(condensed, set.slots, set.validateOptions);
+  if (!validation.ok) {
+    throw new Error(`The AI could not repair the rejected pages: ${lastError}`);
+  }
+  return condensed;
 }
 
 async function runContentStage(job: ClaimedAiBookJob, state: PipelineState): Promise<StageResult> {

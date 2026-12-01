@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { PAGE_LABELS, type PageLabel } from '@/lib/constants';
 import { measureTextBlock, type TextStyle } from '@/lib/pdf/text-layout';
 import {
+  condenseTextToCharBudget,
   interiorFlowPages,
   interiorFlowRepairTargets,
   interiorFlowSlotIds,
@@ -748,5 +749,66 @@ describe('paginatePlan (guided Lora measurement)', () => {
     expectNoOverflow(result, manifest);
     const first = paginatePlan({ manifest, overrides });
     expect(first).toEqual(result);
+  });
+});
+
+describe('condenseTextToCharBudget', () => {
+  const section = [
+    'Around 895, Magyar groups settled in the Carpathian Basin among peoples already living there.',
+    'Their language became the foundation of Hungarian, and early rulers relied on alliances and warfare before building lasting institutions that outlived them.',
+    'Around 1000, Stephen I was crowned king.',
+  ].join('\n');
+
+  it('returns the text unchanged when it already fits the budget', () => {
+    expect(condenseTextToCharBudget(section, section.length)).toBe(section);
+    expect(condenseTextToCharBudget(`  ${section}  `, section.length + 10)).toBe(section);
+  });
+
+  it('removes the shortest sentence that clears the excess and keeps reading order', () => {
+    const budget = section.length - 20;
+    const condensed = condenseTextToCharBudget(section, budget);
+    expect(condensed.length).toBeLessThanOrEqual(budget);
+    // The short closing sentence clears a 20-character excess; the longer
+    // sentences survive in order so the result stays just under the cap.
+    expect(condensed).toContain('Around 895');
+    expect(condensed).toContain('foundation of Hungarian');
+    expect(condensed).not.toContain('Around 1000');
+    expect(condensed.length).toBeGreaterThanOrEqual(budget - 45);
+    for (const paragraph of condensed.split('\n')) {
+      expect(paragraph).toMatch(/[.!?…]$/);
+    }
+  });
+
+  it('keeps whole sentences when they land inside the fill window', () => {
+    const condensed = condenseTextToCharBudget(section, section.length - 20, section.length - 45);
+    expect(condensed.length).toBeGreaterThanOrEqual(section.length - 45);
+    expect(condensed.length).toBeLessThanOrEqual(section.length - 20);
+    for (const paragraph of condensed.split('\n')) {
+      expect(paragraph).toMatch(/[.!?…]$/);
+    }
+  });
+
+  it('falls back to a word-boundary cut when whole sentences undershoot the window minimum', () => {
+    const min = section.length - 30;
+    const max = section.length - 20;
+    const condensed = condenseTextToCharBudget(section, max, min);
+    expect(condensed.length).toBeGreaterThanOrEqual(min);
+    expect(condensed.length).toBeLessThanOrEqual(max);
+    expect(section.startsWith(condensed)).toBe(true);
+    expect(condensed.endsWith(' ')).toBe(false);
+  });
+
+  it('never returns an empty section', () => {
+    const condensed = condenseTextToCharBudget(section, 10);
+    expect(condensed.length).toBeGreaterThan(0);
+    expect(condensed.length).toBeLessThanOrEqual(10);
+  });
+
+  it('cuts a single overlong sentence at a word boundary', () => {
+    const single = 'word '.repeat(40).trim();
+    const condensed = condenseTextToCharBudget(single, 50);
+    expect(condensed.length).toBeLessThanOrEqual(50);
+    expect(condensed.endsWith(' ')).toBe(false);
+    expect(single.startsWith(condensed)).toBe(true);
   });
 });

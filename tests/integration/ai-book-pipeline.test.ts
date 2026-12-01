@@ -19,6 +19,8 @@ import { parseRenderSnapshot } from '@/lib/pdf/snapshot';
 const ai = vi.hoisted(() => ({
   texts: {} as Record<string, string>,
   flagged: false,
+  /** Explicit moderation categories; null derives { hate: flagged } instead. */
+  moderationCategories: null as Record<string, boolean> | null,
   /** Count of content-plan calls the stub provider has served. */
   calls: 0,
   /**
@@ -107,7 +109,12 @@ vi.mock('@/lib/ai/client', () => ({
         },
       },
     },
-    moderations: { create: async () => ({ results: [{ flagged: ai.flagged }] }) },
+    moderations: {
+      create: async () => {
+        const categories = ai.moderationCategories ?? { hate: ai.flagged };
+        return { results: [{ flagged: Object.values(categories).some(Boolean), categories }] };
+      },
+    },
   }),
 }));
 
@@ -197,6 +204,7 @@ let templateId: string;
 beforeEach(async () => {
   ai.texts = {};
   ai.flagged = false;
+  ai.moderationCategories = null;
   ai.calls = 0;
   ai.shortFirst = false;
   ai.recipeIndex = 0;
@@ -804,11 +812,11 @@ describe('autonomous AI book pipeline', () => {
     expect(await db.submission.count({ where: { userId: user.id, aiGenerated: true } })).toBe(0);
   });
 
-  it('fails terminally when an overlong manuscript cannot condense to fit the pages', async () => {
-    // Every interior body slot is far longer than the book can hold. Pagination
-    // fills all six pages and still has text left over (flow-overflow). The stub
-    // provider cannot condense it, so the repair budget exhausts and the job
-    // fails rather than composing a silently truncated book.
+  it('condenses an overlong manuscript deterministically and completes the book', async () => {
+    // Every interior body slot is far longer than the book can hold. The stub
+    // provider keeps returning the overlong text, so the server-side fallback
+    // must condense the sections to their measured budgets and finish the book
+    // rather than exhausting the repair budget on rejected revisions.
     const overlong = (
       'The lantern glows beside the window while the rain taps softly on the glass and ' +
       'the sea keeps its long patient breathing beyond the dunes all through the night. '
@@ -819,16 +827,19 @@ describe('autonomous AI book pipeline', () => {
     let stored;
     for (let attempt = 1; attempt <= 3; attempt++) {
       if (attempt > 1) await makeDue(jobId);
-      await processAiBookJob((await claimAiBookJob())!);
+      const claimed = await claimAiBookJob();
+      if (!claimed) break;
+      await processAiBookJob(claimed);
       stored = await db.aiBookJob.findUniqueOrThrow({ where: { id: jobId } });
+      if (stored.status !== 'QUEUED' && stored.status !== 'PROCESSING') break;
     }
 
-    expect(stored!.status).toBe('FAILED');
-    expect(stored!.errorMessage).toContain('could not be fit');
-    // The overflow was reported, never truncated into a composed book.
-    const flowOutput = stored!.stageOutput as unknown as StageOutput;
-    expect(flowOutput.flowIssues?.some((issue) => issue.code === 'flow-overflow')).toBe(true);
-    expect(await db.submission.count({ where: { userId: user.id, aiGenerated: true } })).toBe(0);
+    expect(stored!.status).toBe('COMPLETED');
+    const output = stored!.stageOutput as unknown as StageOutput;
+    expect(output.flowIssues ?? []).toEqual([]);
+    const bodies = output.manuscriptPlan!.overrides.filter((entry) => BODY_SLOT_IDS.includes(entry.templateElementId));
+    for (const entry of bodies) expect(entry.text.length).toBeLessThan(overlong.length);
+    expect(await db.submission.count({ where: { userId: user.id, aiGenerated: true } })).toBe(1);
   });
 
   it('fails terminally when no approved template with editable text exists', async () => {
@@ -852,6 +863,29 @@ describe('autonomous AI book pipeline', () => {
 
     const stored = await db.aiBookJob.findUniqueOrThrow({ where: { id: jobId } });
     // content-policy is a terminal check: the job fails and is not auto-approved.
+    expect(stored.status).toBe('FAILED');
+    const submission = await db.submission.findUniqueOrThrow({ where: { id: stored.submissionId! } });
+    expect(submission.status).toBe('PENDING');
+  });
+
+  it('approves factual history flagged only under non-graphic "violence"', async () => {
+    ai.moderationCategories = { violence: true };
+    const { jobId } = await enqueueAiBookJob(user.id, 'a history of key events', templateId);
+
+    await processAiBookJob((await claimAiBookJob())!);
+
+    const stored = await db.aiBookJob.findUniqueOrThrow({ where: { id: jobId } });
+    expect(stored.status).toBe('COMPLETED');
+    expect(stored.errorMessage).toBeNull();
+  });
+
+  it('still rejects graphic violence alongside the plain violence category', async () => {
+    ai.moderationCategories = { violence: true, 'violence/graphic': true };
+    const { jobId } = await enqueueAiBookJob(user.id, 'a graphic concept', templateId);
+
+    await processAiBookJob((await claimAiBookJob())!);
+
+    const stored = await db.aiBookJob.findUniqueOrThrow({ where: { id: jobId } });
     expect(stored.status).toBe('FAILED');
     const submission = await db.submission.findUniqueOrThrow({ where: { id: stored.submissionId! } });
     expect(submission.status).toBe('PENDING');

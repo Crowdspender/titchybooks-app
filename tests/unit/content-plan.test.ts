@@ -83,7 +83,8 @@ describe('content plan contract', () => {
     expect(prompt).toContain('greater than 688px and at most 730px');
     expect(prompt).toContain('Combined revised body estimate: 1980-2062');
     expect(prompt).toContain('not their current paginated destinations');
-    expect(prompt).toContain('not a hard acceptance limit');
+    expect(prompt).toContain('the server rejects any revision of this section longer than 710 characters');
+    expect(prompt).toContain("each CONDENSE section's maximum is a hard server limit");
     expect(prompt).not.toContain('"outside"');
     expect(bookRepairSystemPrompt()).toContain('do not take a prefix or cut off copy');
   });

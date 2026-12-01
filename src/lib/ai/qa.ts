@@ -196,7 +196,13 @@ async function moderateText(texts: string[]): Promise<"ok" | "flagged" | "unavai
         model: "omni-moderation-latest",
         input: chunk,
       });
-      if (result.results.some((entry) => entry.flagged)) return "flagged";
+      // omni-moderation flags factual, non-graphic violence (histories of war,
+      // news-style accounts) under "violence" alone. That is legitimate book
+      // content; graphic violence and every other policy category still reject.
+      const rejected = result.results.some((entry) =>
+        Object.entries(entry.categories).some(([category, hit]) => hit && category !== "violence"),
+      );
+      if (rejected) return "flagged";
     }
     return "ok";
   } catch {
