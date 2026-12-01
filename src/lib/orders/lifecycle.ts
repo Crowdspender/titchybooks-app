@@ -1,6 +1,8 @@
 import type { Order, Prisma } from "@prisma/client";
 import { ORDER_STATUS_TRANSITIONS } from "@/lib/pricing/constants";
 import { adminUpdateOrderSchema, type AdminUpdateOrderInput } from "@/lib/pricing/schema";
+import { isLegacyPrintOrder, legacyPrintOrder } from "@/lib/orders/origin";
+import { applyMarketplaceSettlement } from "@/lib/marketplace/settlement";
 
 /** All callers supply a transaction. Lock order first, then create/upsert Vault. */
 export type OrderLifecycleCommand =
@@ -28,6 +30,8 @@ export async function applyOrderLifecycle(
   await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${orderId} FOR UPDATE`;
   const current = await tx.order.findUnique({ where: { id: orderId } });
   if (!current) return { ok: false, reason: "not-found" };
+  if (current.origin === 'MARKETPLACE') return applyMarketplaceSettlement(tx, current, command);
+  if (!isLegacyPrintOrder(current)) return { ok: false, reason: "payment-review", status: current.status };
   if (update?.expectedUpdatedAt && current.updatedAt.toISOString() !== update.expectedUpdatedAt) {
     return { ok: false, reason: "conflict", status: current.status };
   }
@@ -75,7 +79,8 @@ export async function applyOrderLifecycle(
   return { ok: true, order, settled: settling };
 }
 
-async function ensureVaultEntry(tx: Prisma.TransactionClient, order: Order): Promise<void> {
+async function ensureVaultEntry(tx: Prisma.TransactionClient, row: Order): Promise<void> {
+  const order = legacyPrintOrder(row);
   const [submission, user] = await Promise.all([
     tx.submission.findUniqueOrThrow({ where: { id: order.submissionId }, select: { title: true } }),
     tx.user.findUniqueOrThrow({ where: { id: order.userId }, select: { name: true } }),

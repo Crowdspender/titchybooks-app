@@ -1,9 +1,18 @@
 import Link from "next/link";
+import { Prisma } from "@prisma/client";
+import {
+    fulfillmentOrderInclude,
+    fulfillmentStateLabel,
+} from "@/lib/marketplace/fulfillment-status";
 import { redirect } from "next/navigation";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
 import { formatCharge, isCurrency } from "@/lib/pricing/currency";
 import { paymentStateLabel } from "@/components/orders/PaymentStatus";
+import {
+    customerOrderView,
+    withFulfillmentReview,
+} from "@/lib/marketplace/order-readers";
 
 const STATUS_STYLES: Record<string, { bg: string; color: string }> = {
     PENDING_PAYMENT: { bg: "var(--color-accent-light)", color: "#92400E" },
@@ -20,20 +29,25 @@ export default async function OrdersListPage() {
         redirect("/login");
     }
 
-    const orders = await prisma.order.findMany({
-        where: { userId: session.user.id },
-        orderBy: { createdAt: "desc" },
-        include: {
-            submission: { select: { id: true, title: true } },
-        },
+    const rows = await prisma.$transaction((tx) =>
+        tx.order.findMany({
+            where: { userId: session.user.id },
+            orderBy: { createdAt: "desc" },
+            include: {
+                submission: { select: { id: true, title: true } },
+                ...fulfillmentOrderInclude,
+            },
+        }).then((rows) => withFulfillmentReview(tx, rows)), {
+        isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
     });
+    const orders = rows.map(customerOrderView);
 
     return (
         <div className="page-container py-10">
             {/* Page header */}
             <div className="mb-8 flex items-start justify-between">
                 <div>
-                    <p className="section-label mb-2">Print runs</p>
+                    <p className="section-label mb-2">Order history</p>
                     <h1
                         className="text-3xl font-semibold tracking-tight"
                         style={{ color: "var(--color-text)" }}
@@ -94,8 +108,12 @@ export default async function OrdersListPage() {
                                                 color: "var(--color-text)",
                                             }}
                                         >
-                                            {order.submission?.title ||
-                                                "Titchybooks"}
+                                            {order.origin === "MARKETPLACE"
+                                                ? order.items.map((item) =>
+                                                    `${item.title} · Edition ${item.edition}`
+                                                ).join(", ")
+                                                : order.submission?.title ||
+                                                    "Titchybooks"}
                                         </p>
                                         <p
                                             className="text-xs mt-0.5"
@@ -104,9 +122,11 @@ export default async function OrdersListPage() {
                                                     "var(--color-text-subtle)",
                                             }}
                                         >
-                                            {order.quantity} copies ·{" "}
-                                            {order.zone} ·{" "}
-                                            {new Date(order.createdAt)
+                                            {order.origin === "MARKETPLACE"
+                                                ? `${order.physicalCopies} physical copies · ${order.digitalLicenses} digital licenses · GBP marketplace`
+                                                : `${order.quantity} copies · ${order.zone}`}
+                                            {" "}
+                                            · {new Date(order.createdAt)
                                                 .toLocaleDateString("en-US", {
                                                     month: "short",
                                                     day: "numeric",
@@ -122,7 +142,18 @@ export default async function OrdersListPage() {
                                                 color: statusStyle.color,
                                             }}
                                         >
-                                            {order.status.replace("_", " ")}
+                                            {order.origin === "MARKETPLACE"
+                                                ? !order.physicalCopies
+                                                    ? paymentStateLabel(
+                                                        order.paymentState,
+                                                    )
+                                                    : fulfillmentStateLabel[
+                                                        order.fulfillment.state
+                                                    ]
+                                                : order.status.replaceAll(
+                                                    "_",
+                                                    " ",
+                                                )}
                                         </span>
                                         <span
                                             className="text-sm font-semibold"
@@ -139,17 +170,19 @@ export default async function OrdersListPage() {
                                                 )
                                                 : "Original charge unproven"}
                                         </span>
-                                        <span
-                                            className="text-xs"
-                                            style={{
-                                                color:
-                                                    "var(--color-text-muted)",
-                                            }}
-                                        >
-                                            {order.totalHuf.toLocaleString(
-                                                "en-US",
-                                            )} HUF total
-                                        </span>
+                                        {order.origin !== "MARKETPLACE" && (
+                                            <span
+                                                className="text-xs"
+                                                style={{
+                                                    color:
+                                                        "var(--color-text-muted)",
+                                                }}
+                                            >
+                                                {order.totalHuf.toLocaleString(
+                                                    "en-US",
+                                                )} HUF total
+                                            </span>
+                                        )}
                                         <span
                                             className="text-xs"
                                             style={{

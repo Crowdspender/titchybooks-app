@@ -31,8 +31,7 @@ vi.mock("@/components/create/ImageUploader", () => ({
                 onUploaded(pageLabel, `uploads/user/${pageLabel}.png`, {
                     name: `${pageLabel}.png`,
                     type: "image/png",
-                } as File)
-            }
+                } as File)}
         >
             Upload {pageLabel}
         </button>
@@ -47,7 +46,9 @@ afterEach(() => {
 
 function uploadAllPages() {
     for (const label of PAGE_LABELS) {
-        fireEvent.click(screen.getByRole("button", { name: `Upload ${label}` }));
+        fireEvent.click(
+            screen.getByRole("button", { name: `Upload ${label}` }),
+        );
     }
 }
 
@@ -69,15 +70,21 @@ it("holds the submit lock after success so a second click cannot duplicate the b
 
 it("a definitive rejection keeps the retry guidance and re-enables the action", async () => {
     const fetch = vi.fn().mockResolvedValue(
-        Response.json({ error: "BACK_COVER: The uploaded image is missing." }, { status: 400 }),
+        Response.json({ error: "BACK_COVER: The uploaded image is missing." }, {
+            status: 400,
+        }),
     );
     vi.stubGlobal("fetch", fetch);
     render(<UploadGrid />);
     uploadAllPages();
     fireEvent.click(screen.getByRole("button", { name: "Create Titchybooks" }));
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("BACK_COVER: The uploaded image is missing.");
-    expect(alert.textContent).toContain("Your selected images remain available to retry.");
+    expect(alert.textContent).toContain(
+        "BACK_COVER: The uploaded image is missing.",
+    );
+    expect(alert.textContent).toContain(
+        "Your selected images remain available to retry.",
+    );
     expect(alert.textContent).not.toContain("may already have been created");
     const button = screen.getByRole("button", { name: "Create Titchybooks" });
     expect(button.hasAttribute("disabled")).toBe(false);
@@ -97,6 +104,8 @@ it("a lost response warns that the book may already exist before retrying", asyn
     );
     expect(mocks.push).not.toHaveBeenCalled();
     expect(
-        screen.getByRole("button", { name: "Create Titchybooks" }).hasAttribute("disabled"),
+        screen.getByRole("button", { name: "Create Titchybooks" }).hasAttribute(
+            "disabled",
+        ),
     ).toBe(false);
 });

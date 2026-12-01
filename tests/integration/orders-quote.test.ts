@@ -13,6 +13,7 @@ import { POST as create } from "@/app/api/orders/route";
 import { POST as pay } from "@/app/api/orders/[id]/pay/route";
 import { createCheckoutSession, retrieveOrderCheckoutSession } from "@/lib/stripe";
 import { syntheticCanonicalProof } from "../fixtures/stripe-events";
+import { legacyPrintOrder } from "@/lib/orders/origin";
 
 const session = vi.hoisted(() => ({ user: null as { id: string; role: string; email: string } | null }));
 vi.mock("@/auth", () => ({ auth: async () => session.user ? { user: session.user } : null }));
@@ -233,7 +234,7 @@ describe("signed matching preview and immutable accepted Order", () => {
     expect(vi.mocked(createCheckoutSession).mock.calls.at(-1)?.[0]).toMatchObject({ amountMinor: 2740, currency: "EUR", idempotencyKey: `order:${order.id}:initial` });
     expect((await db.submission.findUniqueOrThrow({ where: { id: submission.id } })).pdfS3Key).toBe(submission.pdfS3Key);
     expect(await db.vaultEntry.count({ where: { orderId: order.id } })).toBe(0);
-    await expect(db.order.update({ where: { id: order.id }, data: { totalHuf: stored.totalHuf + 1 } })).rejects.toThrow(/immutable/i);
+    await expect(db.order.update({ where: { id: order.id }, data: { totalHuf: legacyPrintOrder(stored).totalHuf + 1 } })).rejects.toThrow(/immutable/i);
     await expect(db.order.update({ where: { id: order.id }, data: { postalCode: "2000" } })).rejects.toThrow(/immutable/i);
     await expect(db.order.update({ where: { id: order.id }, data: { expectedMinorAmount: 9999 } })).rejects.toThrow();
     await expect(db.order.update({ where: { id: order.id }, data: { notes: "Permitted operator note" } })).resolves.toBeDefined();

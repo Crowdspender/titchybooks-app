@@ -1,5 +1,6 @@
 import type { OrderStatus } from '@prisma/client';
 import { createDraft, createUser, db } from './database';
+import { legacyPrintOrder } from '../../src/lib/orders/origin';
 
 /**
  * Order fixtures for the payment paths.
@@ -52,7 +53,7 @@ export async function createOrderForUser(userId: string, overrides: OrderFixture
       countryCode: 'HU',
     },
   });
-  return { submission, order: created };
+  return { submission, order: legacyPrintOrder(created) };
 }
 
 /** A pending order owned by a freshly created user. */

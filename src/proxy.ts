@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { auth } from "@/auth";
 import { isCronAuthorized } from "@/lib/queue-drain";
+import { isAuthorizedProductionMutation, isAuthorizedReprintMutation } from "@/lib/marketplace/production-auth";
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
@@ -39,7 +40,7 @@ function isAllowedOrigin(req: NextRequest): boolean {
   }
   if (source) return source === req.nextUrl.origin;
   if (path === "/api/stripe/webhook") return true;
-  return isCronAuthorized(req);
+  return isAuthorizedProductionMutation(req) || isAuthorizedReprintMutation(req) || isCronAuthorized(req);
 }
 
 export const proxy = auth(async (req) => {
@@ -75,6 +76,7 @@ export const config = {
   matcher: [
     "/dashboard",
     "/dashboard/:path*",
+    "/checkout",
     "/create",
     "/create/:path*",
     "/admin",

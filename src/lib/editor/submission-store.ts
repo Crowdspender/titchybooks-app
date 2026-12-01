@@ -392,9 +392,13 @@ const COPY_SUFFIX = ' (copy)';
  * the pinned scenes travel with the copy, so the design stays locked and the
  * copy renders identically to the book it came from.
  */
-export async function duplicateAsDraft(id: string, actor: Actor): Promise<string> {
-  return prisma.$transaction(async (tx) => {
+export async function duplicateAsDraft(id: string, actor: Actor, options: { revisedEdition?: boolean; tx?: Transaction } = {}): Promise<string> {
+  const run = async (tx: Transaction) => {
     const source = await lockSubmission(tx, id, actor);
+    if (options.revisedEdition && (source.userId !== actor.id || source.status !== 'APPROVED' ||
+        !await tx.publicationVersion.findUnique({ where: { sourceSubmissionId_sourceRevision: { sourceSubmissionId: id, sourceRevision: source.revision } } }))) {
+      throw new SubmissionError(409, 'A revised edition requires your own registered, approved book');
+    }
     if (source.isTemplate) throw new SubmissionError(400, 'Templates cannot be opened as an editor draft');
     if (source.mode !== 'EDITOR') {
       throw new SubmissionError(400, 'Only editor books can be opened in the editor');
@@ -415,9 +419,10 @@ export async function duplicateAsDraft(id: string, actor: Actor): Promise<string
         userId: actor.id,
         mode: source.mode,
         // Keep the source recognisable in the library, inside the title cap.
-        title: baseTitle
+        title: options.revisedEdition ? source.title : baseTitle
           ? `${baseTitle.slice(0, MAX_TITLE_CHARS - COPY_SUFFIX.length)}${COPY_SUFFIX}`
           : null,
+        ...(options.revisedEdition ? { rootSubmissionId: source.rootSubmissionId ?? source.id } : {}),
         status: 'DRAFT',
         templateId: source.templateId,
         templateVersion: source.templateVersion,
@@ -438,5 +443,7 @@ export async function duplicateAsDraft(id: string, actor: Actor): Promise<string
       select: { id: true },
     });
     return copy.id;
-  }, { timeout: 20000 });
+  };
+  if (options.tx) return run(options.tx);
+  return prisma.$transaction(run, { timeout: 20000 });
 }

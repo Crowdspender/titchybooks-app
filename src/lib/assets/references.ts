@@ -80,14 +80,19 @@ export async function removeAssetFromLibrary(tx: Prisma.TransactionClient, id: s
   // source string counts, and their shape cannot be enumerated.
   const referenced = (value: unknown) => { if (contains(value, asset.id, asset.s3Key)) used(); };
   // Scan retained records, not only active jobs or the caller's current draft.
-  const [pages, elements, submissions, renders, aiJobs, images] = await Promise.all([
+  const [pages, elements, submissions, renders, aiJobs, images, publications] = await Promise.all([
     tx.submissionPage.findMany({ select: { sceneJson: true } }),
     tx.templateElement.findMany({ select: { elementJson: true } }),
     tx.submission.findMany({ select: { pinnedTemplate: true, aiManifest: true, artifactManifest: true } }),
     tx.renderJob.findMany({ select: { inputSnapshot: true, artifactManifest: true } }),
     tx.aiBookJob.findMany({ select: { stageOutput: true } }),
     tx.submissionImage.findMany({ select: { s3Key: true } }),
+    tx.publicationVersion.findMany({ select: { sourceSnapshot: true, renderInput: true } }),
   ]);
+  for (const publication of publications) {
+    referenced(publication.sourceSnapshot);
+    referenced(publication.renderInput);
+  }
   for (const page of pages) {
     for (const element of scene(json(page.sceneJson)).elements) {
       if (element.type === 'image') match(element.assetId);

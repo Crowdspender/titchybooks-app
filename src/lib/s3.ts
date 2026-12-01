@@ -8,6 +8,7 @@ import {
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { NodeHttpHandler } from "@smithy/node-http-handler";
 import type { Readable } from 'node:stream';
+import { createHash } from 'node:crypto';
 
 export const s3Client = new S3Client({
   region: process.env.AWS_REGION!,
@@ -53,26 +54,55 @@ export async function getPresignedDownloadUrl(
   return getSignedUrl(s3Client, command, { expiresIn: options.expiresIn ?? 3600 });
 }
 
+export interface S3ReadIdentity { versionId?: string; ifMatch?: string }
+
+function readIdentity(identity: S3ReadIdentity) {
+  return { ...(identity.versionId ? { VersionId: identity.versionId } : {}),
+    ...(identity.ifMatch ? { IfMatch: identity.ifMatch } : {}) };
+}
+
 /** Open the object without buffering the PDF in application memory. */
-export async function openS3Object(s3Key: string, signal?: AbortSignal): Promise<{
-  body: Readable; size: number | undefined; contentType: string | undefined;
+export async function openS3Object(s3Key: string, signal?: AbortSignal, identity: S3ReadIdentity = {}): Promise<{
+  body: Readable; size: number | undefined; contentType: string | undefined; versionId?: string; etag?: string;
 }> {
-  const response = await s3Client.send(new GetObjectCommand({ Bucket: BUCKET, Key: s3Key }), { abortSignal: signal });
+  const response = await s3Client.send(new GetObjectCommand({ Bucket: BUCKET, Key: s3Key, ...readIdentity(identity) }), { abortSignal: signal });
   const body = response.Body as Readable | undefined;
   if (!body || typeof body[Symbol.asyncIterator] !== 'function') throw new Error('S3 object body is unavailable');
-  return { body, size: response.ContentLength, contentType: response.ContentType };
+  if (identity.versionId && response.VersionId !== identity.versionId) {
+    body.destroy();
+    throw new Error('S3 object version did not match the retained identity');
+  }
+  return { body, size: response.ContentLength, contentType: response.ContentType,
+    ...(response.VersionId ? { versionId: response.VersionId } : {}), ...(response.ETag ? { etag: response.ETag } : {}) };
 }
 
 export class S3ObjectSizeError extends Error {}
 
-export async function downloadFromS3(s3Key: string, options: { maxBytes?: number } = {}): Promise<Buffer> {
+/** Conditional creation never overwrites existing approved bytes. A conflict is
+ * returned to the caller, which must verify the existing object's exact bytes.
+ * This does not replace production retention, versioning, or IAM policy. */
+export async function putS3ObjectOnce(s3Key: string, body: Buffer, contentType: string): Promise<{ versionId: string | null }> {
+  const result = await s3Client.send(new PutObjectCommand({
+    Bucket: BUCKET, Key: s3Key, Body: body, ContentType: contentType,
+    IfNoneMatch: '*', ChecksumSHA256: createHash('sha256').update(body).digest('base64'),
+    CacheControl: 'private, no-store',
+  }));
+  return { versionId: result.VersionId && result.VersionId !== 'null' ? result.VersionId : null };
+}
+
+export async function downloadFromS3(s3Key: string, options: S3ReadIdentity & { maxBytes?: number } = {}): Promise<Buffer> {
   const command = new GetObjectCommand({
     Bucket: BUCKET,
     Key: s3Key,
+    ...readIdentity(options),
   });
   const response = await s3Client.send(command);
   const stream = response.Body as NodeJS.ReadableStream & { destroy?: () => void };
   if (!stream) throw new Error('S3 object body is unavailable');
+  if (options.versionId && response.VersionId !== options.versionId) {
+    stream.destroy?.();
+    throw new Error('S3 object version did not match the retained identity');
+  }
   const limit = options.maxBytes ?? Infinity;
   if ((response.ContentLength ?? 0) > limit) {
     stream.destroy?.();
@@ -178,13 +208,16 @@ export async function objectExists(s3Key: string): Promise<boolean> {
  * or null when the object does not exist (or HEAD fails).
  */
 export async function headS3Object(
-  s3Key: string
-): Promise<{ size: number; contentType?: string } | null> {
+  s3Key: string,
+  identity: S3ReadIdentity = {},
+): Promise<{ size: number; contentType?: string; versionId?: string; etag?: string } | null> {
   try {
     const head = await s3Client.send(
-      new HeadObjectCommand({ Bucket: BUCKET, Key: s3Key })
+      new HeadObjectCommand({ Bucket: BUCKET, Key: s3Key, ...readIdentity(identity) })
     );
-    return { size: head.ContentLength ?? 0, contentType: head.ContentType };
+    if (identity.versionId && head.VersionId !== identity.versionId) return null;
+    return { size: head.ContentLength ?? 0, contentType: head.ContentType,
+      ...(head.VersionId ? { versionId: head.VersionId } : {}), ...(head.ETag ? { etag: head.ETag } : {}) };
   } catch {
     return null;
   }

@@ -43,6 +43,7 @@ it.each([
   ['subscription', () => { session.mode = 'subscription'; }], ['mode', () => { session.livemode = true; }],
   ['currency', () => { session.currency = 'gbp'; }], ['amount', () => { session.amount_total = 2800; }],
   ['tax', () => { session.automatic_tax!.enabled = true; }],
+  ['adaptive pricing', () => { session.adaptive_pricing = { enabled: true }; }],
   ['discount', () => { session.total_details!.amount_discount = 100; }],
   ['intent identity', () => { intent.id = 'pi_other'; }], ['intent metadata', () => { intent.metadata = {}; }],
   ['intent mode', () => { intent.livemode = true; }], ['intent amount', () => { intent.amount = 2800; }],
@@ -59,6 +60,68 @@ it('holds account mismatch and changed persisted PaymentIntent references', asyn
 it('supports legacy proofs without inventing new attempt metadata', async () => {
   session.metadata = { orderId: 'order_one' }; intent.metadata = { orderId: 'order_one' };
   expect(await projection({ providerRequest: { origin: 'LEGACY_STRIPE_SESSION' } })).toMatchObject({ state: 'PAID', canSettle: true });
+});
+function marketplaceAttempt() {
+  session.currency = 'gbp'; session.metadata = { ...session.metadata, origin: 'MARKETPLACE' };
+  session.billing_address_collection = 'required'; session.allow_promotion_codes = false;
+  session.customer_details = { address: { country: 'GB', line1: 'private synthetic billing address' },
+    email: 'private-buyer@example.invalid' } as Stripe.Checkout.Session['customer_details'];
+  intent.currency = 'gbp'; intent.metadata = { ...intent.metadata, origin: 'MARKETPLACE' };
+  charge.currency = 'gbp';
+  return { ...attempt, currency: 'GBP', providerRequest: {
+    metadata: { orderId: attempt.orderId, attemptId: attempt.id, origin: 'MARKETPLACE' },
+    billing_address_collection: 'required', allow_promotion_codes: false, automatic_tax: { enabled: false },
+  } };
+}
+async function marketplaceProjection(current: PaymentAttempt) {
+  const proof = await readCanonicalAttempt(current, context);
+  return { proof, result: projectPayment({ expectedMinorAmount: 2740, currency: 'GBP',
+    fulfillment: 'PENDING_PAYMENT', hasManualSettlement: false }, [proof]) };
+}
+it('proves GBP marketplace captures with canonical UK billing without persisting provider personal data', async () => {
+  const { proof, result } = await marketplaceProjection(marketplaceAttempt());
+  expect(result).toMatchObject({ state: 'PAID', hold: false, canSettle: true });
+  expect(proof.reviewReasons).toEqual([]);
+  expect(JSON.stringify(proof)).not.toMatch(/private synthetic|private-buyer|customer_details|address|email/);
+});
+it.each([undefined, null, '', 'US', 'FR', 'gb', ' GB '])('holds unverified marketplace billing country %s after capture', async country => {
+  const current = marketplaceAttempt(); session.customer_details!.address!.country = country as string | null;
+  const { proof, result } = await marketplaceProjection(current);
+  expect(proof.reviewReasons).toContain('marketplace-uk-billing-unverified');
+  expect(result).toMatchObject({ state: 'REVIEW', hold: true, canSettle: false });
+});
+it.each([
+  ['session origin', () => { delete session.metadata!.origin; }],
+  ['intent origin', () => { delete intent.metadata.origin; }],
+  ['billing collection', () => { session.billing_address_collection = 'auto'; }],
+  ['provider codes', () => { session.allow_promotion_codes = true; }],
+  ['provider currency', () => { session.currency = 'eur'; intent.currency = 'eur'; charge.currency = 'eur'; }],
+] as const)('holds marketplace %s mismatches', async (_name, mutate) => {
+  const current = marketplaceAttempt(); mutate();
+  expect((await marketplaceProjection(current)).result).toMatchObject({ state: 'REVIEW', hold: true, canSettle: false });
+});
+it('holds marketplace processing with missing UK proof but does not condemn an open, not-yet-paid Checkout', async () => {
+  const current = marketplaceAttempt(); session.customer_details = null; session.status = 'open';
+  session.payment_status = 'unpaid'; intent.amount_received = 0; intent.latest_charge = null;
+  sdk.charges.list.mockResolvedValue({ data: [], has_more: false });
+  intent.status = 'processing';
+  expect((await marketplaceProjection(current)).result).toMatchObject({ state: 'REVIEW', hold: true, canSettle: false });
+  intent.status = 'requires_payment_method';
+  expect((await marketplaceProjection(current)).result).toMatchObject({ state: 'UNPAID', hold: false, canSettle: false });
+  session.payment_intent = null;
+  expect((await marketplaceProjection(current)).proof.reviewReasons).toEqual([]);
+});
+it('rechecks marketplace billing country during canonical retrieval', async () => {
+  const current = marketplaceAttempt();
+  sdk.sessions.retrieve.mockResolvedValueOnce({ ...session }).mockResolvedValueOnce({ ...session,
+    customer_details: { ...session.customer_details, address: { ...session.customer_details!.address, country: 'US' } } });
+  await expect(readCanonicalAttempt(current, context)).rejects.toThrow('Canonical provider state changed');
+});
+it('preserves historical GBP owner captures without inventing a marketplace billing requirement', async () => {
+  session.currency = 'gbp'; intent.currency = 'gbp'; charge.currency = 'gbp'; session.customer_details = null;
+  // A provider-added marker is not the persisted order/request origin.
+  session.metadata!.origin = 'MARKETPLACE';
+  expect((await marketplaceProjection({ ...attempt, currency: 'GBP' })).result).toMatchObject({ state: 'PAID', hold: false, canSettle: true });
 });
 it.each(['processing', 'requires_payment_method', 'canceled'] as const)('does not settle async %s', async status => {
   session.payment_status = 'unpaid'; intent.status = status; intent.amount_received = 0; intent.latest_charge = null;

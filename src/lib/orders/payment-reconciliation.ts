@@ -8,6 +8,8 @@ import { applyOrderLifecycle } from './lifecycle';
 import { readCanonicalAttempt, ProviderSnapshotChanged, type ProviderContext } from './payment-provider';
 import { projectPayment, type CanonicalPaymentProof } from './payment-state';
 import { PaymentReviewRequired } from './payment-attempts';
+import { isLegacyPrintOrder } from './origin';
+import { requirePublicationAdmin } from '@/lib/marketplace/publications';
 
 const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -16,20 +18,20 @@ const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(va
  * historical FX, accepted terms, provider request and idempotency stay unknown.
  * This record must never be reissued; only a new recorded successor can issue.
  */
-export async function importLegacyPaymentAttempt(orderId: string, context?: ProviderContext): Promise<PaymentAttempt | null> {
-  const order = await prisma.order.findUniqueOrThrow({ where: { id: orderId } });
+export async function importLegacyPaymentAttempt(orderId: string, context?: ProviderContext, client = prisma): Promise<PaymentAttempt | null> {
+  const order = await client.order.findUniqueOrThrow({ where: { id: orderId } });
   if (!order.stripeSessionId) return null;
-  const known = await prisma.paymentAttempt.findUnique({ where: { sessionId: order.stripeSessionId } });
+  const known = await client.paymentAttempt.findUnique({ where: { sessionId: order.stripeSessionId } });
   if (known) {
     if (known.orderId !== orderId) throw new PaymentReviewRequired();
     return known;
   }
-  if (!isCurrency(order.currency)) throw new PaymentReviewRequired();
+  if (!isLegacyPrintOrder(order) || !isCurrency(order.currency)) throw new PaymentReviewRequired();
   const account = context ?? await retrieveStripeAccountContext();
   const session = await retrieveOrderCheckoutSession(order.stripeSessionId, order.id, order.currency);
   if (session.livemode !== account.livemode || session.amount_total === null ||
       (order.expectedMinorAmount !== null && session.amount_total !== order.expectedMinorAmount)) throw new PaymentReviewRequired();
-  return prisma.$transaction(async tx => {
+  return client.$transaction(async tx => {
     await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${orderId} FOR UPDATE`;
     const current = await tx.order.findUniqueOrThrow({ where: { id: orderId } });
     if (current.stripeSessionId !== session.id || current.currency !== order.currency ||
@@ -63,7 +65,8 @@ export async function importLegacyPaymentAttempt(orderId: string, context?: Prov
  */
 export async function closeCheckoutSessionForManualSettlement(orderId: string): Promise<void> {
   const order = await prisma.order.findUnique({ where: { id: orderId },
-    select: { id: true, status: true, paymentHold: true, stripeSessionId: true, currency: true } });
+    select: { id: true, origin: true, status: true, paymentHold: true, stripeSessionId: true, currency: true } });
+  if (order && !isLegacyPrintOrder(order)) throw new PaymentReviewRequired();
   if (!order?.stripeSessionId || order.status !== 'PENDING_PAYMENT' || order.paymentHold || !isCurrency(order.currency)) return;
   const session = await retrieveOrderCheckoutSession(order.stripeSessionId, order.id, order.currency);
   if (session.payment_status === 'paid' || session.status === 'complete') {
@@ -111,13 +114,13 @@ function eventReasons(event: PaymentEvent, proofs: CanonicalPaymentProof[], cont
  * review or competing reconciliation changed the order revision in the meantime.
  * All known earlier attempts participate, not only Order.stripeSessionId.
  */
-export async function reconcileOrderPayment(orderId: string, auditEventId?: string) {
+export async function reconcileOrderPayment(orderId: string, auditEventId?: string, client = prisma) {
   for (let retry = 0; retry < 4; retry++) {
     try {
       const context = await retrieveStripeAccountContext();
-      await importLegacyPaymentAttempt(orderId, context);
+      await importLegacyPaymentAttempt(orderId, context, client);
       // Use one transactional database snapshot, but never provider I/O inside it.
-      const snapshot = await prisma.$transaction(async tx => {
+      const snapshot = await client.$transaction(async tx => {
         await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${orderId} FOR UPDATE`;
         return { order: await tx.order.findUniqueOrThrow({ where: { id: orderId } }),
           attempts: await tx.paymentAttempt.findMany({ where: { orderId }, orderBy: { sequence: 'asc' } }),
@@ -125,16 +128,27 @@ export async function reconcileOrderPayment(orderId: string, auditEventId?: stri
       });
       const proofs = await Promise.all(snapshot.attempts.map(attempt => readCanonicalAttempt(attempt, context)));
       const reasonsByEvent = snapshot.events.map(event => ({ event, reasons: eventReasons(event, proofs, context) }));
-      const published = await prisma.$transaction(async tx => {
+      const published = await client.$transaction(async tx => {
         await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${orderId} FOR UPDATE`;
         const current = await tx.order.findUniqueOrThrow({ where: { id: orderId } });
         if (current.paymentRevision !== snapshot.order.paymentRevision) return null;
-        const reviews = await tx.paymentEvent.findMany({ where: { orderId, source: 'ADMIN_REVIEW', status: 'PROCESSED' }, orderBy: { createdAt: 'desc' }, take: 1 });
+        if (current.origin === 'MARKETPLACE' && auditEventId) {
+          const audit = await tx.paymentEvent.findUniqueOrThrow({ where: { id: auditEventId } });
+          const operatorId = (audit.data as Record<string, unknown>).operatorId;
+          if (audit.orderId !== orderId || audit.source !== 'ADMIN_RECONCILIATION' || typeof operatorId !== 'string') throw new PaymentReviewRequired();
+          await requirePublicationAdmin(tx, operatorId);
+        }
+        const marketplaceReasons = current.origin === 'MARKETPLACE' ? snapshot.attempts.flatMap(attempt => {
+          const metadata = (attempt.providerRequest as Record<string, unknown>)?.metadata as Record<string, unknown> | undefined;
+          return metadata?.origin !== 'MARKETPLACE' || metadata.orderId !== orderId || metadata.attemptId !== attempt.id ||
+            attempt.currency !== 'GBP' || attempt.expectedMinorAmount !== current.expectedMinorAmount ? ['marketplace-attempt-terms-mismatch'] : [];
+        }) : [];
+        const reviews = await tx.paymentEvent.findMany({ where: { orderId, source: 'ADMIN_REVIEW', status: 'PROCESSED' }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 1 });
         const reviewedFingerprint = (reviews[0]?.data as Record<string, unknown> | undefined)?.fingerprint;
         const projection = projectPayment({ expectedMinorAmount: current.expectedMinorAmount, currency: current.currency,
           fulfillment: current.status, hasManualSettlement: !!current.manualSettlement,
           reviewedFingerprint: typeof reviewedFingerprint === 'string' ? reviewedFingerprint : null,
-          reviewReasons: reasonsByEvent.flatMap(item => item.reasons) }, proofs);
+          reviewReasons: [...marketplaceReasons, ...reasonsByEvent.flatMap(item => item.reasons)] }, proofs);
         for (const proof of proofs) {
           const original = snapshot.attempts.find(a => a.id === proof.attemptId)!;
           await tx.paymentAttempt.update({ where: { id: original.id }, data: {
@@ -148,7 +162,7 @@ export async function reconcileOrderPayment(orderId: string, auditEventId?: stri
         // A verified open session on the latest attempt becomes the current
         // pointer; an expired predecessor must not block resuming its replacement.
         const latestProof = proofs.at(-1);
-        const recoveredSession = latestProof?.sessionId && !latestProof.reviewReasons.length &&
+        const recoveredSession = current.status !== 'CANCELLED' && latestProof?.sessionId && !latestProof.reviewReasons.length &&
           (latestProof.status === 'OPEN' || !current.stripeSessionId) ? latestProof.sessionId : null;
         await tx.order.update({ where: { id: orderId }, data: { paymentState: projection.state, paymentHold: projection.hold,
           paymentSummary: json(projection.summary), paymentRevision: { increment: 1 },
@@ -189,24 +203,26 @@ export async function reconcileOrderPayment(orderId: string, auditEventId?: stri
 /** Every admin fetch has a durable operator/result record, including failures.
  * Caller supplies the current authenticated operator; no in-app refunds occur.
  */
-export async function recordAdminReconciliation(orderId: string, operatorId: string) {
+export async function recordAdminReconciliation(orderId: string, operatorId: string, client = prisma) {
   if (!operatorId.trim()) throw new Error('Missing operator identity');
   const data = { operatorId };
-  const event = await prisma.$transaction(async tx => {
+  const event = await client.$transaction(async tx => {
     await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${orderId} FOR UPDATE`;
+    const order = await tx.order.findUniqueOrThrow({ where: { id: orderId } });
+    if (order.origin === 'MARKETPLACE') await requirePublicationAdmin(tx, operatorId);
     const recorded = await tx.paymentEvent.create({ data: { providerEventId: `admin:${randomUUID()}`,
       source: 'ADMIN_RECONCILIATION', type: 'canonical.reconciliation', orderId, data, dataDigest: digest(data) } });
     await tx.order.update({ where: { id: orderId }, data: { paymentHold: true, paymentRevision: { increment: 1 } } });
     return recorded;
   });
   try {
-    return await reconcileOrderPayment(orderId, event.id);
+    return await reconcileOrderPayment(orderId, event.id, client);
   } catch (error) {
     // An ambiguous commit may already have finalized the audit row inside the
     // publish transaction; never overwrite a committed outcome with FAILED.
-    const stored = await prisma.paymentEvent.findUnique({ where: { id: event.id } });
+    const stored = await client.paymentEvent.findUnique({ where: { id: event.id } });
     if (!stored || stored.status === 'RECEIVED' || stored.status === 'FAILED') {
-      await prisma.paymentEvent.update({ where: { id: event.id }, data: { status: 'FAILED', processedAt: new Date(), outcome: 'CANONICAL_RECONCILIATION_FAILED' } });
+      await client.paymentEvent.update({ where: { id: event.id }, data: { status: 'FAILED', processedAt: new Date(), outcome: 'CANONICAL_RECONCILIATION_FAILED' } });
     }
     throw error;
   }
@@ -222,6 +238,7 @@ export async function releasePaymentHold(orderId: string, operatorId: string, fi
   return prisma.$transaction(async tx => {
     await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${orderId} FOR UPDATE`;
     const order = await tx.order.findUniqueOrThrow({ where: { id: orderId } });
+    if (order.origin === 'MARKETPLACE') await requirePublicationAdmin(tx, operatorId);
     const summary = order.paymentSummary as Record<string, unknown> | null;
     const pendingEvents = await tx.paymentEvent.count({ where: { orderId, source: 'SIGNED_WEBHOOK', status: { in: ['RECEIVED', 'FAILED'] } } });
     // A newer reconciliation hold committed after the canonical read must survive

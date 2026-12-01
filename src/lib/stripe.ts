@@ -133,6 +133,28 @@ export function buildCheckoutRequest(input: CheckoutSessionInput): Stripe.Checko
   };
 }
 
+/** Pure request construction only. Marketplace issuance remains behind the
+ * origin-specific lifecycle and release gates; this does not enable checkout. */
+export function buildMarketplaceCheckoutRequest(input: Pick<CheckoutSessionInput,
+  'orderId' | 'amountMinor' | 'idempotencyKey' | 'customerEmail'> & { attemptId: string }): Stripe.Checkout.SessionCreateParams {
+  if (!input.orderId.trim() || !input.attemptId.trim()) throw new Error("Marketplace payment identity is required");
+  const request = buildCheckoutRequest({ ...input, currency: 'GBP',
+    submissionTitle: 'Accepted editions, quantities, tax, shipping, and personal-use PDF licenses are itemized in your order.' });
+  const metadata = { orderId: input.orderId, attemptId: input.attemptId, origin: 'MARKETPLACE' };
+  return {
+    ...request,
+    metadata,
+    payment_intent_data: { metadata },
+    billing_address_collection: 'required',
+    allowed_payment_method_types: ['card'],
+    allow_promotion_codes: false,
+    automatic_tax: { enabled: false },
+    line_items: [{ quantity: 1, price_data: { currency: 'gbp', unit_amount: input.amountMinor,
+      product_data: { name: 'Titchybooks marketplace order · accepted GBP total',
+        description: 'Accepted editions, quantities, tax, shipping, and personal-use PDF licenses are itemized in your order.' } } }],
+  };
+}
+
 export async function createCheckoutSession(input: CheckoutSessionInput): Promise<CheckoutSessionResult> {
   assertChargeAmount(input.amountMinor, input.currency);
   const session = await getStripeClient().checkout.sessions.create(
@@ -144,7 +166,8 @@ export async function createCheckoutSession(input: CheckoutSessionInput): Promis
 }
 
 /** Canonical provider proof for legacy amounts/open-session recovery, never current FX. */
-export async function retrieveOrderCheckoutSession(sessionId: string, orderId: string, currency: Currency) {
+export async function retrieveOrderCheckoutSession(sessionId: string, orderId: string, currency: Currency,
+  marketplace?: { origin: 'MARKETPLACE'; attemptId: string }) {
   const session = await getStripeClient().checkout.sessions.retrieve(sessionId);
   const keyMode = /^(sk|rk)_(live|test)_/.exec(process.env.STRIPE_SECRET_KEY ?? "")?.[2];
   if (!keyMode || session.id !== sessionId || session.mode !== "payment" || session.livemode !== (keyMode === "live") ||
@@ -157,6 +180,10 @@ export async function retrieveOrderCheckoutSession(sessionId: string, orderId: s
       // A null amount_shipping likewise means no shipping rate was applied.
       (session.total_details != null && (session.total_details.amount_discount !== 0 ||
         session.total_details.amount_tax !== 0 || (session.total_details.amount_shipping ?? 0) !== 0))) throw new Error("Provider session needs review");
+  if (marketplace && (currency !== 'GBP' || session.metadata?.origin !== marketplace.origin ||
+      session.metadata.attemptId !== marketplace.attemptId || session.billing_address_collection !== 'required' ||
+      session.allow_promotion_codes !== false || session.payment_method_types?.length !== 1 || session.payment_method_types[0] !== 'card' ||
+      (session.customer_details?.address?.country && session.customer_details.address.country !== 'GB'))) throw new Error("Provider session needs review");
   try { assertChargeAmount(session.amount_total, currency); }
   catch { throw new Error("Provider session needs review"); }
   return session;

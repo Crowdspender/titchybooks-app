@@ -17,18 +17,20 @@ export default function PayNowButton({ orderId, paymentState }: {
     const [reviewRequired, setReviewRequired] = useState(false);
     const lock = useRef(false);
     const router = useRouter();
-    const [confirmation, setConfirmation] = useState<{
-        state: string;
-        serverState: string | null | undefined;
-    } | null>(null);
+    const [confirmation, setConfirmation] = useState<
+        {
+            state: string;
+            serverState: string | null | undefined;
+        } | null
+    >(null);
     // router.refresh() keeps this component mounted. The optimistic
     // confirmation survives only while the server prop is unchanged (refresh
     // in flight) or agrees with it; a refreshed state that contradicts it
     // (PROCESSING → FAILED) restores the retry action instead of freezing
     // "do not pay again".
     const confirmedState = confirmation &&
-        (paymentState === confirmation.state ||
-            paymentState === confirmation.serverState)
+            (paymentState === confirmation.state ||
+                paymentState === confirmation.serverState)
         ? confirmation.state
         : null;
 
@@ -54,7 +56,10 @@ export default function PayNowButton({ orderId, paymentState }: {
                     data.paymentState,
                 )
             ) {
-                setConfirmation({ state: data.paymentState, serverState: paymentState });
+                setConfirmation({
+                    state: data.paymentState,
+                    serverState: paymentState,
+                });
                 // The confirmation replaces the button; release the busy lock
                 // so a later contradicted state restores an enabled retry.
                 lock.current = false;

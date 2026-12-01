@@ -41,6 +41,15 @@ export default function DashboardPage() {
           </svg>
           My Orders
         </Link>
+        <Link href="/dashboard/purchases" className="btn btn-outline btn-sm">
+          My Purchases
+        </Link>
+        <Link href="/dashboard/listings" className="btn btn-outline btn-sm">
+          My Listings
+        </Link>
+        <Link href="/dashboard/earnings" className="btn btn-outline btn-sm">
+          My Earnings
+        </Link>
         <Link href="/dashboard/vault" className="btn btn-outline btn-sm">
           My Vault
         </Link>

@@ -249,11 +249,10 @@ export default function OrderPanel({
     const inputKey = parsedInputs.success
         ? JSON.stringify(parsedInputs.data)
         : null;
-    const currentOffer =
-        quote && quote.key === inputKey &&
+    const currentOffer = quote && quote.key === inputKey &&
             quote.offer.expiresAt > clock + serverOffset
-            ? quote.offer
-            : null;
+        ? quote.offer
+        : null;
     const quoteHref = contactHref({
         topic: clampedForCarrier ? "oversize_order" : "unlisted_region",
         zone: currentOffer ? serverCalc?.zone : undefined,
@@ -992,8 +991,7 @@ export default function OrderPanel({
                     {currentOffer && (
                         <div className="mt-4 space-y-3 text-sm">
                             <p className="font-semibold">
-                                Exact charge:{" "}
-                                {formatCharge(
+                                Exact charge: {formatCharge(
                                     currentOffer.charge.amountMinor,
                                     currentOffer.charge.currency,
                                 )}
@@ -1007,8 +1005,7 @@ export default function OrderPanel({
                                 units; payment retries retain this charge.
                             </p>
                             <p className="text-xs">
-                                Preview valid for about{" "}
-                                {Math.max(
+                                Preview valid for about {Math.max(
                                     0,
                                     Math.ceil(
                                         (currentOffer.expiresAt -
@@ -1016,8 +1013,8 @@ export default function OrderPanel({
                                             60000,
                                     ),
                                 )}{" "}
-                                more minutes. An accepted pending
-                                order does not expire or reprice.
+                                more minutes. An accepted pending order does not
+                                expire or reprice.
                             </p>
                             <p className="text-xs whitespace-pre-wrap break-words">
                                 {currentOffer.terms.text}

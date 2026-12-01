@@ -1,7 +1,6 @@
-import { createHash } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { headS3Object, openS3Object } from '@/lib/s3';
+import { PdfTransferError, preparePdfTransfer } from './transport';
 import { artifactFilename, parseArtifactManifest, type ArtifactKind } from './artifacts';
 
 export const privatePdfHeaders = {
@@ -11,9 +10,7 @@ export const privatePdfHeaders = {
   'Cross-Origin-Resource-Policy': 'same-origin',
 };
 type Actor = { id: string; role?: string };
-class PdfDownloadError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
-}
+class PdfDownloadError extends PdfTransferError {}
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!);
 }
@@ -68,7 +65,6 @@ function pdfSuccessHeaders(kind: ArtifactKind, disposition: 'inline' | 'attachme
 
 /** Fresh authorization for every transfer; approved masters are only read, never regenerated. */
 export async function submissionPdfResponse(request: Request, id: string, actor: Actor | null, method: 'GET' | 'HEAD' = 'GET'): Promise<NextResponse> {
-  let body: Awaited<ReturnType<typeof openS3Object>>['body'] | undefined;
   try {
     if (!actor?.id) throw new PdfDownloadError(401, 'Sign in to request this PDF.');
     const { kind, disposition } = options(request);
@@ -89,79 +85,15 @@ export async function submissionPdfResponse(request: Request, id: string, actor:
     if (submission.artifactManifest !== null && (!manifest || manifest.submissionId !== id || manifest.submissionRevision !== submission.revision || manifest[kind].s3Key !== key)) {
       throw new PdfDownloadError(409, 'The PDF does not match its published artifact record. Please contact support.');
     }
-    const descriptor = manifest?.[kind];
-    if (method === 'HEAD') {
-      // Metadata-only transfer: HEAD must never open the object body, or every
-      // probe would pull the whole PDF out of storage.
-      const head = await headS3Object(key);
-      if (!head) throw new PdfDownloadError(404, 'The stored PDF is missing. Please contact support; retrying will not regenerate or replace an approved master.');
-      if (!Number.isSafeInteger(head.size) || !head.size || head.size < 0 || (descriptor && head.size !== descriptor.bytes)) {
-        throw new PdfDownloadError(502, 'The stored PDF length could not be verified. Please retry or contact support.');
-      }
-      return new NextResponse(null, { headers: pdfSuccessHeaders(kind, disposition, head.size, submission.title) });
-    }
-    let object: Awaited<ReturnType<typeof openS3Object>>;
-    try { object = await openS3Object(key, request.signal); }
-    catch (cause) {
-      const error = cause as { name?: string; $metadata?: { httpStatusCode?: number } };
-      if (error.name === 'NoSuchKey' || error.name === 'NotFound' || error.$metadata?.httpStatusCode === 404) {
-        throw new PdfDownloadError(404, 'The stored PDF is missing. Please contact support; retrying will not regenerate or replace an approved master.');
-      }
-      throw cause;
-    }
-    body = object.body;
-    if (!Number.isSafeInteger(object.size) || !object.size || object.size < 0 || (descriptor && object.size !== descriptor.bytes)) {
-      throw new PdfDownloadError(502, 'The stored PDF length could not be verified. Please retry or contact support.');
-    }
-    const size = object.size;
-    const source = object.body;
-    const iterator = source[Symbol.asyncIterator]();
-    const hash = descriptor ? createHash('sha256') : null;
-    let received = 0;
-    let pending: Uint8Array | undefined;
-    let finished = false;
-    const stop = () => { source.destroy(); };
-    request.signal.addEventListener('abort', stop, { once: true });
-    const cleanup = () => { request.signal.removeEventListener('abort', stop); source.destroy(); };
-    const stream = new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        try {
-          if (request.signal.aborted) throw new Error('PDF request canceled');
-          // Hold the final chunk until length and (when known) checksum pass.
-          // A corrupt or interrupted source must not look like a complete HTTP transfer.
-          while (!finished) {
-            const next = await iterator.next();
-            if (finished) return; // Consumer cancellation can occur while awaiting storage.
-            if (request.signal.aborted) throw new Error('PDF request canceled');
-            if (next.done) {
-              finished = true;
-              if (received !== size || (descriptor && hash!.digest('hex') !== descriptor.sha256)) throw new Error('Incomplete or changed PDF transfer');
-              if (pending) controller.enqueue(pending);
-              controller.close();
-              cleanup();
-              return;
-            }
-            const bytes = new Uint8Array(next.value);
-            received += bytes.byteLength;
-            if (received > size) throw new Error('PDF transfer exceeds its advertised length');
-            hash?.update(bytes);
-            const previous = pending;
-            pending = bytes;
-            if (previous) { controller.enqueue(previous); return; }
-          }
-        } catch {
-          finished = true;
-          cleanup();
-          console.error(JSON.stringify({ event: 'pdf-transfer-failed', submissionId: id, kind }));
-          controller.error(new Error('The PDF transfer failed. Check browser downloads and retry.'));
-        }
+    const transfer = await preparePdfTransfer(request, key, {
+      method, descriptor: manifest?.[kind],
+      outcome(value) {
+        if (value === 'FAILED') console.error(JSON.stringify({ event: 'pdf-transfer-failed', submissionId: id, kind }));
       },
-      cancel() { finished = true; cleanup(); },
-    }, { highWaterMark: 0 });
-    return new NextResponse(stream, { headers: pdfSuccessHeaders(kind, disposition, size, submission.title) });
+    });
+    return new NextResponse(transfer.body, { headers: pdfSuccessHeaders(kind, disposition, transfer.size, submission.title) });
   } catch (cause) {
-    body?.destroy();
-    if (cause instanceof PdfDownloadError) return pdfErrorResponse(request, cause.status, cause.message);
+    if (cause instanceof PdfTransferError) return pdfErrorResponse(request, cause.status, cause.message);
     console.error(JSON.stringify({ event: 'pdf-request-failed', submissionId: id }));
     return pdfErrorResponse(request, 503, 'The PDF request could not be started. Please retry.');
   }

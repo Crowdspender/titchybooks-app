@@ -136,8 +136,7 @@ export default function UploadGrid() {
 
       {submitError && (
         <p role="alert">
-          {submitError}.{" "}
-          {submitAmbiguous
+          {submitError}. {submitAmbiguous
             ? "The book may already have been created — check your dashboard before retrying. Your selected images remain available."
             : "Your selected images remain available to retry."}
         </p>

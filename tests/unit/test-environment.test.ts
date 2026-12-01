@@ -30,12 +30,21 @@ it('overrides provider credentials and the database with test-only values', () =
   expect(env.STRIPE_WEBHOOK_SECRET).toBe('');
   expect(env.RESEND_API_KEY).toBe('');
   expect(env.ORDER_SHIPPING_POLICY_JSON).toBe('');
+  expect(env.MARKETPLACE_CATALOG_ENABLED).toBe('false');
+  expect(env.MARKETPLACE_LISTINGS_ENABLED).toBe('false');
+  expect(env.MARKETPLACE_CHECKOUT_ENABLED).toBe('false');
+  expect(env.MARKETPLACE_PRODUCTION_ENABLED).toBe('false');
+  expect(env.MARKETPLACE_STRIPE_ACCOUNT_ID).toBe('');
+  expect(env.MARKETPLACE_STRIPE_MODE).toBe('');
+  expect(env.MARKETPLACE_PRODUCTION_SECRET).toBe('');
 });
 
 it('drops inherited credentials, session rotation keys, proxies, and Node loaders', () => {
   for (const name of ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'RESEND_API_KEY',
     'AWS_SESSION_TOKEN', 'AUTH_SECRET_3', 'NEXTAUTH_SECRET', 'DIRECT_URL',
-    'ADMIN_PASSWORD', 'HTTPS_PROXY', 'NODE_OPTIONS', 'UNRELATED_PROVIDER_TOKEN', 'ORDER_SHIPPING_POLICY_JSON']) {
+    'ADMIN_PASSWORD', 'HTTPS_PROXY', 'NODE_OPTIONS', 'UNRELATED_PROVIDER_TOKEN', 'ORDER_SHIPPING_POLICY_JSON',
+    'MARKETPLACE_CATALOG_ENABLED', 'MARKETPLACE_LISTINGS_ENABLED', 'MARKETPLACE_CHECKOUT_ENABLED',
+    'MARKETPLACE_PRODUCTION_ENABLED', 'MARKETPLACE_STRIPE_ACCOUNT_ID', 'MARKETPLACE_STRIPE_MODE', 'MARKETPLACE_PRODUCTION_SECRET']) {
     vi.stubEnv(name, 'inherited-sensitive-value');
   }
   const env = offlineTestEnvironment();

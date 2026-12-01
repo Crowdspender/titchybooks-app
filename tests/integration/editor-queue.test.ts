@@ -9,6 +9,7 @@ import { claimRenderJob, enqueueRenderJob, failRender, heartbeat, processRenderJ
 import { parseRenderSnapshot } from '@/lib/pdf/snapshot';
 import type { RenderArtifacts } from '@/lib/pdf/render-output';
 import { prisma } from '@/lib/prisma';
+import * as publications from '@/lib/marketplace/publications';
 import { uploadToS3 } from '@/lib/s3';
 import { PRINT_SHEET_FILENAME, READING_PDF_FILENAME, parseArtifactManifest, verifyArtifact } from '@/lib/pdf/artifacts';
 import { POST as create } from '@/app/api/submissions/route';
@@ -122,6 +123,18 @@ describe('editor API and transactional submission', () => {
     expect(await db.submission.findUniqueOrThrow({ where: { id: draft.id } })).toEqual(reviewed);
     expect(reviewed.pdfS3Key).toBe('retained/master.pdf');
     expect(reviewed.readingPdfS3Key).toBe('retained/reading.pdf');
+  });
+
+  it('rolls technical approval back when edition registration fails', async () => {
+    const draft = await createDraft(session.user!.id);
+    await db.submission.update({ where: { id: draft.id }, data: { status: 'PENDING', pdfS3Key: 'retained/master.pdf' } });
+    session.user = await createUser('ADMIN');
+    const failure = vi.spyOn(publications, 'registerPublicationVersion').mockRejectedValueOnce(new Error('Synthetic edition failure'));
+    try {
+      expect((await moderate(request({ action: 'APPROVE' }), params(draft.id))).status).toBe(500);
+      expect((await db.submission.findUniqueOrThrow({ where: { id: draft.id } })).status).toBe('PENDING');
+      expect(await db.publicationVersion.count({ where: { sourceSubmissionId: draft.id } })).toBe(0);
+    } finally { failure.mockRestore(); }
   });
 
   it('rejects a downgraded administrator despite the stale ADMIN session claim', async () => {
@@ -295,6 +308,11 @@ describe('durable worker', () => {
     expect(visible).toMatchObject({ submissionStatus: 'PENDING', jobStatus: 'COMPLETED', pdfUrl: null });
     session.user = await createUser('ADMIN');
     expect((await moderate(request({ action: 'APPROVE' }), params(submission.id))).status).toBe(200);
+    const registered = await db.publicationVersion.findUniqueOrThrow({ where: {
+      sourceSubmissionId_sourceRevision: { sourceSubmissionId: submission.id, sourceRevision: submission.revision },
+    } });
+    expect(registered).toMatchObject({ approvalKind: 'MANUAL', approvedById: session.user.id, printSourceKey: submission.pdfS3Key });
+    expect(await db.publicationQualification.count({ where: { versionId: registered.id } })).toBe(0);
     expect((await (await status(request(), params(submission.id))).json()).pdfUrl).toBe(`/api/submissions/${submission.id}/downloads?kind=print`);
   });
 

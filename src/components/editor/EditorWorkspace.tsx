@@ -404,7 +404,10 @@ export default function EditorWorkspace({
   // Document signature captured when the recovery snapshot was reviewed; the
   // displayed copy is hidden as soon as the draft moves past it.
   const [recoveryBaseline, setRecoveryBaseline] = useState<string | null>(null);
-  const recoverySignature = [title, ...PAGE_LABELS.map((label) => pagesByLabel[label].sceneJson)].join("\u0000");
+  const recoverySignature = [
+    title,
+    ...PAGE_LABELS.map((label) => pagesByLabel[label].sceneJson),
+  ].join("\u0000");
   useLayoutEffect(() => {
     documentRef.current = { title, pagesByLabel };
   }, [title, pagesByLabel]);
@@ -856,11 +859,9 @@ export default function EditorWorkspace({
           }
         } catch (error) {
           // Never expose an incomplete template as an editable replacement.
-          throw error instanceof Error
-            ? error
-            : new Error(
-              "The protected template is unavailable. Reconnect and retry.",
-            );
+          throw error instanceof Error ? error : new Error(
+            "The protected template is unavailable. Reconnect and retry.",
+          );
         }
       }
 
@@ -971,7 +972,9 @@ export default function EditorWorkspace({
     }
 
     function bootIntent() {
-      return `${submissionId ?? ""}:${Boolean(forceNew)}:${startNewRequested}:${newDraftSeq}`;
+      return `${submissionId ?? ""}:${
+        Boolean(forceNew)
+      }:${startNewRequested}:${newDraftSeq}`;
     }
 
     async function boot() {
@@ -1290,7 +1293,10 @@ export default function EditorWorkspace({
 
   function documentSignature() {
     const current = documentRef.current;
-    return [current.title, ...PAGE_LABELS.map((label) => current.pagesByLabel[label].sceneJson)].join("\u0000");
+    return [
+      current.title,
+      ...PAGE_LABELS.map((label) => current.pagesByLabel[label].sceneJson),
+    ].join("\u0000");
   }
 
   function reviewRecoveryCopy() {

@@ -240,6 +240,15 @@ body {
   border-color: var(--color-border-strong);
 }
 
+.production-review .btn {
+  white-space: normal;
+  max-width: 100%;
+}
+
+.production-review select {
+  min-width: 0;
+}
+
 /* ── Input System ──────────────────────────────────────────────────────────── */
 .input {
   width: 100%;

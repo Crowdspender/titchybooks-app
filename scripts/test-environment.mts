@@ -12,6 +12,7 @@ const inheritedNames = [
 ];
 // Runners execute from the workspace root, including Playwright's CJS loader.
 const networkGuard = pathToFileURL(resolve('scripts/test-network-guard.mjs'));
+const credentialGuard = pathToFileURL(resolve('scripts/offline-credential-guard.mjs'));
 
 export function offlineTestEnvironment(): Record<string, string> & { NODE_ENV: 'test' } {
   const env: Record<string, string> = {};
@@ -44,13 +45,16 @@ export function offlineTestEnvironment(): Record<string, string> & { NODE_ENV: '
     OPENAI_API_KEY: 'test-only', OPENAI_MODEL: 'test-model',
     RESEND_API_KEY: '', STRIPE_SECRET_KEY: '', STRIPE_WEBHOOK_SECRET: '',
     ORDER_SHIPPING_POLICY_JSON: '',
+    MARKETPLACE_CATALOG_ENABLED: 'false', MARKETPLACE_LISTINGS_ENABLED: 'false',
+    MARKETPLACE_CHECKOUT_ENABLED: 'false', MARKETPLACE_PRODUCTION_ENABLED: 'false',
+    MARKETPLACE_STRIPE_ACCOUNT_ID: '', MARKETPLACE_STRIPE_MODE: '', MARKETPLACE_PRODUCTION_SECRET: '',
     EMAIL_FROM: 'fixture@example.invalid', CONTACT_INBOX_EMAIL: 'fixture@example.invalid',
     ADMIN_EMAIL: '', ADMIN_PASSWORD: '', TEST_EMAIL: '',
     HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '', NO_PROXY: '*',
     NEXT_TELEMETRY_DISABLED: '1', PRISMA_HIDE_UPDATE_MESSAGE: '1',
     PRISMA_ENGINES_CHECKSUM_IGNORE_MISSING: '0',
     // Replaces inherited loaders; inherited children/workers get the guard too.
-    NODE_OPTIONS: `--import="${networkGuard.href}"`,
+    NODE_OPTIONS: `--import="${networkGuard.href}" --import="${credentialGuard.href}"`,
   };
 }
 

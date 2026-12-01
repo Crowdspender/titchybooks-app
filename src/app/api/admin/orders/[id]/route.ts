@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { Prisma } from '@prisma/client';
+import { fulfillmentOrderInclude } from '@/lib/marketplace/fulfillment-status';
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
 import { ORDER_STATUS_TRANSITIONS } from "@/lib/pricing/constants";
@@ -7,6 +9,8 @@ import { PaymentReviewRequired } from "@/lib/orders/payment-attempts";
 import { closeCheckoutSessionForManualSettlement } from "@/lib/orders/payment-reconciliation";
 import { recordPaymentAlert } from "@/lib/orders/payment-alerts";
 import { adminUpdateOrderSchema } from "@/lib/pricing/schema";
+import { legacyPrintOrder, OrderOriginMismatch } from "@/lib/orders/origin";
+import { adminOrderView, withFulfillmentReview } from "@/lib/marketplace/order-readers";
 
 export const dynamic = "force-dynamic";
 
@@ -15,24 +19,31 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const session = await auth();
-  if (!session?.user?.id || session.user.role !== "ADMIN") {
+  if (!session?.user?.id || (await prisma.user.findUnique({
+    where: { id: session.user.id }, select: { role: true },
+  }))?.role !== "ADMIN") {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
   const { id } = await params;
-  const order = await prisma.order.findUnique({
+  const order = await prisma.$transaction(tx => tx.order.findUnique({
     where: { id },
     include: {
       submission: { select: { id: true, title: true, status: true } },
       user: { select: { id: true, email: true, name: true } },
+      ...fulfillmentOrderInclude,
     },
-  });
+  }).then(async row => row ? (await withFulfillmentReview(tx, [row]))[0] : null), { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
 
   if (!order) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
-  return NextResponse.json({ order });
+  if ((await prisma.user.findUnique({ where: { id: session.user.id }, select: { role: true } }))?.role !== "ADMIN") {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+  return NextResponse.json({ order: adminOrderView(order) },
+    { headers: { "Cache-Control": "private, no-store" } });
 }
 
 export async function PATCH(
@@ -40,7 +51,9 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const session = await auth();
-  if (!session?.user?.id || session.user.role !== "ADMIN") {
+  if (!session?.user?.id || (await prisma.user.findUnique({
+    where: { id: session.user.id }, select: { role: true },
+  }))?.role !== "ADMIN") {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
@@ -59,6 +72,13 @@ export async function PATCH(
       { error: parsed.error.issues[0].message },
       { status: 400 }
     );
+  }
+
+  const target = await prisma.order.findUnique({ where: { id }, select: { origin: true } });
+  if (!target) return NextResponse.json({ error: "Not found" }, { status: 404 });
+  if (target.origin === "MARKETPLACE") {
+    const error = new OrderOriginMismatch();
+    return NextResponse.json({ error: error.message, code: error.code }, { status: 409 });
   }
 
   try {
@@ -83,7 +103,8 @@ export async function PATCH(
         allowed: result.status ? ORDER_STATUS_TRANSITIONS[result.status] : [],
       }, { status: 400 });
     }
-    return NextResponse.json({ order: result.order });
+    return NextResponse.json({ order: legacyPrintOrder(result.order) },
+      { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     if (error instanceof PaymentReviewRequired) {
       return NextResponse.json({ error: error.message, code: "PAYMENT_REVIEW_REQUIRED" }, { status: 409 });

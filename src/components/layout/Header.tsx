@@ -37,7 +37,7 @@ export default function Header() {
         {/* Brand */}
         <Link
           href="/"
-          className="flex items-center no-underline"
+          className="flex shrink-0 items-center no-underline"
         >
           <Image
             src="/titchybooks-logo.png"
@@ -50,11 +50,14 @@ export default function Header() {
         </Link>
 
         {/* Desktop nav */}
-        <nav className="hidden md:flex items-center gap-1">
+        <nav className="hidden xl:flex items-center gap-1">
+          <NavLink href="/shop">Shop</NavLink>
+          <NavLink href="/basket">Basket</NavLink>
           {session?.user
             ? (
               <>
                 <NavLink href="/dashboard">Dashboard</NavLink>
+                <NavLink href="/dashboard/purchases">Purchases</NavLink>
                 <NavLink href="/create?new=true">New Book</NavLink>
                 <NavLink href="/vault">Vault</NavLink>
                 <NavLink href="/contact">Contact</NavLink>
@@ -69,7 +72,8 @@ export default function Header() {
                 )}
                 <NavDivider />
                 <span
-                  className="px-3 py-1 text-xs font-medium rounded-full"
+                  className="max-w-36 truncate px-3 py-1 text-xs font-medium rounded-full"
+                  title={session.user.email ?? undefined}
                   style={{
                     background: "var(--color-primary-muted)",
                     color: "var(--color-primary)",
@@ -102,49 +106,58 @@ export default function Header() {
         </nav>
 
         {/* Mobile menu button */}
-        <button
-          className="md:hidden btn btn-ghost btn-sm p-2"
-          onClick={() => setMobileOpen((v) => !v)}
-          aria-label="Toggle menu"
-        >
-          {mobileOpen
-            ? (
-              <svg
-                width="20"
-                height="20"
-                viewBox="0 0 20 20"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-              >
-                <path d="M5 5l10 10M15 5L5 15" />
-              </svg>
-            )
-            : (
-              <svg
-                width="20"
-                height="20"
-                viewBox="0 0 20 20"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-              >
-                <path d="M3 5h14M3 10h14M3 15h14" />
-              </svg>
-            )}
-        </button>
+        <div className="xl:hidden">
+          <button
+            className="btn btn-ghost btn-sm p-2"
+            onClick={() => setMobileOpen((v) => !v)}
+            aria-label="Toggle menu"
+            aria-expanded={mobileOpen}
+          >
+            {mobileOpen
+              ? (
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 20 20"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                >
+                  <path d="M5 5l10 10M15 5L5 15" />
+                </svg>
+              )
+              : (
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 20 20"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                >
+                  <path d="M3 5h14M3 10h14M3 15h14" />
+                </svg>
+              )}
+          </button>
+        </div>
       </div>
 
       {/* Mobile nav dropdown */}
       {mobileOpen && (
         <div
-          className="md:hidden border-t"
+          className="xl:hidden border-t"
           style={{
             borderColor: "var(--color-border)",
             background: "var(--color-surface)",
           }}
         >
           <div className="page-container py-4 flex flex-col gap-1">
+            <MobileNavLink href="/shop" onClick={() => setMobileOpen(false)}>
+              Shop
+            </MobileNavLink>
+            <MobileNavLink href="/basket" onClick={() => setMobileOpen(false)}>
+              Basket
+            </MobileNavLink>
             {session?.user
               ? (
                 <>
@@ -153,6 +166,12 @@ export default function Header() {
                     onClick={() => setMobileOpen(false)}
                   >
                     Dashboard
+                  </MobileNavLink>
+                  <MobileNavLink
+                    href="/dashboard/purchases"
+                    onClick={() => setMobileOpen(false)}
+                  >
+                    Purchases
                   </MobileNavLink>
                   <MobileNavLink
                     href="/create?new=true"
@@ -209,7 +228,7 @@ export default function Header() {
                     style={{ background: "var(--color-border)" }}
                   />
                   <div
-                    className="px-3 py-1.5 text-xs font-medium rounded-full w-fit mb-1"
+                    className="max-w-full break-all px-3 py-1.5 text-xs font-medium rounded-full w-fit mb-1"
                     style={{
                       background: "var(--color-primary-muted)",
                       color: "var(--color-primary)",
@@ -271,7 +290,7 @@ function NavLink({
   return (
     <Link
       href={href}
-      className="px-3 py-1.5 text-sm font-medium rounded-full transition-colors no-underline"
+      className="whitespace-nowrap px-3 py-1.5 text-sm font-medium rounded-full transition-colors no-underline"
       style={{
         color: "var(--color-text-muted)",
         transition:

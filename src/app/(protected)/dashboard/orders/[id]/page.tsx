@@ -1,4 +1,6 @@
 import Link from "next/link";
+import { Prisma } from "@prisma/client";
+import { fulfillmentOrderInclude } from "@/lib/marketplace/fulfillment-status";
 import { notFound, redirect } from "next/navigation";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
@@ -9,6 +11,13 @@ import PaymentStatus, {
 } from "@/components/orders/PaymentStatus";
 import { type Zone, ZONE_LABELS } from "@/lib/pricing/constants";
 import { formatCharge, isCurrency } from "@/lib/pricing/currency";
+import { legacyPrintOrder } from "@/lib/orders/origin";
+import {
+    marketplaceOrderView,
+    withFulfillmentReview,
+} from "@/lib/marketplace/order-readers";
+import MarketplaceOrderDetails from "@/components/orders/MarketplaceOrderDetails";
+import { marketplaceCheckoutAvailable } from "@/lib/marketplace/checkout-status";
 
 export default async function OrderDetailPage({
     params,
@@ -24,24 +33,94 @@ export default async function OrderDetailPage({
 
     const { id } = await params;
     const { checkout } = await searchParams;
-    const order = await prisma.order.findUnique({
-        where: { id },
-        include: {
-            submission: { select: { id: true, title: true, status: true } },
-        },
-    });
+    const row = await prisma.$transaction((tx) =>
+        tx.order.findUnique({
+            where: { id },
+            include: {
+                submission: { select: { id: true, title: true, status: true } },
+                ...fulfillmentOrderInclude,
+            },
+        }).then(async (row) =>
+            row ? (await withFulfillmentReview(tx, [row]))[0] : null
+        ), { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
 
-    if (!order) notFound();
-    if (order.userId !== session.user.id) {
-        const currentRole = session.user.role === "ADMIN"
-            ? (await prisma.user.findUnique({
-                where: { id: session.user.id },
-                select: { role: true },
-            }))?.role
-            : null;
+    if (!row) notFound();
+    if (row.userId !== session.user.id) {
+        const currentRole = (await prisma.user.findUnique({
+            where: { id: session.user.id },
+            select: { role: true },
+        }))?.role;
         if (currentRole !== "ADMIN") redirect("/dashboard/orders");
     }
 
+    if (row.origin === "MARKETPLACE") {
+        const order = marketplaceOrderView(row);
+        const canPay = row.userId === session.user.id &&
+            order.status === "PENDING_PAYMENT" &&
+            !order.paymentHold &&
+            ["UNPAID", "FAILED"].includes(order.paymentState ?? "") &&
+            isStripeConfigured() &&
+            await marketplaceCheckoutAvailable(order.items.map((item) =>
+                item.format
+            ));
+        return (
+            <div className="page-container py-10">
+                {(checkout === "success" || checkout === "canceled") && (
+                    <p className="card p-4 mb-6 text-sm" role="status">
+                        Returned from checkout.{" "}
+                        {paymentMessage(
+                            order.paymentState,
+                            order.paymentHold,
+                            "MARKETPLACE",
+                        )}
+                    </p>
+                )}
+                <div className="mb-8 flex flex-wrap items-start justify-between gap-4">
+                    <div>
+                        <p className="section-label mb-2">Marketplace order</p>
+                        <h1 className="text-3xl font-semibold">
+                            Order {order.id.slice(0, 8)}
+                        </h1>
+                    </div>
+                    <Link
+                        href="/dashboard/orders"
+                        className="btn btn-ghost btn-sm"
+                    >
+                        ← All orders
+                    </Link>
+                </div>
+                <MarketplaceOrderDetails order={order} />
+                <div className="mt-5 flex flex-wrap items-center gap-4">
+                    {canPay
+                        ? (
+                            <PayNowButton
+                                orderId={order.id}
+                                paymentState={order.paymentState}
+                            />
+                        )
+                        : (
+                            <p className="text-sm" role="status">
+                                New marketplace payment issuance is unavailable
+                                here. Your accepted GBP terms remain unchanged.
+                            </p>
+                        )}
+                    <form method="get">
+                        <button className="btn btn-ghost btn-sm">
+                            Refresh payment status
+                        </button>
+                    </form>
+                    <Link
+                        href="/contact?topic=other"
+                        className="text-sm underline"
+                    >
+                        Request payment review
+                    </Link>
+                </div>
+            </div>
+        );
+    }
+
+    const order = legacyPrintOrder(row);
     const fmt = (v: number) => `${v.toLocaleString("en-US")} HUF`;
     const charge =
         order.expectedMinorAmount !== null && isCurrency(order.currency)
@@ -56,11 +135,14 @@ export default async function OrderDetailPage({
     // An unproven legacy charge (no accepted amount and no stored session) always
     // 409s at the payment endpoint: offer review instead of a dead Pay Now. A
     // stored session can still prove the missing charge, so retry stays available.
-    const hasRecoverableCharge = order.expectedMinorAmount !== null || order.stripeSessionId !== null;
-    const canPay = order.status === "PENDING_PAYMENT" && !order.paymentHold && hasRecoverableCharge &&
+    const hasRecoverableCharge = order.expectedMinorAmount !== null ||
+        order.stripeSessionId !== null;
+    const canPay = order.status === "PENDING_PAYMENT" && !order.paymentHold &&
+        hasRecoverableCharge &&
         (order.paymentState === null ||
             ["UNPAID", "FAILED"].includes(order.paymentState));
-    const unprovenPending = order.status === "PENDING_PAYMENT" && !order.paymentHold && !hasRecoverableCharge;
+    const unprovenPending = order.status === "PENDING_PAYMENT" &&
+        !order.paymentHold && !hasRecoverableCharge;
     const banner = checkout === "success" || checkout === "canceled"
         ? {
             text: `${
@@ -97,7 +179,10 @@ export default async function OrderDetailPage({
                 </div>
                 <div className="flex items-center gap-3">
                     {canPay && isStripeConfigured() && (
-                        <PayNowButton orderId={order.id} paymentState={order.paymentState} />
+                        <PayNowButton
+                            orderId={order.id}
+                            paymentState={order.paymentState}
+                        />
                     )}
                     {unprovenPending && (
                         <Link

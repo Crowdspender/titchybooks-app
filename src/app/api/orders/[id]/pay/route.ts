@@ -11,6 +11,8 @@ import { assertChargeAmount } from "@/lib/pricing/charge";
 import { assertDestinationWeight, loadShippingPolicy, ManualQuoteRequired, resolveDestination } from "@/lib/pricing/destination";
 import type { PreviewOffer } from "@/lib/pricing/offer";
 import { ZONES, type Zone } from "@/lib/pricing/constants";
+import { isLegacyPrintOrder, legacyPrintOrder } from "@/lib/orders/origin";
+import { MarketplaceUnavailable } from "@/lib/marketplace/readiness";
 
 export const dynamic = "force-dynamic";
 
@@ -37,17 +39,47 @@ export async function POST(
   }
 
   const { id } = await params;
-  const order = await prisma.order.findUnique({
+  const row = await prisma.order.findUnique({
     where: { id },
     include: { submission: { select: { title: true } }, user: { select: { email: true } } },
   });
-  if (!order) {
+  if (!row) {
     return NextResponse.json({ error: "Order not found" }, { status: 404 });
   }
-  if (order.userId !== session.user.id && (session.user.role !== "ADMIN" ||
+  if (row.userId !== session.user.id && (session.user.role !== "ADMIN" ||
       (await prisma.user.findUnique({ where: { id: session.user.id }, select: { role: true } }))?.role !== "ADMIN")) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
+  if (row.origin === "MARKETPLACE") {
+    const headers = { "Cache-Control": "private, no-store" };
+    const review = () => NextResponse.json({ error: "Payment needs review. Your accepted GBP terms and history are retained.",
+      code: "PAYMENT_REVIEW_REQUIRED", contactUrl: "/contact?topic=other" }, { status: 409, headers });
+    try {
+      const latest = await prisma.paymentAttempt.findFirst({ where: { orderId: row.id }, orderBy: { sequence: "desc" } });
+      const recoverable = latest && !latest.sessionId && ["PREPARED", "AMBIGUOUS"].includes(latest.status);
+      // Retained payments reconcile even when new sales are disabled. Never
+      // import a legacy session or load today's owner-print shipping/FX policy.
+      if (!recoverable && (latest || row.stripeSessionId)) {
+        const result = await reconcileOrderPayment(row.id);
+        if (result.hold) return review();
+        if (["PAID", "MANUAL_PAID", "PROCESSING"].includes(result.state ?? "")) {
+          return NextResponse.json({ paymentState: result.state, checkoutUrl: null }, { headers });
+        }
+        if (!["UNPAID", "FAILED"].includes(result.state ?? "")) return review();
+      }
+      const attempt = await preparePaymentAttempt(row.id, "Marketplace order", row.user.email);
+      const issued = await issuePaymentAttempt(attempt.id);
+      return NextResponse.json({ checkoutUrl: issued.url, amountMinor: attempt.expectedMinorAmount,
+        currency: "GBP", attemptId: attempt.id }, { headers });
+    } catch (error) {
+      if (error instanceof MarketplaceUnavailable) return NextResponse.json({ error: error.message, code: error.code }, { status: 503, headers });
+      if (error instanceof PaymentReviewRequired || (error instanceof Error && error.message === "Provider session needs review")) return review();
+      console.error(JSON.stringify({ event: "marketplace-checkout-session-failed", orderId: row.id }));
+      return NextResponse.json({ error: "Payment is unavailable. Your accepted GBP amount is unchanged; check the order page before retrying." }, { status: 502, headers });
+    }
+  }
+  if (!isLegacyPrintOrder(row)) return NextResponse.json({ error: "Order origin needs review", code: "PAYMENT_REVIEW_REQUIRED" }, { status: 409 });
+  const order = legacyPrintOrder(row);
   if (order.status !== "PENDING_PAYMENT") {
     return NextResponse.json(
       { error: `Order is not awaiting payment (status: ${order.status})` },

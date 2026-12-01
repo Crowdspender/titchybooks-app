@@ -161,10 +161,15 @@ window.fetch = async (input, init) => {
             }],
         });
     }
-    if (!pdfCase && url.pathname === "/api/submissions" && init?.method === "POST") {
+    if (
+        !pdfCase && url.pathname === "/api/submissions" &&
+        init?.method === "POST"
+    ) {
         controls.createCount++;
         if (controls.createDelay > 0) {
-            await new Promise((resolve) => setTimeout(resolve, controls.createDelay));
+            await new Promise((resolve) =>
+                setTimeout(resolve, controls.createDelay)
+            );
         }
         const created = createBook(controls.createCount);
         createdBooks.set(created.id, created);
@@ -177,8 +182,12 @@ window.fetch = async (input, init) => {
         const created = createdBooks.get(createdMatch[1]);
         if (!created) return json({ error: "Unknown draft" }, 404);
         if (createdMatch[2]) {
-            if (init?.method !== "PUT") return json({ error: "Unsupported method" }, 405);
-            const page = created.pages.find((page) => page.pageLabel === createdMatch[2]);
+            if (init?.method !== "PUT") {
+                return json({ error: "Unsupported method" }, 405);
+            }
+            const page = created.pages.find((page) =>
+                page.pageLabel === createdMatch[2]
+            );
             if (!page) return json({ error: "Unknown page" }, 404);
             const body = JSON.parse(String(init.body)) as {
                 scene: EditorScene;
@@ -189,17 +198,28 @@ window.fetch = async (input, init) => {
             }
             page.sceneJson = JSON.stringify(body.scene);
             page.revision++;
-            controls.saves.push({ part: page.pageLabel, value: page.sceneJson, revision: page.revision });
+            controls.saves.push({
+                part: page.pageLabel,
+                value: page.sceneJson,
+                revision: page.revision,
+            });
             return json({ page });
         }
         if (init?.method === "PATCH") {
-            const body = JSON.parse(String(init.body)) as { title: string; revision: number };
+            const body = JSON.parse(String(init.body)) as {
+                title: string;
+                revision: number;
+            };
             if (body.revision !== created.revision) {
                 return json({ error: "Stale title revision" }, 409);
             }
             created.title = body.title;
             created.revision++;
-            controls.saves.push({ part: "title", value: created.title, revision: created.revision });
+            controls.saves.push({
+                part: "title",
+                value: created.title,
+                revision: created.revision,
+            });
         } else if (controls.failLoad) {
             return json({ error: "Draft not found" }, 404);
         }
@@ -244,7 +264,11 @@ window.fetch = async (input, init) => {
         }
         page.sceneJson = JSON.stringify(body.scene);
         page.revision++;
-        controls.saves.push({ part: page.pageLabel, value: page.sceneJson, revision: page.revision });
+        controls.saves.push({
+            part: page.pageLabel,
+            value: page.sceneJson,
+            revision: page.revision,
+        });
         sessionStorage.setItem(fixtureKey, JSON.stringify(book));
         return json({ page });
     }
@@ -256,7 +280,11 @@ window.fetch = async (input, init) => {
             }
             book.title = body.title;
             book.revision++;
-            controls.saves.push({ part: "title", value: book.title, revision: book.revision });
+            controls.saves.push({
+                part: "title",
+                value: book.title,
+                revision: book.revision,
+            });
             sessionStorage.setItem(fixtureKey, JSON.stringify(book));
         }
         return json({ submission: book });

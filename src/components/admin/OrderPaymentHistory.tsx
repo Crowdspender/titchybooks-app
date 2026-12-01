@@ -114,14 +114,12 @@ export default function OrderPaymentHistory({ orderId, onClose, onChanged }: {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(
-          action === "RECONCILE"
-            ? { action }
-            : {
-              action,
-              fingerprint,
-              explanation: explanation.trim(),
-              confirmed: true,
-            },
+          action === "RECONCILE" ? { action } : {
+            action,
+            fingerprint,
+            explanation: explanation.trim(),
+            confirmed: true,
+          },
         ),
       });
       const data = await response.json().catch(() => ({}));
@@ -188,7 +186,9 @@ export default function OrderPaymentHistory({ orderId, onClose, onChanged }: {
           className="btn btn-ghost btn-sm"
           disabled={busy || loading}
           onClick={() =>
-            setReload((value) => value + 1)}
+            setReload((value) =>
+              value + 1
+            )}
         >
           Reload payment history
         </button>
@@ -256,7 +256,8 @@ export default function OrderPaymentHistory({ orderId, onClose, onChanged }: {
                 <input
                   type="checkbox"
                   checked={confirmed}
-                  onChange={(event) => setConfirmed(event.target.checked)}
+                  onChange={(event) =>
+                    setConfirmed(event.target.checked)}
                 />
                 I reviewed these current financial facts and explicitly approve
                 releasing the fulfillment hold.
@@ -265,7 +266,8 @@ export default function OrderPaymentHistory({ orderId, onClose, onChanged }: {
                 className="btn btn-primary btn-sm"
                 disabled={!confirmed || explanation.trim().length < 10 ||
                   !fingerprint}
-                onClick={() => act("RELEASE_HOLD")}
+                onClick={() =>
+                  act("RELEASE_HOLD")}
               >
                 Release reviewed hold
               </button>

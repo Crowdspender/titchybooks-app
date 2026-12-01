@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { SubmissionStatus } from "@/lib/constants";
 import { z } from "zod";
 import { errorResponse, lockSubmission, SubmissionError } from "@/lib/editor/submission-store";
+import { registerPublicationVersion } from "@/lib/marketplace/publications";
 
 export const dynamic = "force-dynamic";
 
@@ -50,13 +51,17 @@ export async function PATCH(
       if (submission.status !== "PENDING" || !submission.pdfS3Key) {
         throw new SubmissionError(409, "Only rendered submissions awaiting review can be moderated; reload the list before retrying");
       }
-      return tx.submission.update({
+      const approved = await tx.submission.update({
         where: { id },
         data: {
           status: action === "APPROVE" ? SubmissionStatus.APPROVED : SubmissionStatus.REJECTED,
           rejectionReason,
         },
       });
+      if (action === 'APPROVE' && !approved.isTemplate) {
+        await registerPublicationVersion(tx, id, { kind: 'MANUAL', operatorId: session.user.id });
+      }
+      return approved;
     });
 
     return NextResponse.json({ submission: updated });

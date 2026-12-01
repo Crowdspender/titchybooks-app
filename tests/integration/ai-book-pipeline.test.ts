@@ -296,6 +296,12 @@ describe('autonomous AI book pipeline', () => {
     expect(submission.aiGenerated).toBe(true);
     expect(submission.templateId).toBe(templateId);
     expect(submission.status).toBe('APPROVED');
+    const edition = await db.publicationVersion.findUniqueOrThrow({ where: {
+      sourceSubmissionId_sourceRevision: { sourceSubmissionId: submission.id, sourceRevision: submission.revision },
+    } });
+    expect(edition).toMatchObject({ authorId: submission.userId, approvalKind: 'AI', approvedById: null,
+      approvalEvidence: { jobId: stored.id }, sourceManifest: submission.artifactManifest });
+    expect(await db.publicationQualification.count({ where: { versionId: edition.id } })).toBe(0);
     // Both deliverables were really rendered and published, and the manifest
     // QA verified describes exactly the bytes now stored on the submission.
     expect(submission.pdfS3Key).toMatch(/print-sheet-a4-fold\.pdf$/);

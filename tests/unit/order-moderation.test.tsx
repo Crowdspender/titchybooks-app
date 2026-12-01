@@ -209,9 +209,13 @@ it("keeps unmatched and held events visible across fulfillment filters and opens
       }
       // Honor the fulfillment filter so a dead SHIPPED button cannot pass:
       // the pending order must leave the list while events stay visible.
-      const status = new URL(input, "http://localhost").searchParams.get("status");
+      const status = new URL(input, "http://localhost").searchParams.get(
+        "status",
+      );
       return Response.json({
-        orders: status ? [order].filter(row => row.status === status) : [order],
+        orders: status
+          ? [order].filter((row) => row.status === status)
+          : [order],
       });
     }),
   );

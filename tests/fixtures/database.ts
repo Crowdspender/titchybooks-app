@@ -89,6 +89,9 @@ export async function cleanupFixtures() {
       ...users.flatMap(id => ['submission:user', 'quote:user', 'order:user', 'order-request:user', 'pay:user', 'ai-book:user', 'payment-review:admin'].map(prefix => `${prefix}:${id}`)),
       ...fixtureEmails.flatMap(email => [`login:${email}`, `forgot:email:${email}`])];
     await tx.rateLimitBucket.deleteMany({ where: { bucketKey: { in: ownedKeys } } });
+    // Approval tests register private, unqualified editions. Qualified/sold
+    // records remain protected and must be tested using transaction rollback.
+    await tx.publicationVersion.deleteMany({ where: { authorId: { in: users }, qualification: null } });
     await tx.aiBookJob.deleteMany({ where: { userId: { in: users } } });
     await tx.renderJob.deleteMany({ where: { submission: { userId: { in: users } } } });
     // Vault entries reference orders and submissions; orders reference submissions.

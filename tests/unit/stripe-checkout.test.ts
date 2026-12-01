@@ -23,6 +23,50 @@ it.each([{ currency: 'HUF' as const, amountMinor: 400000 }, { currency: 'EUR' as
   expect(sdk.create.mock.calls[0][0].adaptive_pricing).toEqual({ enabled: false });
   expect(sdk.create.mock.calls[0][1]).toEqual({ idempotencyKey: 'order:original-order:initial' });
 });
+it.each([1039, 199])('constructs one accepted GBP marketplace summary for %i pence without provider I/O', async amountMinor => {
+  const { buildMarketplaceCheckoutRequest } = await import('@/lib/stripe');
+  const request = buildMarketplaceCheckoutRequest({ orderId: 'marketplace-order', attemptId: 'marketplace-attempt',
+    amountMinor, idempotencyKey: 'frozen-marketplace-key', customerEmail: 'buyer@example.invalid' });
+  expect(request).toMatchObject({ mode: 'payment', client_reference_id: 'marketplace-order',
+    metadata: { orderId: 'marketplace-order', attemptId: 'marketplace-attempt', origin: 'MARKETPLACE' },
+    payment_intent_data: { metadata: { orderId: 'marketplace-order', attemptId: 'marketplace-attempt', origin: 'MARKETPLACE' } },
+    customer_email: 'buyer@example.invalid', billing_address_collection: 'required', allowed_payment_method_types: ['card'],
+    adaptive_pricing: { enabled: false }, automatic_tax: { enabled: false }, allow_promotion_codes: false,
+    success_url: 'http://localhost:3100/dashboard/orders/marketplace-order?checkout=success',
+    cancel_url: 'http://localhost:3100/dashboard/orders/marketplace-order?checkout=canceled',
+    line_items: [{ quantity: 1, price_data: { unit_amount: amountMinor, currency: 'gbp',
+      product_data: { name: 'Titchybooks marketplace order · accepted GBP total', description: expect.stringContaining('itemized in your order') } } }],
+  });
+  expect(request.line_items).toHaveLength(1);
+  expect(request).not.toHaveProperty('shipping_options');
+  expect(request).not.toHaveProperty('discounts');
+  expect(request).not.toHaveProperty('tax_id_collection');
+  expect(JSON.stringify(request)).not.toMatch(/HUF|private\/|commission|costSnapshot/);
+  expect(sdk.create).not.toHaveBeenCalled(); expect(sdk.account).not.toHaveBeenCalled();
+});
+it.each([0, 29, 1039.5, 100000000, Number.MAX_SAFE_INTEGER])('rejects invalid marketplace charge %s before provider I/O', async amountMinor => {
+  const { buildMarketplaceCheckoutRequest } = await import('@/lib/stripe');
+  expect(() => buildMarketplaceCheckoutRequest({ orderId: 'marketplace-order', attemptId: 'marketplace-attempt',
+    amountMinor, idempotencyKey: 'frozen-key' })).toThrow();
+  expect(sdk.create).not.toHaveBeenCalled();
+});
+it.each([{ orderId: '', attemptId: 'attempt' }, { orderId: 'order', attemptId: ' ' }])('requires marketplace issuance identities: %o', async identity => {
+  const { buildMarketplaceCheckoutRequest } = await import('@/lib/stripe');
+  expect(() => buildMarketplaceCheckoutRequest({ ...identity, amountMinor: 199, idempotencyKey: 'frozen-key' })).toThrow();
+  expect(sdk.create).not.toHaveBeenCalled();
+});
+it('reuses the exact stored marketplace request even when application URL or caller labels change', async () => {
+  const { buildMarketplaceCheckoutRequest, createCheckoutSession } = await import('@/lib/stripe');
+  const request = buildMarketplaceCheckoutRequest({ orderId: 'marketplace-order', attemptId: 'marketplace-attempt',
+    amountMinor: 1039, idempotencyKey: 'frozen-key', customerEmail: 'original@example.invalid' });
+  const frozen = JSON.parse(JSON.stringify(request));
+  vi.stubEnv('NEXTAUTH_URL', 'http://localhost:9999');
+  await createCheckoutSession({ orderId: 'marketplace-order', submissionTitle: 'A newer unrelated title',
+    amountMinor: 1039, currency: 'GBP', idempotencyKey: 'frozen-key', customerEmail: 'changed@example.invalid', providerRequest: frozen });
+  expect(sdk.create).toHaveBeenCalledWith(frozen, { idempotencyKey: 'frozen-key' });
+  expect(frozen.success_url).toContain('localhost:3100');
+  expect(frozen.customer_email).toBe('original@example.invalid');
+});
 it('retrieves the own-account context using the installed SDK null-ID signature', async () => {
   const { retrieveStripeAccountContext } = await import('@/lib/stripe');
   expect(await retrieveStripeAccountContext()).toEqual({ accountId: 'acct_synthetic', livemode: false });
@@ -68,6 +112,28 @@ it.each([
   sdk.retrieve.mockResolvedValue({ ...canonical, ...('amount_total' in patch ? { amount_subtotal: patch.amount_total } : {}), ...patch });
   const { retrieveOrderCheckoutSession } = await import('@/lib/stripe');
   await expect(retrieveOrderCheckoutSession('cs_test_synthetic', 'original-order', 'EUR')).rejects.toThrow();
+});
+it.each([null, 'GB'])('recovers an unpaid marketplace session with required billing and exact attempt identity (country: %s)', async country => {
+  const { retrieveOrderCheckoutSession } = await import('@/lib/stripe');
+  sdk.retrieve.mockResolvedValue({ id: 'cs_test_synthetic', mode: 'payment', livemode: false,
+    client_reference_id: 'original-order', metadata: { orderId: 'original-order', attemptId: 'attempt', origin: 'MARKETPLACE' },
+    currency: 'gbp', amount_total: 199, amount_subtotal: 199, automatic_tax: { enabled: false }, adaptive_pricing: { enabled: false },
+    billing_address_collection: 'required', allow_promotion_codes: false, payment_method_types: ['card'],
+    customer_details: { address: { country } }, total_details: null, status: 'open', payment_status: 'unpaid' });
+  expect((await retrieveOrderCheckoutSession('cs_test_synthetic', 'original-order', 'GBP', { origin: 'MARKETPLACE', attemptId: 'attempt' })).amount_total).toBe(199);
+});
+it.each([
+  { metadata: { orderId: 'original-order', attemptId: 'other', origin: 'MARKETPLACE' } },
+  { metadata: { orderId: 'original-order', attemptId: 'attempt' } }, { billing_address_collection: 'auto' },
+  { allow_promotion_codes: true }, { payment_method_types: ['card', 'klarna'] }, { payment_method_types: undefined },
+  { customer_details: { address: { country: 'US' } } },
+])('rejects marketplace recovery context %j', async patch => {
+  const { retrieveOrderCheckoutSession } = await import('@/lib/stripe');
+  sdk.retrieve.mockResolvedValue({ id: 'cs_test_synthetic', mode: 'payment', livemode: false,
+    client_reference_id: 'original-order', metadata: { orderId: 'original-order', attemptId: 'attempt', origin: 'MARKETPLACE' },
+    currency: 'gbp', amount_total: 199, amount_subtotal: 199, automatic_tax: { enabled: false },
+    billing_address_collection: 'required', allow_promotion_codes: false, payment_method_types: ['card'], total_details: null, ...patch });
+  await expect(retrieveOrderCheckoutSession('cs_test_synthetic', 'original-order', 'GBP', { origin: 'MARKETPLACE', attemptId: 'attempt' })).rejects.toThrow('Provider session needs review');
 });
 it('requires HUF charge divisibility by 100 rather than reconstructing forint amounts', async () => {
   const canonical = await sdk.retrieve();

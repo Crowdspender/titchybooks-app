@@ -4,6 +4,9 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { OrderPaymentState } from "@prisma/client";
 import OrderPaymentHistory from "./OrderPaymentHistory";
+import MarketplaceOrderDetails from "@/components/orders/MarketplaceOrderDetails";
+import type { MarketplaceOrderView } from "@/lib/marketplace/order-readers";
+import { fulfillmentStateLabel } from "@/lib/marketplace/fulfillment-status";
 import { paymentStateLabel } from "@/components/orders/PaymentStatus";
 import { formatCharge, isCurrency } from "@/lib/pricing/currency";
 import {
@@ -12,7 +15,8 @@ import {
     type OrderStatus,
 } from "@/lib/pricing/constants";
 
-interface AdminOrderRow {
+interface LegacyAdminOrderRow {
+    origin?: "LEGACY_PRINT";
     id: string;
     status: OrderStatus;
     paymentState: OrderPaymentState | null;
@@ -39,6 +43,13 @@ interface AdminOrderRow {
     user: { id: string; email: string; name: string | null };
     submission: { id: string; title: string | null } | null;
 }
+
+type AdminOrderRow =
+    | LegacyAdminOrderRow
+    | (MarketplaceOrderView & {
+        user: { id: string; email: string; name: string | null };
+        notes: string | null;
+    });
 
 const STATUS_FILTERS: Array<"" | OrderStatus> = ["", ...ORDER_STATUSES];
 
@@ -92,12 +103,14 @@ export default function OrderModeration() {
     const [editError, setEditError] = useState("");
     // The edit baseline is captured when editing starts and never follows queue
     // reloads: a refreshed row must not lend its newer revision to an old draft.
-    const editBaseline = useRef<{
-        id: string;
-        status: OrderStatus;
-        notes: string;
-        updatedAt: string;
-    } | null>(null);
+    const editBaseline = useRef<
+        {
+            id: string;
+            status: OrderStatus;
+            notes: string;
+            updatedAt: string;
+        } | null
+    >(null);
     const [loadingOlder, setLoadingOlder] = useState(false);
 
     useEffect(() => {
@@ -164,7 +177,7 @@ export default function OrderModeration() {
         };
     }, [refreshKey]);
 
-    function startEdit(order: AdminOrderRow) {
+    function startEdit(order: LegacyAdminOrderRow) {
         editBaseline.current = {
             id: order.id,
             status: order.status,
@@ -185,7 +198,7 @@ export default function OrderModeration() {
         setEditingId(null);
     }
 
-    async function saveEdit(order: AdminOrderRow) {
+    async function saveEdit(order: LegacyAdminOrderRow) {
         if (savingRef.current) return;
         const baseline = editBaseline.current;
         if (!baseline || baseline.id !== order.id) return;
@@ -281,7 +294,9 @@ export default function OrderModeration() {
             // The id breaks createdAt ties so a same-timestamp sibling at the
             // page boundary is not skipped.
             const res = await fetch(
-                `/api/admin/payment-alerts?olderThan=${encodeURIComponent(oldest.createdAt)}&olderThanId=${encodeURIComponent(oldest.id)}`,
+                `/api/admin/payment-alerts?olderThan=${
+                    encodeURIComponent(oldest.createdAt)
+                }&olderThanId=${encodeURIComponent(oldest.id)}`,
                 { cache: "no-store" },
             );
             const data = await res.json();
@@ -331,8 +346,7 @@ export default function OrderModeration() {
                     key={historyId}
                     orderId={historyId}
                     onClose={() => setHistoryId(null)}
-                    onChanged={() =>
-                        setRefreshKey((k) => k + 1)}
+                    onChanged={() => setRefreshKey((k) => k + 1)}
                 />
             )}
             {events.length > 0 && (
@@ -524,7 +538,12 @@ export default function OrderModeration() {
                     </button>
                 </div>
             )}
-            {loading
+            {
+                /* Only the first load shows the skeleton: a background refresh
+                must keep the table (and any open edit draft) mounted, or the
+                row unmounts mid-interaction and clicks land on detached nodes. */
+            }
+            {loading && orders.length === 0
                 ? (
                     <div className="space-y-3">
                         {[1, 2, 3].map((i) => (
@@ -631,6 +650,140 @@ export default function OrderModeration() {
                                 </thead>
                                 <tbody>
                                     {orders.map((order) => {
+                                        if (order.origin === "MARKETPLACE") {
+                                            return (
+                                                <tr
+                                                    key={order.id}
+                                                    className="align-top"
+                                                    style={{
+                                                        borderBottom:
+                                                            "1px solid var(--color-border)",
+                                                    }}
+                                                >
+                                                    <td
+                                                        colSpan={9}
+                                                        className="px-5 py-4"
+                                                    >
+                                                        <div className="flex flex-wrap justify-between gap-3 mb-3">
+                                                            <div>
+                                                                <p className="font-semibold">
+                                                                    Marketplace
+                                                                    order{" "}
+                                                                    {order.id
+                                                                        .slice(
+                                                                            0,
+                                                                            8,
+                                                                        )}
+                                                                </p>
+                                                                <p className="text-xs break-words">
+                                                                    {order.user
+                                                                        .name ??
+                                                                        "—"} ·
+                                                                    {" "}
+                                                                    {order.user
+                                                                        .email}
+                                                                </p>
+                                                                <p className="text-xs">
+                                                                    {new Date(
+                                                                        order
+                                                                            .createdAt,
+                                                                    ).toLocaleDateString(
+                                                                        "en-US",
+                                                                    )}
+                                                                </p>
+                                                            </div>
+                                                            <div className="text-sm">
+                                                                <p className="font-semibold">
+                                                                    {formatCharge(
+                                                                        order
+                                                                            .expectedMinorAmount,
+                                                                        "GBP",
+                                                                    )}
+                                                                </p>
+                                                                <p>
+                                                                    {order
+                                                                        .physicalCopies}
+                                                                    {" "}
+                                                                    physical
+                                                                    copies ·
+                                                                    {" "}
+                                                                    {order
+                                                                        .digitalLicenses}
+                                                                    {" "}
+                                                                    digital
+                                                                    licenses
+                                                                </p>
+                                                                <p>
+                                                                    {paymentStateLabel(
+                                                                        order
+                                                                            .paymentState,
+                                                                    )}
+                                                                    {order
+                                                                            .paymentHold
+                                                                        ? " · review hold"
+                                                                        : ""}
+                                                                </p>
+                                                                {order
+                                                                            .physicalCopies >
+                                                                        0 && (
+                                                                    <p>
+                                                                        Physical
+                                                                        fulfillment:
+                                                                        {" "}
+                                                                        {fulfillmentStateLabel[
+                                                                            order
+                                                                                .fulfillment
+                                                                                .state
+                                                                        ]}
+                                                                    </p>
+                                                                )}
+                                                            </div>
+                                                        </div>
+                                                        <details>
+                                                            <summary className="cursor-pointer font-medium">
+                                                                Accepted items,
+                                                                shipping, and
+                                                                license
+                                                            </summary>
+                                                            <div className="mt-4">
+                                                                <MarketplaceOrderDetails
+                                                                    order={order}
+                                                                />
+                                                            </div>
+                                                            {order.notes && (
+                                                                <p className="mt-3 text-sm break-words">
+                                                                    Internal
+                                                                    notes:{" "}
+                                                                    {order
+                                                                        .notes}
+                                                                </p>
+                                                            )}
+                                                        </details>
+                                                        <p
+                                                            className="text-xs mt-3"
+                                                            role="status"
+                                                        >
+                                                            Read-only
+                                                            marketplace order.
+                                                            Legacy settlement
+                                                            and fulfillment
+                                                            actions are
+                                                            unavailable.
+                                                        </p>
+                                                        {order.physicalCopies >
+                                                                0 && (
+                                                            <a
+                                                                className="btn btn-outline btn-sm mt-3"
+                                                                href="/admin/marketplace/production"
+                                                            >
+                                                                Open fulfillment
+                                                                console
+                                                            </a>
+                                                        )}
+                                                    </td>
+                                                </tr>
+                                            );
+                                        }
                                         const isEditing =
                                             editingId === order.id;
                                         const allowedNext =
@@ -818,8 +971,7 @@ export default function OrderModeration() {
                                                                     .manualSettlement
                                                                     .operatorId}
                                                                 {" "}
-                                                                at{" "}
-                                                                {new Date(
+                                                                at {new Date(
                                                                     order
                                                                         .manualSettlement
                                                                         .recordedAt,
@@ -861,25 +1013,34 @@ export default function OrderModeration() {
                                                                                 manual
                                                                                 settlement
                                                                             </legend>
-                                                                            {isCurrency(order.currency) &&
-                                                                                order.expectedMinorAmount !== null && (
-                                                                                <p className="text-xs font-medium">
-                                                                                    Accepted
-                                                                                    charge:{" "}
-                                                                                    {formatCharge(
-                                                                                        order.expectedMinorAmount,
-                                                                                        order.currency,
-                                                                                    )}
-                                                                                    {" "}
-                                                                                    —
-                                                                                    verify
-                                                                                    the
-                                                                                    evidence
-                                                                                    against
-                                                                                    this
-                                                                                    amount.
-                                                                                </p>
-                                                                            )}
+                                                                            {isCurrency(
+                                                                                order
+                                                                                    .currency,
+                                                                            ) &&
+                                                                                order
+                                                                                        .expectedMinorAmount !==
+                                                                                    null &&
+                                                                                (
+                                                                                    <p className="text-xs font-medium">
+                                                                                        Accepted
+                                                                                        charge:
+                                                                                        {" "}
+                                                                                        {formatCharge(
+                                                                                            order
+                                                                                                .expectedMinorAmount,
+                                                                                            order
+                                                                                                .currency,
+                                                                                        )}
+                                                                                        {" "}
+                                                                                        —
+                                                                                        verify
+                                                                                        the
+                                                                                        evidence
+                                                                                        against
+                                                                                        this
+                                                                                        amount.
+                                                                                    </p>
+                                                                                )}
                                                                             <p className="text-xs">
                                                                                 Verify
                                                                                 payment
@@ -910,7 +1071,9 @@ export default function OrderModeration() {
                                                                                 <select
                                                                                     className="input text-xs"
                                                                                     value={manualMethod}
-                                                                                    onChange={(event) => {
+                                                                                    onChange={(
+                                                                                        event,
+                                                                                    ) => {
                                                                                         setManualMethod(
                                                                                             event
                                                                                                 .target
@@ -943,7 +1106,9 @@ export default function OrderModeration() {
                                                                                     rows={2}
                                                                                     maxLength={500}
                                                                                     value={manualReference}
-                                                                                    onChange={(event) => {
+                                                                                    onChange={(
+                                                                                        event,
+                                                                                    ) => {
                                                                                         setManualReference(
                                                                                             event
                                                                                                 .target
@@ -959,12 +1124,13 @@ export default function OrderModeration() {
                                                                                 <input
                                                                                     type="checkbox"
                                                                                     checked={manualConfirmed}
-                                                                                    onChange={(event) =>
-                                                                                        setManualConfirmed(
-                                                                                            event
-                                                                                                .target
-                                                                                                .checked,
-                                                                                        )}
+                                                                                    onChange={(
+                                                                                        event,
+                                                                                    ) => setManualConfirmed(
+                                                                                        event
+                                                                                            .target
+                                                                                            .checked,
+                                                                                    )}
                                                                                 />
                                                                                 I
                                                                                 verified

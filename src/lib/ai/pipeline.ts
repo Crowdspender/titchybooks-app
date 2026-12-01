@@ -5,6 +5,8 @@ import { EDITOR_DEFAULT_BACKGROUND_COLOR } from "@/lib/editor/constants";
 import { editorElementSchema, type EditorElement } from "@/lib/editor/schema";
 import { createInstanceWithOverrides, rewriteInstanceOverrides, type Actor } from "@/lib/editor/submission-store";
 import { enqueueRenderJob } from "@/lib/pdf/render-job";
+import { registerPublicationVersion } from "@/lib/marketplace/publications";
+import { digest } from "@/lib/pricing/offer";
 import { MAX_TITLE_CHARS } from "./book-contract";
 import {
   AUTONOMOUS_PROMPT_VERSION,
@@ -735,6 +737,8 @@ async function runQaStage(job: ClaimedAiBookJob, state: PipelineState): Promise<
         where: { id: submissionId },
         data: { status: "APPROVED", qaSampled: sampled },
       });
+      await registerPublicationVersion(tx, submissionId, { kind: 'AI', jobId: job.id,
+        evidence: { qaReportDigest: digest(report) } });
     });
     if (!completed) throw new LeaseLost();
     return;

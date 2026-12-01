@@ -12,7 +12,10 @@ export default async function UploadPage({ searchParams }: {
     const { replaces } = await searchParams;
     // Next.js supplies an array for repeated parameters; only a single
     // nonempty string may reach Prisma's scalar id filter.
-    if (replaces !== undefined && (typeof replaces !== "string" || replaces.length === 0)) notFound();
+    if (
+        replaces !== undefined &&
+        (typeof replaces !== "string" || replaces.length === 0)
+    ) notFound();
     const original = replaces
         ? await prisma.submission.findFirst({
             where: {

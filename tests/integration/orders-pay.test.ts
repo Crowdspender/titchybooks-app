@@ -6,6 +6,7 @@ import { POST as pay } from '@/app/api/orders/[id]/pay/route';
 import { createCheckoutSession, retrieveOrderCheckoutSession } from '@/lib/stripe';
 import { syntheticCanonicalProof } from '../fixtures/stripe-events';
 import { PAYMENT_RECOVERY_WINDOW_MS } from '@/lib/orders/payment-attempts';
+import { legacyPrintOrder } from '@/lib/orders/origin';
 import { randomUUID } from 'node:crypto';
 import { buildOffer } from '@/lib/pricing/offer';
 import { DEFAULT_RESOLVED_CONFIG } from '@/lib/pricing/constants';
@@ -75,7 +76,7 @@ async function createPendingOrder(overrides: OrderFixtureOverrides = {}) {
     zone: 'hungary', paymentState: 'UNPAID', quoteSnapshot: JSON.parse(JSON.stringify(offer)), expectedMinorAmount: offer.charge.amountMinor,
     fxRate: offer.charge.fxRate, quoteAcceptedAt: new Date(), requestKey: randomUUID(), requestDigest: 'synthetic-test-digest',
   } });
-  return { user, order };
+  return { user, order: legacyPrintOrder(order) };
 }
 
 beforeEach(() => {

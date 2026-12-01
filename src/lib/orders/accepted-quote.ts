@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { createOrderInputSchema } from "@/lib/pricing/schema";
 import { assertOfferPolicy, digest, OfferReviewRequired, verifyOffer } from "@/lib/pricing/offer";
 import { loadShippingPolicy } from "@/lib/pricing/destination";
+import { isLegacyPrintOrder, LEGACY_PRINT_ORIGIN } from "@/lib/orders/origin";
 
 export class OrderRequestConflict extends Error {
   readonly status = 409;
@@ -18,20 +19,25 @@ export async function findOrderReplay(userId: string, request: AcceptedOrderRequ
   const { requestKey, ...payload } = request;
   const { offerToken, acceptTerms, ...inputs } = payload;
   const existing = await prisma.order.findUnique({ where: { userId_requestKey: { userId, requestKey } } });
-  if (existing && existing.requestDigest !== digest({ inputs, offerToken, acceptTerms })) throw new OrderRequestConflict();
+  if (existing && (!isLegacyPrintOrder(existing) || ![
+    digest({ origin: LEGACY_PRINT_ORIGIN, inputs, offerToken, acceptTerms }),
+    digest({ inputs, offerToken, acceptTerms }),
+  ].includes(existing.requestDigest ?? ""))) throw new OrderRequestConflict();
   return existing;
 }
 
 export async function acceptOrderQuote(userId: string, request: AcceptedOrderRequest) {
   const { offerToken, requestKey, acceptTerms, ...inputs } = request;
-  const requestDigest = digest({ inputs, offerToken, acceptTerms });
+  const requestDigest = digest({ origin: LEGACY_PRINT_ORIGIN, inputs, offerToken, acceptTerms });
+  // Pre-origin accepted orders retain their original digest and replay contract.
+  const historicalDigest = digest({ inputs, offerToken, acceptTerms });
   return prisma.$transaction(async tx => {
     // Serialize same user/key before checking expiry. A replay recovers an accepted
     // order even after its preview expires; it never issues another payment session.
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(741004, hashtext(${`${userId}:${requestKey}`}))`;
     const existing = await tx.order.findUnique({ where: { userId_requestKey: { userId, requestKey } } });
     if (existing) {
-      if (existing.requestDigest !== requestDigest) throw new OrderRequestConflict();
+      if (!isLegacyPrintOrder(existing) || ![requestDigest, historicalDigest].includes(existing.requestDigest ?? "")) throw new OrderRequestConflict();
       return { order: existing, created: false, title: "" };
     }
     const offer = verifyOffer(offerToken, userId, inputs);
@@ -52,7 +58,7 @@ export async function acceptOrderQuote(userId: string, request: AcceptedOrderReq
     const { currency: _baseCurrency, costPerBookHuf: _unitAverage, ...calculation } = offer.calculation;
     void _baseCurrency; void _unitAverage;
     const order = await tx.order.create({ data: {
-      userId, submissionId: submission.id, ...calculation,
+      userId, submissionId: submission.id, ...calculation, origin: LEGACY_PRINT_ORIGIN,
       vaultAddOn: inputs.vaultAddOn, currency: offer.charge.currency,
       status: "PENDING_PAYMENT", paymentState: "UNPAID", pricingConfigVersion: offer.pricingConfig.version,
       ...inputs.shippingAddress,

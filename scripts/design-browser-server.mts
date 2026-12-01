@@ -2,6 +2,10 @@ import { createServer } from 'vite';
 import { fileURLToPath } from 'node:url';
 import { PDFDocument } from 'pdf-lib';
 import { createHash } from 'node:crypto';
+import { adminOrderView, marketplaceOrderView } from '../src/lib/marketplace/order-readers';
+import { syntheticMarketplaceOrder, syntheticPurchasedEdition, syntheticCheckoutQuote } from '../tests/fixtures/marketplace-orders';
+import { purchasedEditionView } from '../src/lib/marketplace/purchases';
+import { pdfErrorResponse } from '../src/lib/pdf/download';
 
 // Controlled bytes for download characterization, not a production render.
 const pdf = await PDFDocument.create();
@@ -13,6 +17,7 @@ const reading = await PDFDocument.create();
 for (let index = 0; index < 8; index++) reading.addPage([74 * 72 / 25.4, 105 * 72 / 25.4]).drawText(`Reading page ${index + 1}`, { x: 12, y: 240, size: 12 });
 const readingBytes = Buffer.from(await reading.save());
 const recovered = new Set<string>();
+let purchaseMode: string | null = null;
 
 // A database-free browser fixture. Never starts Next, auth, workers, or providers.
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -35,6 +40,60 @@ const server = await createServer({
     },
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
+        if (req.url?.startsWith('/fixtures/marketplace-order')) {
+          const url = new URL(req.url, 'http://127.0.0.1:3200');
+          if (req.method !== 'GET' || !['/fixtures/marketplace-order', '/fixtures/marketplace-orders'].includes(url.pathname)) {
+            res.statusCode = 405; res.end('Read-only fixture'); return;
+          }
+          // Project in Node: raw sealed snapshots and crypto stay out of the browser bundle.
+          const row = syntheticMarketplaceOrder(url.searchParams.has('digital'));
+          res.setHeader('Content-Type', 'application/json'); res.setHeader('Cache-Control', 'private, no-store');
+          res.end(JSON.stringify(url.pathname === '/fixtures/marketplace-orders'
+            ? { orders: [adminOrderView(row)] } : { order: marketplaceOrderView(row) }));
+          return;
+        }
+        if (req.url?.startsWith('/fixtures/checkout-quote')) {
+          const url = new URL(req.url, 'http://127.0.0.1:3200');
+          if (req.method !== 'GET' || url.pathname !== '/fixtures/checkout-quote') { res.statusCode = 405; res.end('Read-only fixture'); return; }
+          res.setHeader('Content-Type', 'application/json'); res.setHeader('Cache-Control', 'private, no-store');
+          res.end(JSON.stringify({ quote: syntheticCheckoutQuote(url.searchParams.has('digital'),
+            Date.now() + (url.searchParams.has('expired') ? -1 : 600_000)) }));
+          return;
+        }
+        if (req.url?.startsWith('/fixtures/purchases')) {
+          const url = new URL(req.url, 'http://127.0.0.1:3200');
+          if (req.method !== 'GET' || url.pathname !== '/fixtures/purchases') { res.statusCode = 405; res.end('Read-only fixture'); return; }
+          const mode = url.searchParams.get('case');
+          purchaseMode = mode;
+          const row = syntheticPurchasedEdition(pdfBytes, mode !== 'print-only');
+          if (mode === 'content-hold') row.version.safetyState = { versionId: row.versionId, suspended: true, revision: 1, updatedAt: new Date() };
+          if (mode === 'payment-hold') row.settlement.order.paymentHold = true;
+          const item = purchasedEditionView(row, row.buyerId);
+          res.setHeader('Content-Type', 'application/json'); res.setHeader('Cache-Control', 'private, no-store');
+          res.end(JSON.stringify({ items: mode === 'empty' || mode === 'unavailable' ? [] : [item], page: 1, hasNext: false, unavailable: mode === 'unavailable' }));
+          return;
+        }
+        if (req.url?.startsWith('/api/purchases/purchased-moon/downloads?')) {
+          const url = new URL(req.url, 'http://127.0.0.1:3200');
+          if (!['GET', 'HEAD'].includes(req.method ?? '')) { res.statusCode = 405; res.end('Read-only fixture'); return; }
+          const mode = purchaseMode;
+          const kind = url.searchParams.get('kind') === 'reading' ? 'reading' : 'print';
+          const status = mode === 'error' && !recovered.has('error') ? 503 : mode === 'unauthenticated' ? 401
+            : mode === 'missing' ? 404 : mode === 'payment-hold' || mode === 'content-hold' ? 409 : 200;
+          if (status !== 200) {
+            const error = pdfErrorResponse(new Request(url, { headers: { accept: 'text/html' } }), status,
+              status === 401 ? 'Sign in to request this PDF.' : status === 409 ? 'Downloads are temporarily unavailable.' : 'The PDF request could not be started. Please retry.');
+            res.statusCode = status; error.headers.forEach((value, name) => res.setHeader(name, value));
+            if (req.method === 'HEAD') res.end(); else void error.text().then(body => res.end(body));
+            return;
+          }
+          const content = kind === 'reading' ? readingBytes : pdfBytes;
+          res.setHeader('Cache-Control', 'private, no-store'); res.setHeader('Content-Type', 'application/pdf');
+          res.setHeader('Content-Length', content.length); res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('Content-Disposition', `attachment; filename="purchased-moon-${kind}.pdf"`);
+          res.end(req.method === 'HEAD' ? undefined : content);
+          return;
+        }
         const download = req.url?.match(/^\/api\/submissions\/download-fixture-([a-z-]+)\/downloads\?/);
         if (download) {
           const url = new URL(req.url!, 'http://127.0.0.1:3200');

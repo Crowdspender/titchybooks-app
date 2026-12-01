@@ -39,6 +39,8 @@ vi.mock(
     prisma: {
       order: { findUnique: effects.order },
       user: { findUnique: effects.user },
+      $transaction: (work: (tx: unknown) => unknown) =>
+        work({ order: { findUnique: effects.order } }),
     },
   }),
 );
@@ -121,6 +123,8 @@ beforeEach(() => {
   effects.auth.mockResolvedValue({ user: { id: "owner", role: "USER" } });
   effects.order.mockResolvedValue({
     id: "local-order",
+    origin: "LEGACY_PRINT",
+    submissionId: "fixture-book",
     userId: "owner",
     status: "PENDING_PAYMENT",
     paymentState: "UNPAID",
@@ -131,7 +135,7 @@ beforeEach(() => {
     expectedMinorAmount: 2740,
     quoteSnapshot: null,
     quoteAcceptedAt: null,
-    pricingConfigVersion: null,
+    pricingConfigVersion: 1,
     fxRate: null,
     totalHuf: 10000,
     unitPriceHuf: 250,
@@ -143,6 +147,7 @@ beforeEach(() => {
     quantity: 40,
     zone: "hungary",
     weightGrams: 240,
+    shippingBand: 250,
     createdAt: new Date("2026-01-01"),
     submission: { title: "Fixture Book" },
     recipientName: "Fixture",

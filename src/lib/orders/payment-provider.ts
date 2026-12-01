@@ -40,7 +40,9 @@ export async function discoverAttemptSessions(attempt: PaymentAttempt): Promise<
 const sessionStamp = (s: Stripe.Checkout.Session) => JSON.stringify({ id: s.id, mode: s.mode, livemode: s.livemode,
   reference: s.client_reference_id, metadata: s.metadata, amount: s.amount_total, subtotal: s.amount_subtotal,
   currency: s.currency, paymentIntent: providerId(s.payment_intent), status: s.status, paymentStatus: s.payment_status,
-  details: s.total_details, automaticTax: s.automatic_tax?.enabled });
+  details: s.total_details, automaticTax: s.automatic_tax?.enabled, adaptivePricing: s.adaptive_pricing?.enabled,
+  billingCollection: s.billing_address_collection, billingCountry: s.customer_details?.address?.country,
+  promotionCodes: s.allow_promotion_codes });
 const intentStamp = (p: Stripe.PaymentIntent) => JSON.stringify({ id: p.id, livemode: p.livemode, metadata: p.metadata,
   amount: p.amount, received: p.amount_received, currency: p.currency, status: p.status, latestCharge: providerId(p.latest_charge) });
 
@@ -69,13 +71,24 @@ export async function readCanonicalAttempt(attempt: PaymentAttempt, context: Pro
     proof.sessionId = discovered[0].id;
   }
   const session = await client.checkout.sessions.retrieve(proof.sessionId!);
-  const legacy = (attempt.providerRequest as Record<string, unknown>).origin === 'LEGACY_STRIPE_SESSION';
+  const request = attempt.providerRequest as Record<string, unknown>;
+  const legacy = request.origin === 'LEGACY_STRIPE_SESSION';
+  // Only the persisted request identifies marketplace terms; GBP or provider
+  // metadata alone must never turn a historical owner order into a marketplace.
+  const marketplace = request.metadata !== null && typeof request.metadata === 'object' &&
+    (request.metadata as Record<string, unknown>).origin === 'MARKETPLACE';
+  if (marketplace && (attempt.currency !== 'GBP' || session.currency !== 'gbp' || session.metadata?.origin !== 'MARKETPLACE')) {
+    reasons.push('marketplace-session-terms-mismatch');
+  }
+  if (marketplace && (session.billing_address_collection !== 'required' || session.allow_promotion_codes === true)) {
+    reasons.push('marketplace-billing-configuration-mismatch');
+  }
   if (session.id !== proof.sessionId || session.mode !== 'payment' || session.client_reference_id !== attempt.orderId ||
       session.metadata?.orderId !== attempt.orderId || (!legacy && session.metadata?.attemptId !== attempt.id)) reasons.push('session-reference-mismatch');
   proof.livemode = session.livemode;
   proof.currency = session.currency?.toUpperCase() ?? '';
   proof.amountMinor = session.amount_total ?? -1;
-  if (session.amount_subtotal !== session.amount_total || session.automatic_tax?.enabled ||
+  if (session.amount_subtotal !== session.amount_total || session.automatic_tax?.enabled || session.adaptive_pricing?.enabled ||
       session.total_details?.amount_discount !== 0 || session.total_details?.amount_tax !== 0 ||
       session.total_details?.amount_shipping !== 0) reasons.push('session-adjustment-mismatch');
   const intentId = providerId(session.payment_intent);
@@ -90,6 +103,14 @@ export async function readCanonicalAttempt(attempt: PaymentAttempt, context: Pro
   const intent = await client.paymentIntents.retrieve(intentId);
   if (intent.id !== intentId || intent.metadata?.orderId !== attempt.orderId ||
       (!legacy && intent.metadata?.attemptId !== attempt.id)) reasons.push('intent-reference-mismatch');
+  if (marketplace && intent.metadata?.origin !== 'MARKETPLACE') reasons.push('marketplace-intent-terms-mismatch');
+  // A still-open unpaid Checkout has no billing proof yet. Once payment starts
+  // or completes, an absent/non-UK country holds access and settlement; retain
+  // only the generic reason, never the customer's provider address.
+  if (marketplace && (session.status === 'complete' || intent.amount_received > 0 ||
+      intent.status === 'processing' || intent.status === 'succeeded') && session.customer_details?.address?.country !== 'GB') {
+    reasons.push('marketplace-uk-billing-unverified');
+  }
   if (intent.livemode !== session.livemode || intent.livemode !== context.livemode) reasons.push('mode-mismatch');
   if (intent.amount !== session.amount_total || intent.currency !== session.currency) reasons.push('intent-charge-mismatch');
   proof.receivedMinor = intent.amount_received;

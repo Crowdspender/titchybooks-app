@@ -16,7 +16,11 @@ const LABELS: Record<OrderPaymentState, string> = {
 export function paymentStateLabel(state: OrderPaymentState | null) {
   return state ? LABELS[state] : "Historical payment state unknown";
 }
-export function paymentMessage(state: OrderPaymentState | null, hold: boolean) {
+export function paymentMessage(
+  state: OrderPaymentState | null,
+  hold: boolean,
+  origin: "LEGACY_PRINT" | "MARKETPLACE" = "LEGACY_PRINT",
+) {
   if (hold) {
     return "Payment needs review. Do not pay again; contact us. Unstarted fulfillment is on hold.";
   }
@@ -32,9 +36,13 @@ export function paymentMessage(state: OrderPaymentState | null, hold: boolean) {
     case "FAILED":
       return "The payment failed. Any retry retains your original accepted charge.";
     case "PARTIALLY_REFUNDED":
-      return "A partial refund is recorded. Payment and physical fulfillment are tracked separately.";
+      return origin === "MARKETPLACE"
+        ? "A partial refund is recorded. Payment, download access, and physical delivery are tracked separately."
+        : "A partial refund is recorded. Payment and physical fulfillment are tracked separately.";
     case "REFUNDED":
-      return "A full refund is recorded. This does not erase any shipment or stored Vault copy.";
+      return origin === "MARKETPLACE"
+        ? "A full refund is recorded. This does not erase prior shipments or recall downloaded files."
+        : "A full refund is recorded. This does not erase any shipment or stored Vault copy.";
     case "DISPUTED":
       return "A payment dispute is recorded. Contact us for the reviewed fulfillment decision.";
     case "DISPUTE_LOST":
@@ -46,11 +54,14 @@ export function paymentMessage(state: OrderPaymentState | null, hold: boolean) {
   }
 }
 /** Only minimized canonical totals are shown; provider requests and proofs stay out of customer UI. */
-export default function PaymentStatus({ state, hold, summary }: {
-  state: OrderPaymentState | null;
-  hold: boolean;
-  summary?: unknown;
-}) {
+export default function PaymentStatus(
+  { state, hold, summary, origin = "LEGACY_PRINT" }: {
+    state: OrderPaymentState | null;
+    hold: boolean;
+    summary?: unknown;
+    origin?: "LEGACY_PRINT" | "MARKETPLACE";
+  },
+) {
   const totals = summary && typeof summary === "object"
     ? summary as Record<string, unknown>
     : null;
@@ -67,7 +78,7 @@ export default function PaymentStatus({ state, hold, summary }: {
     <div className="space-y-2 text-sm">
       <p className="font-semibold">{paymentStateLabel(state)}</p>
       <p style={{ color: "var(--color-text-muted)" }}>
-        {paymentMessage(state, hold)}
+        {paymentMessage(state, hold, origin)}
       </p>
       {totals && isCurrency(currency) && (
         <dl className="space-y-1">
