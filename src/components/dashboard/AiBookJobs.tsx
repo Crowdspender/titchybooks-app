@@ -52,6 +52,8 @@ function badgeClass(phase: string): string {
 export default function AiBookJobs() {
     const [jobs, setJobs] = useState<AiJobItem[]>([]);
     const [loading, setLoading] = useState(true);
+    const [confirmId, setConfirmId] = useState<string | null>(null);
+    const [busyId, setBusyId] = useState<string | null>(null);
     const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
         undefined,
     );
@@ -69,6 +71,26 @@ export default function AiBookJobs() {
             setLoading(false);
         }
     }, []);
+
+    /** Two-step cancel: arm, then confirm. A 409 means the job finished first. */
+    const cancel = useCallback(async (id: string) => {
+        setBusyId(id);
+        try {
+            const res = await fetch(
+                `/api/ai/books/${encodeURIComponent(id)}/cancel`,
+                { method: "POST" },
+            );
+            if (res.ok || res.status === 409) {
+                setConfirmId(null);
+                await load();
+            }
+        } catch {
+            // Keep the confirmation armed so the user can retry; the list
+            // tick will surface the true state either way.
+        } finally {
+            setBusyId(null);
+        }
+    }, [load]);
 
     useEffect(() => {
         let cancelled = false;
@@ -132,6 +154,37 @@ export default function AiBookJobs() {
                         </span>
 
                         <div className="flex items-center gap-2">
+                            {!job.phase.terminal && (
+                                confirmId === job.id ? (
+                                    <>
+                                        <button
+                                            type="button"
+                                            className="btn btn-danger btn-sm text-xs"
+                                            disabled={busyId === job.id}
+                                            onClick={() => void cancel(job.id)}
+                                        >
+                                            {busyId === job.id
+                                                ? "Cancelling…"
+                                                : "Confirm cancel"}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className="btn btn-outline btn-sm text-xs"
+                                            onClick={() => setConfirmId(null)}
+                                        >
+                                            Keep
+                                        </button>
+                                    </>
+                                ) : (
+                                    <button
+                                        type="button"
+                                        className="btn btn-outline btn-sm text-xs"
+                                        onClick={() => setConfirmId(job.id)}
+                                    >
+                                        Cancel
+                                    </button>
+                                )
+                            )}
                             {!job.phase.terminal && (
                                 <Link
                                     href={`/create/ai?job=${job.id}`}

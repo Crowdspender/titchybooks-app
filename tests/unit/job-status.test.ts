@@ -105,4 +105,20 @@ describe("deriveAiBookPhase", () => {
     expect(view.retryable).toBe(true);
     expect(view.message.length).toBeGreaterThan(0);
   });
+
+  it("labels a cancellation as Cancelled even when it stopped at the QA stage", () => {
+    const view = deriveAiBookPhase({
+      ...base,
+      status: AiBookJobStatus.FAILED,
+      stage: AiBookStage.QA,
+      errorMessage: "Cancelled: you stopped this generation.",
+    });
+    expect(view).toMatchObject({
+      phase: "failed",
+      label: "Cancelled",
+      message: "Cancelled: you stopped this generation.",
+      terminal: true,
+      retryable: true,
+    });
+  });
 });

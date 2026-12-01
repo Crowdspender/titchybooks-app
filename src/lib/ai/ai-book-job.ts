@@ -7,6 +7,7 @@ import {
 } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { isAIConfigured } from "./client";
+import { AI_BOOK_CANCELLED_PREFIX } from "./job-status";
 import { lockAssetReferences, validatePinnedAssetReferences } from '@/lib/assets/references';
 
 // Re-export the database enums so callers keep importing the pipeline's state
@@ -456,4 +457,62 @@ export async function failAiBook(
 /** Remaining failure budget for this claim (for logging and status responses). */
 export function failureBudgetRemaining(job: AiBookJob): number {
   return Math.max(0, job.maxAttempts - job.failureCount);
+}
+
+export type CancelAiBookOutcome =
+  | "cancelled"
+  | "not-found"
+  | "forbidden"
+  | "not-active";
+
+/**
+ * Stop an active job at its owner's request (or an administrator's).
+ *
+ * The queue enum has no CANCELLED member, so the job becomes a terminal FAILED
+ * row carrying the cancellation prefix in errorMessage. Clearing claimToken in
+ * the same guarded update is what makes this safe against a live worker: every
+ * worker write is lease-fenced on that token, so an in-flight stage transaction
+ * fails its fence and aborts instead of resurrecting the job. The status guard
+ * in the update also loses cleanly to a worker that completes first.
+ */
+export async function cancelAiBookJob(
+  jobId: string,
+  actor: { userId: string; isAdmin?: boolean },
+): Promise<CancelAiBookOutcome> {
+  return prisma.$transaction(async (tx) => {
+    // Same advisory-lock ordering as the claim and fence paths.
+    await lockAssetReferences(tx);
+    const job = await tx.aiBookJob.findUnique({
+      where: { id: jobId },
+      select: { userId: true, status: true },
+    });
+    if (!job) return "not-found" as const;
+    const crossOwnerAdmin = actor.isAdmin === true && job.userId !== actor.userId;
+    if (job.userId !== actor.userId && !crossOwnerAdmin) return "forbidden" as const;
+    if (
+      job.status !== AiBookJobStatus.QUEUED &&
+      job.status !== AiBookJobStatus.PROCESSING
+    ) {
+      return "not-active" as const;
+    }
+
+    const updated = await tx.aiBookJob.updateMany({
+      where: {
+        id: jobId,
+        status: { in: [AiBookJobStatus.QUEUED, AiBookJobStatus.PROCESSING] },
+      },
+      data: {
+        status: AiBookJobStatus.FAILED,
+        errorMessage: crossOwnerAdmin
+          ? `${AI_BOOK_CANCELLED_PREFIX} an administrator stopped this generation.`
+          : `${AI_BOOK_CANCELLED_PREFIX} you stopped this generation.`,
+        completedAt: new Date(),
+        claimToken: null,
+        leaseExpiresAt: null,
+      },
+    });
+    // Zero rows means a worker reached a terminal state between the read and
+    // the guarded update; report that instead of claiming a cancellation.
+    return updated.count === 1 ? ("cancelled" as const) : ("not-active" as const);
+  }, { timeout: 20000 });
 }

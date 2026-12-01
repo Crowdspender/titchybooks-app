@@ -42,6 +42,14 @@ export interface AiBookPhaseView {
 
 const FALLBACK_ERROR = "Something went wrong while building this book. You can try again.";
 
+/**
+ * Prefix of the errorMessage written by cancelAiBookJob. The queue enum has no
+ * CANCELLED member, so a cancellation is a terminal FAILED row whose message
+ * starts with this prefix; the phase view recognises it here so a deliberate
+ * stop is never mistaken for a QA rejection or an infrastructure fault.
+ */
+export const AI_BOOK_CANCELLED_PREFIX = "Cancelled:";
+
 export function deriveAiBookPhase(input: AiBookPhaseInput): AiBookPhaseView {
   if (input.status === AiBookJobStatus.COMPLETED) {
     return {
@@ -54,6 +62,16 @@ export function deriveAiBookPhase(input: AiBookPhaseInput): AiBookPhaseView {
   }
 
   if (input.status === AiBookJobStatus.FAILED) {
+    // A cancellation is a deliberate stop, not a rejection or a fault.
+    if (input.errorMessage?.startsWith(AI_BOOK_CANCELLED_PREFIX)) {
+      return {
+        phase: "failed",
+        label: "Cancelled",
+        message: input.errorMessage,
+        terminal: true,
+        retryable: true,
+      };
+    }
     // A QA rejection is not a transient failure: the book exists but a human has
     // to look at it, and regenerating the same prompt would reject it again.
     if (input.stage === AiBookStage.QA) {
