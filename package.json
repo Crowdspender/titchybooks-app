@@ -10,6 +10,8 @@
     "lint": "eslint",
     "audit:dependencies": "npm audit --omit=dev --audit-level=low && npm audit --audit-level=critical",
     "test:pricing": "tsx scripts/test-db.ts pricing",
+    "acceptance:stripe": "tsx scripts/stripe-test-acceptance.mts",
+    "acceptance:storage": "tsx scripts/storage-test-acceptance.mts",
     "test:email": "tsx test-email.ts",
     "typecheck": "tsc --noEmit",
     "test": "tsx scripts/test-db.ts unit",

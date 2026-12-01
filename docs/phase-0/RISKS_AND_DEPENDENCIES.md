@@ -33,8 +33,8 @@ reproduction was attempted.
 ## 2. Risk register
 
 The register below is the November 17 baseline snapshot. Post-audit status
-changes verified against current source are recorded in section 2a; entries
-not listed there were not re-assessed in this revision.
+changes verified against current source are recorded in section 2a; entries not
+listed there were not re-assessed in this revision.
 
 | ID  | Priority / evidence | Finding and consequence                                                                                                                                                                      | Required response after approval / owner                                                                                                                                          |
 | --- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -73,9 +73,9 @@ and PDF downloads") landed hardening after the audit. Verified status changes:
 
 - **R02 — resolved for new orders.** Orders pin the accepted quote
   (`quoteSnapshot`, `expectedMinorAmount`, `fxRate`, `quoteAcceptedAt`) under a
-  database immutability trigger; payment retry validates the pinned snapshot
-  and frozen configuration rather than re-pricing at current FX. Legacy orders
-  keep null quote fields. PricingConfig version history is still not retained.
+  database immutability trigger; payment retry validates the pinned snapshot and
+  frozen configuration rather than re-pricing at current FX. Legacy orders keep
+  null quote fields. PricingConfig version history is still not retained.
 - **R03 — resolved for new payments.** Durable `PaymentAttempt`/`PaymentEvent`
   tables record issuance (unique idempotency key, unique `(orderId,sequence)`)
   and signed deliveries (unique `providerEventId`) with processing outcomes;
@@ -83,8 +83,8 @@ and PDF downloads") landed hardening after the audit. Verified status changes:
   expectation and flags mismatches for review.
 - **R05 — resolved.** Settlement uses a shared transactional boundary with
   `FOR UPDATE` row locking and `expectedUpdatedAt` compare-and-set;
-  `VaultEntry.orderId` is now unique; admin settlement records operator
-  evidence in `Order.manualSettlement`.
+  `VaultEntry.orderId` is now unique; admin settlement records operator evidence
+  in `Order.manualSettlement`.
 - **R06 — partially resolved.** Asset deletion is now reference-guarded soft
   removal (`deletedAt`; `src/lib/assets/references.ts` scans saved scenes,
   template elements, pins, manifests, render snapshots and legacy images under
@@ -96,14 +96,14 @@ and PDF downloads") landed hardening after the audit. Verified status changes:
   `Cache-Control: private, no-store`, `Vary: Cookie`, nosniff and
   `Cross-Origin-Resource-Policy: same-origin`.
 - **R16 — largely resolved.** The session callback re-reads the current role
-  from the database on every session check, so a revoked role denies
-  subsequent actions; reset tokens are redeemed by a single atomic
-  `updateMany` conditioned on the hashed token and expiry. Password-change
-  session invalidation still has no session-version mechanism.
+  from the database on every session check, so a revoked role denies subsequent
+  actions; reset tokens are redeemed by a single atomic `updateMany` conditioned
+  on the hashed token and expiry. Password-change session invalidation still has
+  no session-version mechanism.
 - **R19 — resolved for the upload path.** Asset registration verifies staged
   bytes server-side (size/type/dimension checks, animated-image rejection)
-  before storing canonical content-addressed references; client metadata is
-  not trusted for the stored facts.
+  before storing canonical content-addressed references; client metadata is not
+  trusted for the stored facts.
 
 All other entries retain their baseline status.
 

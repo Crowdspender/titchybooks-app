@@ -47,8 +47,8 @@ attested.
 ## Post-audit revision — November 19, 2026
 
 Commit `718f1e9` changed the application after the November 17 inspection.
-Verified deltas against current source; inventories in this document are
-updated accordingly, and superseded observations are labeled as baseline:
+Verified deltas against current source; inventories in this document are updated
+accordingly, and superseded observations are labeled as baseline:
 
 - Four migrations were added (`20261117190000_asset_soft_removal`,
   `20261118120000_atomic_order_settlement`,
@@ -68,9 +68,9 @@ updated accordingly, and superseded observations are labeled as baseline:
   routes enforce the same dependent guard; private asset/PDF responses use
   `private, no-store` headers; PDF downloads stream same-origin instead of
   issuing signed GET URLs.
-- The session callback re-reads the current role from the database; reset
-  tokens are redeemed by one atomic conditional update; asset registration
-  verifies staged bytes server-side before storing canonical references.
+- The session callback re-reads the current role from the database; reset tokens
+  are redeemed by one atomic conditional update; asset registration verifies
+  staged bytes server-side before storing canonical references.
 
 ## Executive assessment
 
@@ -158,22 +158,22 @@ require hardening; reuse does not mean retaining known weaknesses.
 
 There are 50 `route.ts` files (48 at the November 17 baseline;
 `submissions/[id]/downloads` and `admin/orders/[id]/payment` were added
-post-audit). Paths below are relative to `/api`; brackets
-denote dynamic segments. Authorization is performed in handlers/services, not
-inferred from the path name.
+post-audit). Paths below are relative to `/api`; brackets denote dynamic
+segments. Authorization is performed in handlers/services, not inferred from the
+path name.
 
-| Family                 | Route files                                                                                                                                                                                                                                                                        | Access / purpose                                                                                  |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Identity (4)           | `auth/[...nextauth]`, `register`, `auth/forgot-password`, `auth/reset-password`                                                                                                                                                                                                    | Public authentication/recovery with relevant rate limits                                          |
-| Public/support (3)     | `contact`, `health`, `vault`                                                                                                                                                                                                                                                       | Contact request, database liveness, consent-filtered directory                                    |
+| Family                 | Route files                                                                                                                                                                                                                                                                                                      | Access / purpose                                                                                    |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Identity (4)           | `auth/[...nextauth]`, `register`, `auth/forgot-password`, `auth/reset-password`                                                                                                                                                                                                                                  | Public authentication/recovery with relevant rate limits                                            |
+| Public/support (3)     | `contact`, `health`, `vault`                                                                                                                                                                                                                                                                                     | Contact request, database liveness, consent-filtered directory                                      |
 | Submissions (11)       | `submissions`, `submissions/from-template`, `submissions/[id]`, `submissions/[id]/pages/[pageLabel]`, `submissions/[id]/submit`, `submissions/[id]/pdf`, `submissions/[id]/downloads`, `submissions/[id]/render-status`, `submissions/[id]/duplicate`, `submissions/[id]/detach-from-template`, `upload/presign` | Authenticated creation, owner/admin checks, rendering, same-origin PDF downloads and legacy uploads |
-| Assets (4)             | `assets`, `assets/presign`, `assets/[assetId]`, `assets/[assetId]/image`                                                                                                                                                                                                           | Authenticated uploads, ownership/usage-sensitive image access and deletion                        |
-| Templates (2)          | `templates/public`, `templates/[id]/elements`                                                                                                                                                                                                                                      | Published-template discovery and controlled template element access; not marketplace products     |
-| AI (5)                 | `ai/chat`, `ai/books`, `ai/books/[id]`, `ai/books/[id]/downloads`, `ai/drain`                                                                                                                                                                                                      | Owner AI workflows; drain uses cron bearer authorization                                          |
-| Orders/payments (6)    | `orders`, `orders/calculate`, `orders/[id]`, `orders/[id]/pay`, `pricing/public`, `stripe/webhook`                                                                                                                                                                                 | Authenticated quote/order access; Stripe signature for webhook; `pricing/public` is not anonymous |
-| Vault owner action (1) | `vault/[id]/consent`                                                                                                                                                                                                                                                               | Purchaser-author consent under current owner-only commerce                                        |
-| Operations (2)         | `render/drain`, `queue/health`                                                                                                                                                                                                                                                     | Cron-bearer drain and queue health                                                                |
-| Admin (12)             | `admin/orders`, `admin/orders/[id]`, `admin/orders/[id]/payment`, `admin/payment-alerts`, `admin/payment-alerts/[id]`, `admin/pricing-config`, `admin/queue`, `admin/submissions`, `admin/submissions/[id]`, `admin/templates`, `admin/templates/[id]`, `admin/templates/[id]/publish`                          | ADMIN management                                                                                  |
+| Assets (4)             | `assets`, `assets/presign`, `assets/[assetId]`, `assets/[assetId]/image`                                                                                                                                                                                                                                         | Authenticated uploads, ownership/usage-sensitive image access and deletion                          |
+| Templates (2)          | `templates/public`, `templates/[id]/elements`                                                                                                                                                                                                                                                                    | Published-template discovery and controlled template element access; not marketplace products       |
+| AI (5)                 | `ai/chat`, `ai/books`, `ai/books/[id]`, `ai/books/[id]/downloads`, `ai/drain`                                                                                                                                                                                                                                    | Owner AI workflows; drain uses cron bearer authorization                                            |
+| Orders/payments (6)    | `orders`, `orders/calculate`, `orders/[id]`, `orders/[id]/pay`, `pricing/public`, `stripe/webhook`                                                                                                                                                                                                               | Authenticated quote/order access; Stripe signature for webhook; `pricing/public` is not anonymous   |
+| Vault owner action (1) | `vault/[id]/consent`                                                                                                                                                                                                                                                                                             | Purchaser-author consent under current owner-only commerce                                          |
+| Operations (2)         | `render/drain`, `queue/health`                                                                                                                                                                                                                                                                                   | Cron-bearer drain and queue health                                                                  |
+| Admin (12)             | `admin/orders`, `admin/orders/[id]`, `admin/orders/[id]/payment`, `admin/payment-alerts`, `admin/payment-alerts/[id]`, `admin/pricing-config`, `admin/queue`, `admin/submissions`, `admin/submissions/[id]`, `admin/templates`, `admin/templates/[id]`, `admin/templates/[id]/publish`                           | ADMIN management                                                                                    |
 
 Existing owner/admin response shapes are not safe public catalog DTOs. Public
 marketplace APIs must project approved public metadata explicitly and never
@@ -181,12 +181,11 @@ expose private user fields, source scenes, or master object keys.
 
 ## Persistence and identity
 
-Sixteen application models (fourteen at the audit baseline; `PaymentAttempt`
-and `PaymentEvent` were added post-audit) plus Prisma migration metadata live
-in `public`.
-Nine additional tables exist in `neon_auth`; they are outside the Prisma
-application schema and are not the credentials system used by `src/auth.ts`. See
-[complete inventory](DATABASE_SCHEMA_AUDIT.md).
+Sixteen application models (fourteen at the audit baseline; `PaymentAttempt` and
+`PaymentEvent` were added post-audit) plus Prisma migration metadata live in
+`public`. Nine additional tables exist in `neon_auth`; they are outside the
+Prisma application schema and are not the credentials system used by
+`src/auth.ts`. See [complete inventory](DATABASE_SCHEMA_AUDIT.md).
 
 `Submission` is today's book identity, template identity, and content container.
 `SubmissionPage` stores editor scenes; `SubmissionImage` supports the legacy
@@ -205,8 +204,8 @@ entitlement.
   SHA-256 digests, expire after one hour, and are cleared after reset.
 - JWT sessions capture ID and role at login. At the audit baseline, callbacks
   did not revalidate role/account state. Post-audit (`718f1e9`), the session
-  callback re-reads the current role from the database on each session check,
-  so a revoked role denies subsequent actions. Password-change/suspension
+  callback re-reads the current role from the database on each session check, so
+  a revoked role denies subsequent actions. Password-change/suspension
   invalidation still needs a session-version strategy for expanded privileges.
 - Durable PostgreSQL rate-limit buckets coordinate serverless instances.
 - The proxy checks origin/provenance for cookie-authenticated API mutations;

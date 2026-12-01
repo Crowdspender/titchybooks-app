@@ -6,8 +6,8 @@ operation was performed.
 Post-audit revision (November 19, 2026): commit `718f1e9` landed immutable
 accepted quotes, durable payment attempts/events, amount reconciliation and
 atomic settlement after this inspection. Sections 4–6 mark the superseded
-baseline observations and record the verified current behavior; pricing
-values and live observations remain the November 17 baseline.
+baseline observations and record the verified current behavior; pricing values
+and live observations remain the November 17 baseline.
 
 ## 1. Reusable foundations
 
@@ -154,16 +154,15 @@ not reconstructed with today's rate.
 
 Post-audit status (`718f1e9`, verified against current source): orders now pin
 the accepted quote (`quoteSnapshot`, `expectedMinorAmount`, `fxRate` as
-numeric(24,18), `quoteAcceptedAt`), protected by a database immutability
-trigger and completeness/range checks. Payment retry validates the pinned
-snapshot and reuses the original frozen configuration — current FX is
-irrelevant to a frozen offer; a weight increase requires a new manual quote.
-Durable `PaymentAttempt` rows carry unique idempotency keys and
-`(orderId,sequence)`; `PaymentEvent` rows store unique provider event IDs and
-processing outcomes. Reconciliation compares the provider's collected
-`amount_total`/currency against the pinned expectation under a `FOR UPDATE`
-row lock and flags mismatches for review. PricingConfig version history and
-per-item refund allocations remain open.
+numeric(24,18), `quoteAcceptedAt`), protected by a database immutability trigger
+and completeness/range checks. Payment retry validates the pinned snapshot and
+reuses the original frozen configuration — current FX is irrelevant to a frozen
+offer; a weight increase requires a new manual quote. Durable `PaymentAttempt`
+rows carry unique idempotency keys and `(orderId,sequence)`; `PaymentEvent` rows
+store unique provider event IDs and processing outcomes. Reconciliation compares
+the provider's collected `amount_total`/currency against the pinned expectation
+under a `FOR UPDATE` row lock and flags mismatches for review. PricingConfig
+version history and per-item refund allocations remain open.
 
 ## 5. Current payment sequence and failure boundaries
 
@@ -185,15 +184,15 @@ The table below is the November 17 baseline; post-audit status follows it.
 | Notifications          | Welcome/reset/contact email exists                                                         | Transactional order/delivery emails through an outbox; retries independent of settlement              |
 
 Post-audit status (`718f1e9`): the Session creation, Retry, Webhook
-authentication, Paid completion, Replay and Admin settlement rows above
-describe the baseline. Retry now reuses the pinned quote and issues durable
-idempotent attempts committed before the provider request; signed webhook
-deliveries are recorded as unique `PaymentEvent` rows before provider lookups,
-with durable outcomes; settlement (webhook and admin) runs through a shared
-transactional boundary with `SELECT … FOR UPDATE` row locking and an
-`expectedUpdatedAt` compare-and-set, and admin settlement records operator
-evidence in `Order.manualSettlement`. `VaultEntry.orderId` is now unique.
-Refund/dispute workflow and transactional notifications remain open.
+authentication, Paid completion, Replay and Admin settlement rows above describe
+the baseline. Retry now reuses the pinned quote and issues durable idempotent
+attempts committed before the provider request; signed webhook deliveries are
+recorded as unique `PaymentEvent` rows before provider lookups, with durable
+outcomes; settlement (webhook and admin) runs through a shared transactional
+boundary with `SELECT … FOR UPDATE` row locking and an `expectedUpdatedAt`
+compare-and-set, and admin settlement records operator evidence in
+`Order.manualSettlement`. `VaultEntry.orderId` is now unique. Refund/dispute
+workflow and transactional notifications remain open.
 
 At the audit baseline, the webhook's paid transition and vault creation ran
 inside a transaction. That did not establish global exactly-once side effects:
@@ -214,18 +213,18 @@ and account reconciliation were not verified. No live payment was attempted.
 
 ## 6. Book/PDF ownership, generation and qualification
 
-| Question from the brief   | Current answer                                                                                                                   |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Book record               | Submission, with SubmissionPage scenes or legacy SubmissionImage inputs                                                          |
-| Ownership                 | Submission.userId plus owner/admin service checks                                                                                |
-| Approval                  | Submission.status; manual rendered-PENDING moderation or AI QA auto-approval                                                     |
-| Original inputs           | Editor scenes, template scenes and uploaded images; no general original-PDF ingestion workflow was found                         |
-| Generated files           | Private S3 objects; keys on Submission and RenderJob; manifests for modern outputs                                               |
-| Version retention         | Attempt-specific render keys/history and frozen inputs exist; no commercial version registry or guaranteed storage-level history |
-| Regeneration              | Possible from retained snapshots/assets and compatible renderer/fonts/profile; not guaranteed if sources are deleted or changed  |
+| Question from the brief   | Current answer                                                                                                                                                                                                                         |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Book record               | Submission, with SubmissionPage scenes or legacy SubmissionImage inputs                                                                                                                                                                |
+| Ownership                 | Submission.userId plus owner/admin service checks                                                                                                                                                                                      |
+| Approval                  | Submission.status; manual rendered-PENDING moderation or AI QA auto-approval                                                                                                                                                           |
+| Original inputs           | Editor scenes, template scenes and uploaded images; no general original-PDF ingestion workflow was found                                                                                                                               |
+| Generated files           | Private S3 objects; keys on Submission and RenderJob; manifests for modern outputs                                                                                                                                                     |
+| Version retention         | Attempt-specific render keys/history and frozen inputs exist; no commercial version registry or guaranteed storage-level history                                                                                                       |
+| Regeneration              | Possible from retained snapshots/assets and compatible renderer/fonts/profile; not guaranteed if sources are deleted or changed                                                                                                        |
 | Secure download           | Baseline: authorized API issued expiring signed GETs. Post-audit (`718f1e9`): `submissions/[id]/downloads` streams same-origin with fresh per-request authorization and `private, no-store` headers; still not a purchased entitlement |
-| Print-ready determination | Technical rendering/manifest checks and approval; legacy ordering checks approved plus print key only                            |
-| Future reuse              | Reuse the existing qualified master object by immutable reference; no automatic regeneration or copied book required             |
+| Print-ready determination | Technical rendering/manifest checks and approval; legacy ordering checks approved plus print key only                                                                                                                                  |
+| Future reuse              | Reuse the existing qualified master object by immutable reference; no automatic regeneration or copied book required                                                                                                                   |
 
 Modern artifacts include one imposed print-sheet PDF and an eight-page
 reading-order PDF, with descriptor fields: S3 key, bytes, SHA-256, MIME type,

@@ -12,12 +12,12 @@ source are marked post-audit.
 
 ## Evidence and scope
 
-Sources: [Prisma schema](../../prisma/schema.prisma), the repository
-migrations (15 at inspection; 19 after the post-audit revision), and
-PostgreSQL catalogs for columns, constraints, indexes, enums,
-tables, roles and policies. Catalog/configuration/aggregate inspection used
-transactions explicitly set to `READ ONLY`. No credentials, password hashes,
-reset tokens, payment addresses or private manuscript contents are reproduced.
+Sources: [Prisma schema](../../prisma/schema.prisma), the repository migrations
+(15 at inspection; 19 after the post-audit revision), and PostgreSQL catalogs
+for columns, constraints, indexes, enums, tables, roles and policies.
+Catalog/configuration/aggregate inspection used transactions explicitly set to
+`READ ONLY`. No credentials, password hashes, reset tokens, payment addresses or
+private manuscript contents are reproduced.
 
 Configured database: Neon PostgreSQL 17.12, `neondb`; connected role
 `neondb_owner`, `rolsuper=false`, `rolbypassrls=true`. The catalog contains 14
@@ -170,17 +170,17 @@ accepted quote (`quoteSnapshot`, `expectedMinorAmount`, `fxRate`,
 unique per user), operator settlement evidence (`manualSettlement`) and a
 canonical payment projection (`paymentState`, `paymentSummary`, `paymentHold`,
 `paymentRevision`), with durable `PaymentAttempt`/`PaymentEvent` history below.
-A database trigger protects the pinned quote fields from rewrite. Legacy
-orders keep null quote/payment fields; unknown facts are not backfilled.
-Per-item tax/refund allocations are still absent. Required single-book/address
-fields cannot represent a digital-only/mixed order without an additive
-compatibility transition.
+A database trigger protects the pinned quote fields from rewrite. Legacy orders
+keep null quote/payment fields; unknown facts are not backfilled. Per-item
+tax/refund allocations are still absent. Required single-book/address fields
+cannot represent a digital-only/mixed order without an additive compatibility
+transition.
 
 ### PaymentAttempt (post-audit)
 
 Added by `20261120120000_payment_reconciliation`. Durable issuance record
-committed before any Checkout provider request; frozen request parameters
-permit recovery of the same idempotent request.
+committed before any Checkout provider request; frozen request parameters permit
+recovery of the same idempotent request.
 
 `id: text PK`; `orderId: text FK Order (onDelete Restrict)`; `sequence: int`;
 `idempotencyKey: text UNIQUE`; `expectedMinorAmount: int`; `currency: text`;
@@ -195,16 +195,17 @@ charge validity and positive sequence; a trigger protects issuance facts.
 
 ### PaymentEvent (post-audit)
 
-Added by `20261120120000_payment_reconciliation`. Signed deliveries and
-operator reconciliation/review outcomes, without card, customer, address,
-email or full provider payload storage.
+Added by `20261120120000_payment_reconciliation`. Signed deliveries and operator
+reconciliation/review outcomes, without card, customer, address, email or full
+provider payload storage.
 
 `id: text PK`; `providerEventId: text UNIQUE`; `source: text`; `type: text`;
-`orderId: text? FK Order (SetNull)`; `attemptId: text? FK PaymentAttempt
-(SetNull)`; `providerAccountId: text?`; `livemode: bool?`; `objectId: text?`;
-`providerCreatedAt: ts?`; `data: jsonb`; `dataDigest: text`;
-`status: PaymentEventStatus = RECEIVED`; `outcome: text?`; `processedAt: ts?`;
-`createdAt: ts = now()`; `updatedAt: ts`.
+`orderId: text? FK Order (SetNull)`;
+`attemptId: text? FK PaymentAttempt
+(SetNull)`; `providerAccountId: text?`;
+`livemode: bool?`; `objectId: text?`; `providerCreatedAt: ts?`; `data: jsonb`;
+`dataDigest: text`; `status: PaymentEventStatus = RECEIVED`; `outcome: text?`;
+`processedAt: ts?`; `createdAt: ts = now()`; `updatedAt: ts`.
 
 Indexes `(orderId,createdAt)`, `(attemptId)`, `(status,createdAt)`. Orphan
 events are retained rather than discarded; a digest mismatch never overwrites
@@ -393,8 +394,8 @@ erDiagram
 ```
 
 PricingConfig, QueueDrainRun and RateLimitBucket are standalone tables. This
-diagram describes the post-audit schema (November 19, 2026 revision), not
-future marketplace entities.
+diagram describes the post-audit schema (November 19, 2026 revision), not future
+marketplace entities.
 
 ## Migration metadata and history
 
@@ -426,13 +427,13 @@ model.
 | 20261119120000_immutable_order_quotes (post-audit)   | Pinned accepted quote, request idempotency, quote-protection trigger      |
 | 20261120120000_payment_reconciliation (post-audit)   | Payment projection, durable PaymentAttempt/PaymentEvent tables            |
 
-Database metadata had 16 history rows for 15 distinct migrations at the
-November 17 inspection: a rolled-back failed repair attempt and a subsequent
-finished resolution are both retained.
-All 15 names have finished rows, but some report zero applied steps. This is
-history evidence, not permission to replay/resolve migrations or proof that
-every statement was executed by Prisma. The last four finished on November 14,
-2026 in the queried database. Preserve original migration files and metadata.
+Database metadata had 16 history rows for 15 distinct migrations at the November
+17 inspection: a rolled-back failed repair attempt and a subsequent finished
+resolution are both retained. All 15 names have finished rows, but some report
+zero applied steps. This is history evidence, not permission to replay/resolve
+migrations or proof that every statement was executed by Prisma. The last four
+finished on November 14, 2026 in the queried database. Preserve original
+migration files and metadata.
 
 ## Additional neon_auth schema — preserve separately
 

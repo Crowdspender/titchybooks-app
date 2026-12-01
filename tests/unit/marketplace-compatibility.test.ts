@@ -1,0 +1,94 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Prisma } from '@prisma/client';
+import { syntheticQuoteInputs } from '../fixtures/pricing';
+import { syntheticMarketplaceOrder } from '../fixtures/marketplace-orders';
+import { digest } from '@/lib/pricing/offer';
+import { acceptOrderQuote, findOrderReplay } from '@/lib/orders/accepted-quote';
+import { applyOrderLifecycle } from '@/lib/orders/lifecycle';
+import { issuePaymentAttempt, preparePaymentAttempt } from '@/lib/orders/payment-attempts';
+
+const mocks = vi.hoisted(() => ({
+  tx: {
+    $queryRaw: vi.fn(), $executeRaw: vi.fn(),
+    order: { findUnique: vi.fn(), findUniqueOrThrow: vi.fn(), update: vi.fn(), create: vi.fn() },
+    paymentAttempt: { findUniqueOrThrow: vi.fn(), findFirst: vi.fn(), create: vi.fn() },
+    vaultEntry: { upsert: vi.fn() },
+    marketplaceSettlement: { findUnique: vi.fn() },
+    marketplaceControl: { findUnique: vi.fn() },
+    checkoutCancellationRequest: { findUnique: vi.fn() },
+    orderItem: { findMany: vi.fn() },
+  },
+  build: vi.fn(), issue: vi.fn(), account: vi.fn(), retrieve: vi.fn(),
+}));
+vi.mock('@/lib/prisma', () => ({ prisma: {
+  ...mocks.tx, $transaction: async (work: (tx: unknown) => unknown) => work(mocks.tx),
+} }));
+vi.mock('@/lib/stripe', () => ({
+  stripeLivemode: () => false,
+  buildCheckoutRequest: mocks.build, createCheckoutSession: mocks.issue,
+  retrieveStripeAccountContext: mocks.account, retrieveOrderCheckoutSession: mocks.retrieve,
+  CheckoutSessionUnavailable: class extends Error {},
+}));
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  mocks.tx.$queryRaw.mockResolvedValue([]);
+  mocks.tx.checkoutCancellationRequest.findUnique.mockResolvedValue(null);
+  mocks.tx.orderItem.findMany.mockResolvedValue(syntheticMarketplaceOrder(true).items);
+});
+const inputs = syntheticQuoteInputs('synthetic-submission');
+const request = { ...inputs, offerToken: 'retained-token', requestKey: 'synthetic-request-key', acceptTerms: true as const };
+
+describe('staged order-origin compatibility', () => {
+  it.each([false, true])('replays unchanged legacy terms with origin-bound digest: %s', originBound => {
+    const requestDigest = digest({ ...(originBound ? { origin: 'LEGACY_PRINT' } : {}), inputs,
+      offerToken: request.offerToken, acceptTerms: true });
+    const row = { id: 'original-order', origin: 'LEGACY_PRINT', requestDigest };
+    mocks.tx.order.findUnique.mockResolvedValue(row);
+    return Promise.all([
+      expect(findOrderReplay('buyer', request)).resolves.toBe(row),
+      expect(acceptOrderQuote('buyer', request)).resolves.toEqual({ order: row, created: false, title: '' }),
+    ]).then(() => {
+      expect(mocks.tx.order.create).not.toHaveBeenCalled();
+      expect(mocks.issue).not.toHaveBeenCalled();
+    });
+  });
+  it('cannot replay another order origin even with an otherwise matching digest', async () => {
+    mocks.tx.order.findUnique.mockResolvedValue({ id: 'marketplace-order', origin: 'MARKETPLACE',
+      requestDigest: digest({ inputs, offerToken: request.offerToken, acceptTerms: true }) });
+    await expect(findOrderReplay('buyer', request)).rejects.toMatchObject({ code: 'REQUEST_KEY_CONFLICT' });
+    await expect(acceptOrderQuote('buyer', request)).rejects.toMatchObject({ code: 'REQUEST_KEY_CONFLICT' });
+    expect(mocks.tx.order.create).not.toHaveBeenCalled();
+  });
+  it('cannot reprice a same-key replay with changed legacy inputs', async () => {
+    mocks.tx.order.findUnique.mockResolvedValue({ origin: 'LEGACY_PRINT',
+      requestDigest: digest({ inputs, offerToken: request.offerToken, acceptTerms: true }) });
+    await expect(findOrderReplay('buyer', { ...request, quantity: request.quantity + 1 }))
+      .rejects.toMatchObject({ code: 'REQUEST_KEY_CONFLICT' });
+  });
+  it('rejects an unverified marketplace payment before any legacy Vault or order write', async () => {
+    mocks.tx.marketplaceSettlement.findUnique.mockResolvedValue(null);
+    mocks.tx.order.findUnique.mockResolvedValue({ id: 'basket-order', origin: 'MARKETPLACE', status: 'PENDING_PAYMENT',
+      paymentState: 'UNPAID', vaultAddOn: true });
+    expect(await applyOrderLifecycle(mocks.tx as unknown as Prisma.TransactionClient, 'basket-order', { source: 'stripe' }))
+      .toEqual({ ok: false, reason: 'payment-review', status: 'PENDING_PAYMENT' });
+    expect(mocks.tx.order.update).not.toHaveBeenCalled();
+    expect(mocks.tx.vaultEntry.upsert).not.toHaveBeenCalled();
+  });
+  it('keeps marketplace payment preparation release-gated before freezing any request', async () => {
+    mocks.tx.order.findUniqueOrThrow.mockResolvedValue(syntheticMarketplaceOrder(true));
+    await expect(preparePaymentAttempt('basket-order', 'Buyer is not author')).rejects.toMatchObject({ code: 'MARKETPLACE_UNAVAILABLE' });
+    expect(mocks.build).not.toHaveBeenCalled();
+    expect(mocks.tx.paymentAttempt.create).not.toHaveBeenCalled();
+  });
+  it.each([null, 'cs_synthetic'])('keeps marketplace issuance/recovery release-gated before provider calls (%s)', async sessionId => {
+    const order = syntheticMarketplaceOrder(true);
+    mocks.tx.paymentAttempt.findUniqueOrThrow.mockResolvedValue({ id: 'attempt', orderId: order.id,
+      sessionId, currency: 'GBP', livemode: false, status: sessionId ? 'OPEN' : 'PREPARED', order });
+    mocks.tx.order.findUniqueOrThrow.mockResolvedValue(order);
+    await expect(issuePaymentAttempt('attempt')).rejects.toMatchObject({ code: 'MARKETPLACE_UNAVAILABLE' });
+    expect(mocks.account).not.toHaveBeenCalled();
+    expect(mocks.retrieve).not.toHaveBeenCalled();
+    expect(mocks.issue).not.toHaveBeenCalled();
+  });
+});
