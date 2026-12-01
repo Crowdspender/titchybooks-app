@@ -1,0 +1,266 @@
+import { randomUUID } from 'node:crypto';
+import { Prisma, type PricingProfileVersion } from '@prisma/client';
+import { z } from 'zod';
+import { prisma } from '@/lib/prisma';
+import { SubmissionError } from '@/lib/editor/submission-store';
+import { digest } from '@/lib/pricing/offer';
+import { requirePublicationAdmin } from '../publications';
+import { activationInputSchema, lockPricingConfiguration, pricingActivationEvidence, pricingDependencyVector,
+  requirePricingDependencyMatch } from './profiles';
+import { MarketplacePricingError } from './money';
+import { parsePricingConfiguration, pricingIdentity } from './schema';
+import { reviewedPricingFormatsSchema } from './simulation';
+import { selectPricingProfile, validateProfileSelection, type SelectableProfile } from './selection';
+
+export type PricingSalesFormat = 'DIGITAL' | 'PHYSICAL';
+const generation = z.number().int().min(0).max(2_147_483_646);
+const expectedGenerationsSchema = z.object({ DIGITAL: generation.optional(), PHYSICAL: generation.optional() }).strict();
+export const scopedPricingActivationSchema = activationInputSchema.extend({ expectedGenerations: expectedGenerationsSchema });
+const deactivationSchema = z.object({ formats: reviewedPricingFormatsSchema, expectedGenerations: expectedGenerationsSchema,
+  reason: z.string().trim().min(1).max(2000) }).strict();
+const stateSchema = z.object({ profileId: pricingIdentity, format: z.enum(['DIGITAL', 'PHYSICAL']), eventId: pricingIdentity,
+  generation: z.number().int().positive().max(2_147_483_647), action: z.enum(['ACTIVATE', 'DEACTIVATE']),
+  versionId: pricingIdentity, activationEvidence: z.unknown().nullable() }).strict();
+export type ScopedPricingState = z.infer<typeof stateSchema>;
+const descriptorSchema = stateSchema.pick({ format: true, profileId: true, versionId: true, eventId: true, generation: true });
+export const scopedPricingDeclarationSchema = z.object({
+  domain: z.literal('titchybooks:scoped-pricing-declaration:v1'), engineVersion: z.literal(1),
+  profileVersionId: pricingIdentity, configurationDigest: z.string().regex(/^[a-f0-9]{64}$/),
+  formats: reviewedPricingFormatsSchema, pricingDependencies: z.unknown(), selections: z.array(descriptorSchema).min(1).max(2),
+}).strict();
+export type ScopedPricingDeclaration = z.infer<typeof scopedPricingDeclarationSchema>;
+const retainedStateSchema = stateSchema.extend({ createdAt: z.date() });
+
+function reviewedVersion(state: ScopedPricingState, version: PricingProfileVersion) {
+  if (state.action !== 'ACTIVATE' || state.versionId !== version.id || state.profileId !== version.profileId) conflict();
+  const configuration = parsePricingConfiguration(version.configuration);
+  if (digest(configuration) !== version.configurationDigest) conflict('Scoped pricing version integrity check failed.');
+  const evidence = z.object({ versionId: pricingIdentity, configurationDigest: z.string(), engineVersion: z.literal(1),
+    formats: reviewedPricingFormatsSchema, pricingDependencies: z.unknown() }).passthrough().parse(state.activationEvidence);
+  if (evidence.versionId !== version.id || evidence.configurationDigest !== version.configurationDigest || !evidence.formats.includes(state.format) ||
+    digest((state.activationEvidence as { formats: unknown }).formats) !== digest(evidence.formats)) conflict();
+  requirePricingDependencyMatch(configuration, evidence.formats, evidence.pricingDependencies);
+  return { configuration, evidence };
+}
+
+function conflict(message = 'Scoped pricing changed. Reload and review before continuing.'): never {
+  throw new SubmissionError(409, message);
+}
+function expectedFormats(formats: readonly PricingSalesFormat[], expected: z.infer<typeof expectedGenerationsSchema>) {
+  if (digest(Object.keys(expected).sort()) !== digest([...formats].sort())) conflict('Supply the exact selected-format generations.');
+}
+function selection(version: PricingProfileVersion): SelectableProfile {
+  return { id: version.profileId, versionId: version.id, enabled: true, kind: version.kind, code: version.code,
+    startsAt: version.startsAt?.toISOString() ?? null, endsAt: version.endsAt?.toISOString() ?? null };
+}
+
+/** Raw SQL keeps this additive foundation usable without generating a client.
+ * Locks use changed per-format rows as well as the advisory fence: RepeatableRead
+ * must surface obsolete-snapshot errors, never catch them as valid readiness. */
+export async function readScopedPricingStates(tx: Prisma.TransactionClient, rawFormats: readonly PricingSalesFormat[]) {
+  const formats = reviewedPricingFormatsSchema.parse(rawFormats);
+  await lockPricingConfiguration(tx);
+  const fences = await tx.$queryRaw<{ format: PricingSalesFormat; revision: number }[]>`
+    SELECT "format", "revision" FROM "PricingScopeFence" WHERE "format" = ANY(${formats}::text[])
+    ORDER BY "format" COLLATE "C" FOR SHARE`;
+  const rows = await tx.$queryRaw<ScopedPricingState[]>`
+    SELECT s."profileId", s."format", s."eventId", e."generation", e."action"::text AS action, e."versionId", e."activationEvidence"
+    FROM "PricingScopeState" s JOIN "PricingScopeEvent" e ON e."id" = s."eventId"
+    WHERE s."format" = ANY(${formats}::text[]) ORDER BY s."profileId" COLLATE "C", s."format" COLLATE "C" FOR SHARE OF s`;
+  const states = z.array(stateSchema).max(2000).parse(rows);
+  if (fences.length > 2 || new Set(fences.map(fence => fence.format)).size !== fences.length ||
+    fences.some(fence => !formats.includes(fence.format) || !Number.isSafeInteger(fence.revision) || fence.revision <= 0 || fence.revision > 2_147_483_647) ||
+    states.some(state => !formats.includes(state.format)) ||
+    new Set(states.map(state => `${state.profileId}:${state.format}`)).size !== states.length ||
+    states.some(state => !fences.some(fence => fence.format === state.format && Number.isSafeInteger(fence.revision) && fence.revision > 0))) conflict();
+  return { states, fences };
+}
+
+/** Complete retained versions, never a configuration assembled from unrelated
+ * format prices. A coordinated mixed selection must name the same version. */
+export function selectScopedPricingSnapshot(rawStates: unknown, versions: readonly PricingProfileVersion[],
+  rawFormats: readonly PricingSalesFormat[], code: string | null, now: Date) {
+  const formats = reviewedPricingFormatsSchema.parse(rawFormats);
+  const states = z.array(stateSchema).max(2000).parse(rawStates);
+  if (new Set(states.map(state => `${state.profileId}:${state.format}`)).size !== states.length ||
+    new Set(versions.map(version => version.id)).size !== versions.length) conflict();
+  const selected = formats.map(format => {
+    const active = states.filter(state => state.format === format && state.action === 'ACTIVATE');
+    const candidates = active.map(state => {
+      const version = versions.find(version => version.id === state.versionId && version.profileId === state.profileId);
+      if (!version) conflict();
+      return { state, version, ...reviewedVersion(state, version) };
+    });
+    const choice = selectPricingProfile(candidates.map(candidate => selection(candidate.version)), code, now);
+    const candidate = candidates.find(candidate => candidate.version.id === choice.profile.versionId)!;
+    return { ...candidate, previewExpiresAt: new Date(choice.previewExpiresAt) };
+  });
+  if (selected.some(candidate => candidate.version.id !== selected[0].version.id)) {
+    conflict('Mixed baskets require a coordinated pricing composite reviewed for both formats. Review your basket.');
+  }
+  if (formats.length === 2 && selected.some(candidate => !formats.every(format => candidate.evidence.formats.includes(format)))) {
+    conflict('Mixed baskets require coordinated review of both pricing formats.');
+  }
+  return Object.freeze({ version: selected[0].version, configuration: selected[0].configuration,
+    evaluatedAt: now.toISOString(), previewExpiresAt: new Date(Math.min(...selected.map(candidate => candidate.previewExpiresAt.getTime()))),
+    pricingDependencies: pricingDependencyVector(selected[0].configuration, formats),
+    selections: Object.freeze(selected.map(candidate => Object.freeze({ format: candidate.state.format,
+      profileId: candidate.state.profileId, versionId: candidate.version.id, eventId: candidate.state.eventId, generation: candidate.state.generation }))) });
+}
+
+/** Fresh selection samples time only after loading the fenced pricing facts. */
+export async function selectedScopedPricingVersion(tx: Prisma.TransactionClient, formats: readonly PricingSalesFormat[], code: string | null, now: Date | (() => Date)) {
+  const { states, fences } = await readScopedPricingStates(tx, formats);
+  if (reviewedPricingFormatsSchema.parse(formats).some(format => !fences.some(fence => fence.format === format))) conflict('Scoped pricing is not configured.');
+  const ids = [...new Set(states.filter(state => state.action === 'ACTIVATE').map(state => state.versionId))];
+  const versions = await tx.pricingProfileVersion.findMany({ where: { id: { in: ids } }, orderBy: { id: 'asc' } });
+  return selectScopedPricingSnapshot(states, versions, formats, code, typeof now === 'function' ? now() : now);
+}
+
+/** Immutable provenance inside a quote snapshot, never a grant of sales authority.
+ * Full configuration remains one retained composite; components are not blended. */
+export function createScopedPricingDeclaration(selected: ReturnType<typeof selectScopedPricingSnapshot>): ScopedPricingDeclaration {
+  const declaration = { domain: 'titchybooks:scoped-pricing-declaration:v1' as const, engineVersion: 1 as const,
+    profileVersionId: selected.version.id, configurationDigest: selected.version.configurationDigest,
+    formats: selected.selections.map(value => value.format), pricingDependencies: selected.pricingDependencies, selections: selected.selections };
+  return checkedDeclaration(declaration, selected.version, declaration.formats);
+}
+function checkedDeclaration(raw: unknown, version: PricingProfileVersion, rawFormats: readonly PricingSalesFormat[]) {
+  const declaration = scopedPricingDeclarationSchema.parse(raw), formats = reviewedPricingFormatsSchema.parse(rawFormats);
+  if (digest(raw) !== digest(declaration) || digest(declaration.formats) !== digest(formats) ||
+    digest(declaration.selections.map(value => value.format)) !== digest(formats) ||
+    declaration.profileVersionId !== version.id || declaration.configurationDigest !== version.configurationDigest ||
+    digest(parsePricingConfiguration(version.configuration)) !== version.configurationDigest ||
+    declaration.selections.some(value => value.versionId !== version.id || value.profileId !== version.profileId)) conflict();
+  declaration.pricingDependencies = requirePricingDependencyMatch(version.configuration, formats, declaration.pricingDependencies);
+  Object.freeze(declaration.formats);
+  declaration.selections.forEach(value => Object.freeze(value));
+  Object.freeze(declaration.selections);
+  return Object.freeze(declaration);
+}
+
+/** Historical interpretation uses retained events, not current activation or an
+ * administrator's current role. Deactivation must not erase accepted evidence. */
+export function verifyScopedPricingDeclaration(raw: unknown, version: PricingProfileVersion, formats: readonly PricingSalesFormat[],
+  rawEvents: unknown, evaluatedAt: Date) {
+  const declaration = checkedDeclaration(raw, version, formats), events = z.array(retainedStateSchema).min(1).max(2).parse(rawEvents);
+  if (!Number.isFinite(evaluatedAt.getTime()) || events.length !== declaration.selections.length ||
+    new Set(events.map(value => value.eventId)).size !== events.length) conflict();
+  for (const descriptor of declaration.selections) {
+    const event = events.find(value => value.eventId === descriptor.eventId);
+    if (!event || event.createdAt > evaluatedAt || event.generation !== descriptor.generation || event.format !== descriptor.format ||
+      event.profileId !== descriptor.profileId || event.versionId !== descriptor.versionId) conflict();
+    const { evidence } = reviewedVersion(event, version);
+    if (declaration.formats.length === 2 && !declaration.formats.every(format => evidence.formats.includes(format))) {
+      conflict('Mixed baskets require coordinated review of both pricing formats.');
+    }
+  }
+  return declaration;
+}
+export async function readScopedPricingDeclaration(tx: Prisma.TransactionClient, raw: unknown, version: PricingProfileVersion,
+  formats: readonly PricingSalesFormat[], evaluatedAt: Date) {
+  const declaration = checkedDeclaration(raw, version, formats);
+  const events = await tx.$queryRaw<z.infer<typeof retainedStateSchema>[]>`
+    SELECT "profileId", "format", "id" AS "eventId", "generation", "action"::text AS action, "versionId", "activationEvidence", "createdAt"
+    FROM "PricingScopeEvent" WHERE "id" = ANY(${declaration.selections.map(value => value.eventId)}::text[])
+    ORDER BY "format" COLLATE "C"`;
+  return verifyScopedPricingDeclaration(raw, version, formats, events, evaluatedAt);
+}
+export async function requireCurrentScopedPricingDeclaration(tx: Prisma.TransactionClient, raw: unknown, version: PricingProfileVersion,
+  formats: readonly PricingSalesFormat[], code: string | null, clock: () => Date = () => new Date()) {
+  const declaration = checkedDeclaration(raw, version, formats);
+  const selected = await selectedScopedPricingVersion(tx, formats, code, clock).catch(error => {
+    if (error instanceof MarketplacePricingError && (error.code === 'INVALID_CODE' || error.code === 'INVALID_CONFIGURATION')) conflict();
+    throw error;
+  });
+  if (digest(declaration) !== digest(createScopedPricingDeclaration(selected))) conflict();
+}
+
+async function admin(tx: Prisma.TransactionClient, actorId: string) {
+  await lockPricingConfiguration(tx);
+  await requirePublicationAdmin(tx, actorId);
+}
+async function profileVersion(tx: Prisma.TransactionClient, profileId: string, versionId: string, expectedRevision: number) {
+  pricingIdentity.parse(profileId);
+  const profile = await tx.pricingProfile.findUnique({ where: { id: profileId } });
+  if (!profile || profile.revision !== expectedRevision) conflict();
+  const version = await tx.pricingProfileVersion.findUnique({ where: { id: versionId } });
+  if (!version || version.profileId !== profileId) conflict();
+  return version;
+}
+function checkGenerations(states: ScopedPricingState[], profileId: string, formats: readonly PricingSalesFormat[], expected: z.infer<typeof expectedGenerationsSchema>) {
+  expectedFormats(formats, expected);
+  for (const format of formats) {
+    const current = states.find(state => state.profileId === profileId && state.format === format);
+    if ((current?.generation ?? 0) !== expected[format]) conflict();
+  }
+}
+async function validateNextSelection(tx: Prisma.TransactionClient, states: ScopedPricingState[], profileId: string,
+  formats: readonly PricingSalesFormat[], replacement: PricingProfileVersion | null) {
+  const ids = [...new Set(states.filter(state => state.action === 'ACTIVATE' && state.profileId !== profileId).map(state => state.versionId))];
+  const versions = await tx.pricingProfileVersion.findMany({ where: { id: { in: ids } }, orderBy: { id: 'asc' } });
+  for (const format of formats) {
+    const remaining = states.filter(state => state.action === 'ACTIVATE' && state.format === format && state.profileId !== profileId)
+      .map(state => { const version = versions.find(version => version.id === state.versionId && version.profileId === state.profileId); if (!version) conflict(); return selection(version); });
+    if (replacement) remaining.push(selection(replacement));
+    if (remaining.length) validateProfileSelection(remaining);
+  }
+}
+async function record(tx: Prisma.TransactionClient, actorId: string, profileId: string, format: PricingSalesFormat,
+  prior: ScopedPricingState | undefined, versionId: string, action: 'ACTIVATE' | 'DEACTIVATE', reason: string,
+  evidence: unknown, hardLimitOverrideReason: string | null) {
+  const id = randomUUID();
+  await tx.$executeRaw`INSERT INTO "PricingScopeEvent" ("id", "profileId", "format", "generation", "previousEventId", "versionId", "action", "actorId", "reason", "activationEvidence", "hardLimitOverrideReason")
+    VALUES (${id}, ${profileId}, ${format}, ${(prior?.generation ?? 0) + 1}, ${prior?.eventId ?? null}, ${versionId}, ${action}::"PricingProfileAction",
+      ${actorId}, ${reason}, ${evidence === null ? null : JSON.stringify(evidence)}::jsonb, ${hardLimitOverrideReason})`;
+  return { id, format, generation: (prior?.generation ?? 0) + 1 };
+}
+
+/** Pure qualification occurs between transactions; final role, revision, digest,
+ * scope generations and selections are rechecked before any retained writes.
+ * Pricing qualification is not sales/production authority or gate activation. */
+export async function activateScopedPricingVersion(actorId: string, profileId: string, raw: unknown, client = prisma) {
+  const input = scopedPricingActivationSchema.parse(raw);
+  expectedFormats(input.formats, input.expectedGenerations);
+  const version = await client.$transaction(async tx => {
+    await admin(tx, actorId);
+    const version = await profileVersion(tx, profileId, input.versionId, input.expectedRevision);
+    const { states } = await readScopedPricingStates(tx, input.formats);
+    checkGenerations(states, profileId, input.formats, input.expectedGenerations);
+    return version;
+  });
+  const { expectedGenerations: _expected, ...qualificationInput } = input;
+  void _expected;
+  const evidence = pricingActivationEvidence(version, qualificationInput, new Date());
+  return client.$transaction(async tx => {
+    await admin(tx, actorId);
+    const final = await profileVersion(tx, profileId, version.id, input.expectedRevision);
+    if (final.configurationDigest !== version.configurationDigest || digest(parsePricingConfiguration(final.configuration)) !== final.configurationDigest) conflict();
+    requirePricingDependencyMatch(final.configuration, input.formats, evidence.pricingDependencies);
+    if (final.endsAt && final.endsAt.getTime() <= Date.now()) conflict('This pricing schedule expired.');
+    const { states } = await readScopedPricingStates(tx, input.formats);
+    checkGenerations(states, profileId, input.formats, input.expectedGenerations);
+    await validateNextSelection(tx, states, profileId, input.formats, final);
+    const records = [];
+    for (const format of input.formats) records.push(await record(tx, actorId, profileId, format,
+      states.find(state => state.profileId === profileId && state.format === format), final.id, 'ACTIVATE', input.reason, evidence, input.hardLimitOverrideReason));
+    await tx.$executeRaw`SET CONSTRAINTS "PricingScopeEvent_selection" IMMEDIATE`;
+    return { records };
+  });
+}
+export async function deactivateScopedPricingVersion(tx: Prisma.TransactionClient, actorId: string, profileId: string, raw: unknown) {
+  const input = deactivationSchema.parse(raw); pricingIdentity.parse(profileId);
+  expectedFormats(input.formats, input.expectedGenerations);
+  await admin(tx, actorId);
+  const { states } = await readScopedPricingStates(tx, input.formats);
+  checkGenerations(states, profileId, input.formats, input.expectedGenerations);
+  if (input.formats.some(format => !states.some(state => state.profileId === profileId && state.format === format && state.action === 'ACTIVATE'))) conflict();
+  await validateNextSelection(tx, states, profileId, input.formats, null);
+  const records = [];
+  for (const format of input.formats) {
+    const prior = states.find(state => state.profileId === profileId && state.format === format)!;
+    records.push(await record(tx, actorId, profileId, format, prior, prior.versionId, 'DEACTIVATE', input.reason, null, null));
+  }
+  await tx.$executeRaw`SET CONSTRAINTS "PricingScopeEvent_selection" IMMEDIATE`;
+  return { records };
+}
