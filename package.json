@@ -64,12 +64,13 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "concurrently": "^10.0.7",
+    "cross-spawn": "^7.1.2",
     "eslint": "^9",
     "eslint-config-next": "^16.4.2",
     "jsdom": "^26.1.0",
     "prisma": "^5.22.0",
     "tailwindcss": "^4",
     "typescript": "^5",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.12"
   }
 }
