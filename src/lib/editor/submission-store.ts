@@ -420,11 +420,43 @@ export async function duplicateAsDraft(id: string, actor: Actor, options: { revi
       orderBy: { order: 'asc' },
       select: { pageLabel: true, order: true, sceneJson: true },
     });
-    // Authorize exactly what the copy stores: its own page scenes. The template
-    // layer travels with templateId/pinnedTemplate and keeps its own access
-    // rules; re-merging it here would reject copies whose live template text
-    // changed, blocking the very reopen needed to fix stale text overrides.
-    await validateSceneAssets(tx, pages.map(page => editorSceneSchema.parse(JSON.parse(page.sceneJson))), actor);
+    const scenes = pages.map(page => editorSceneSchema.parse(JSON.parse(page.sceneJson)));
+    // Authorize exactly what the copy stores: its own page scenes. Inspect only
+    // the template slot IDs here; merging the source would reject the stale
+    // overrides that this copy is specifically intended to repair.
+    await validateSceneAssets(tx, scenes, actor);
+    const textSlotsByPage = new Map<string, Set<string>>();
+    if (source.templateId) {
+      // An unparsable pinned manifest falls back to the live template rows.
+      const pinnedTemplate = parsePinnedTemplate(source.pinnedTemplate);
+      if (pinnedTemplate) {
+        for (const page of pinnedTemplate.pages) {
+          const slots = textSlotsByPage.get(page.pageLabel) ?? new Set<string>();
+          for (const element of page.elements) if (element.type === 'text') slots.add(element.id);
+          textSlotsByPage.set(page.pageLabel, slots);
+        }
+      } else {
+        await lockSubmission(tx, source.templateId);
+        const rows = await tx.templateElement.findMany({ where: { templateId: source.templateId }, orderBy: { order: 'asc' } });
+        for (const row of rows) {
+          const element = editorElementSchema.parse(JSON.parse(row.elementJson));
+          if (element.type !== 'text') continue;
+          const slots = textSlotsByPage.get(row.pageLabel) ?? new Set<string>();
+          slots.add(element.id);
+          textSlotsByPage.set(row.pageLabel, slots);
+        }
+      }
+    }
+    const copiedPages = pages.map((page, index) => {
+      const scene = scenes[index], overrides = scene.templateTextOverrides;
+      if (!overrides || !Object.keys(overrides).length) return page;
+      const slots = textSlotsByPage.get(page.pageLabel) ?? new Set<string>();
+      const retained = Object.fromEntries(Object.entries(overrides).filter(([elementId]) => slots.has(elementId)));
+      if (Object.keys(retained).length === Object.keys(overrides).length) return page;
+      const { templateTextOverrides: _discarded, ...rest } = scene;
+      void _discarded;
+      return { ...page, sceneJson: JSON.stringify(Object.keys(retained).length ? { ...rest, templateTextOverrides: retained } : rest) };
+    });
     const baseTitle = source.title?.trim();
     const copy = await tx.submission.create({
       data: {
@@ -446,7 +478,7 @@ export async function duplicateAsDraft(id: string, actor: Actor, options: { revi
           : {}),
         // Artifacts (pdfS3Key, previews, revision, QA flags) are deliberately
         // not copied: the copy has never been rendered or approved.
-        pages: { create: pages.map((page) => ({
+        pages: { create: copiedPages.map((page) => ({
           pageLabel: page.pageLabel,
           order: page.order,
           sceneJson: page.sceneJson,

@@ -112,6 +112,7 @@ export default function OrderModeration() {
         } | null
     >(null);
     const [loadingOlder, setLoadingOlder] = useState(false);
+    const queueGeneration = useRef(0);
 
     useEffect(() => {
         let cancelled = false;
@@ -150,6 +151,9 @@ export default function OrderModeration() {
     // Re-read on refreshKey because marking an order PAID can raise one.
     useEffect(() => {
         let cancelled = false;
+        // Bump the generation so an in-flight older-events page cannot write
+        // into the queue this refresh is about to replace.
+        queueGeneration.current += 1;
         async function loadAlerts() {
             try {
                 const res = await fetch("/api/admin/payment-alerts", {
@@ -289,6 +293,7 @@ export default function OrderModeration() {
     async function loadOlderEvents() {
         const oldest = events.at(-1);
         if (!oldest?.createdAt || loadingOlder) return;
+        const generation = queueGeneration.current;
         setLoadingOlder(true);
         try {
             // The id breaks createdAt ties so a same-timestamp sibling at the
@@ -301,6 +306,7 @@ export default function OrderModeration() {
             );
             const data = await res.json();
             if (!res.ok) throw new Error("Queue unavailable");
+            if (generation !== queueGeneration.current) return;
             setEvents((current) => {
                 const seen = new Set(current.map((event) => event.id));
                 const older = (data.events || []).filter(
@@ -308,9 +314,10 @@ export default function OrderModeration() {
                 );
                 return [...current, ...older];
             });
-            setEventCount(data.eventCount ?? eventCount);
+            // A page response is not a new census; only a queue refresh can
+            // replace the total and the first-page snapshot.
         } catch {
-            toast.error("Older events could not be loaded. Reload the queue.");
+            if (generation === queueGeneration.current) toast.error("Older events could not be loaded. Reload the queue.");
         } finally {
             setLoadingOlder(false);
         }
