@@ -1,4 +1,64 @@
 {
+  "d31edc89-2fc6-4487-ba19-6d2058c65ac9": {
+    "disposition": "fixed",
+    "reason": "productionAdapter now dispatches body-bearing reservation requests to POST and retains GET for bodyless history reads; marketplace-quote integration exercises the write handlers."
+  },
+  "7cbc441f-813f-415d-90a4-5519a7ed506e": {
+    "disposition": "fixed",
+    "reason": "Attempt flags roll back only when the pre-PUT journal save fails; a successfully persisted fence remains set even if the recovery window expires immediately afterward. Regression covers original, changed, and recovered attempts."
+  },
+  "59bb87d2-d4ce-4497-9d0c-50275425f94f": {
+    "disposition": "already-resolved",
+    "reason": "strictShippingTable already accepts canonical per-zone rows with null or malformed shared bands while rejecting legacy numeric ladders without valid ceilings; added regression covers null, malformed, and invalid shared bands."
+  },
+  "2cfc3d1f-5340-4f29-8847-7c53e8aa9162": {
+    "disposition": "already-resolved",
+    "reason": "Canonical shipping rows are validated independently of shared legacy ceilings; no fallback ceilings are synthesized. Pricing-offer regression confirms both canonical acceptance and legacy rejection."
+  },
+  "f080a198-85ee-436c-ba04-2654243ea2ba": {
+    "disposition": "fixed",
+    "reason": "Unpaid-session validation accepts after_expiration null, recovery null, and explicit recovery.enabled=false; regressions cover all canonical disabled shapes."
+  },
+  "a73164c8-7136-4a25-b4e2-4eed386e9803": {
+    "disposition": "fixed",
+    "reason": "The standalone CLI now enforces a process-level deadline that emits an UNCONFIRMED PROCESS_DEADLINE_EXCEEDED report and retains grant.lock for manual review instead of returning while a filesystem write may remain outstanding; timer regression covers expiry and cancellation."
+  },
+  "2f005c4d-1649-4e08-9959-9dcc2f641741": {
+    "disposition": "fixed",
+    "reason": "Acceptance execution has explicit initialize and recover modes. Initialization refuses an existing journal; recovery refuses a missing journal before provider work and uses retained session identity only. CLI recovery requires explicit confirmation and run ID."
+  },
+  "d509f73c-f2e7-42b1-a0a0-0eba4b37ee7c": {
+    "disposition": "fixed",
+    "reason": "Journals and results now carry SYNTHETIC or AUTHENTICATED_PROVIDER provenance and distinct evidence labels. Synthetic journals cannot satisfy authenticated execution, and authenticated retained recovery remains provider-read-only."
+  },
+  "1c4638ac-d43a-4882-b1b1-e22e2a9a1c52": {
+    "disposition": "false-positive",
+    "reason": "src/lib/stripe performs no environment-file read, credential access, client construction, or network I/O at import time; getStripeClient lazily reads STRIPE_SECRET_KEY only when invoked."
+  },
+  "3d88a2f7-9e52-4bff-a674-42629b9d7ae3": {
+    "disposition": "false-positive",
+    "reason": "The marketplace builder already supplies allowed_payment_method_types: ['card']; installed-SDK serialization regressions capture exactly one allowed_payment_method_types[0]=card field and no payment_method_types field, matching the validator's fixed contract."
+  },
+  "8488edbd-ddcf-43ce-b3e9-0dcaa33b2587": {
+    "disposition": "false-positive",
+    "reason": "Listing activation and setPublicationSuspension both acquire the same transaction-scoped advisory lock before their state reads. A committed hold therefore serializes with activation, whose final trigger rejects a suspended publication; catalog and media reads also filter current safety state."
+  },
+  "6ad4ae41-2d3b-4e5b-bb0f-8f63553190ce": {
+    "disposition": "false-positive",
+    "reason": "No supported account-erasure workflow deletes the User row; the implemented DELETE routes remove assets, submissions, and templates only. Retaining quote rows therefore does not block a required user-deletion operation."
+  },
+  "defe414b-d1a4-45ce-9384-413e6f3bccec": {
+    "disposition": "already-resolved",
+    "reason": "The final PaymentAttemptDispatchResult_shape constraint explicitly requires a nonnull session ID for OBSERVED and null for UNKNOWN, replacing the prior three-valued CHECK that could admit null."
+  },
+  "838c58a9-9ee1-4bb9-87b3-a9940acd559c": {
+    "disposition": "fixed",
+    "reason": "A database trigger now recomputes the canonical-JSON SHA-256 digest from the locked draft and rejects any mismatched RightsAcceptance. Follow-up migrations preserve applied history and make the PostgreSQL canonical serializer match application digest behavior; integration verifies rejection and valid consent."
+  },
+  "95f3f5ad-9af2-4342-abee-b7455d3827cc": {
+    "disposition": "deferred",
+    "reason": "Valid scalability concern: asset removal still scans publication JSON under the shared advisory lock. A safe fix requires persisted, indexed asset references at registration plus conservative handling of incomplete historical snapshots; defer until production publication volume and lock timing justify that registry migration."
+  },
   "2d679c8b-c420-424a-b2c4-2b0ddf56c15d": {
     "disposition": "fixed",
     "reason": "eventReasons now requires nonempty session IDs on both sides before comparing; regression: sessionless signed charge stays REVIEW against a sessionless PREPARED attempt."
@@ -85,7 +145,7 @@
   },
   "9eb98fc8-c7e8-4ec1-9bd3-2104cbbf5a4c": {
     "disposition": "fixed",
-    "reason": "Expired/mismatched offers already returned OFFER_REVIEW_REQUIRED (cleared); the remaining definitive 409 (request-key conflict) now carries REQUEST_KEY_CONFLICT and the client clears saved state on it; regressions for both codes unlock a fresh order."
+    "reason": "Expired/mismatched offers return OFFER_REVIEW_REQUIRED and clear saved state so a fresh offer can be accepted; the distinct REQUEST_KEY_CONFLICT case now retains the request and uncertainty because an existing order may already own that request key."
   },
   "5372a05f-8b8f-4bad-88be-5e6ee72efdb2": {
     "disposition": "fixed",
@@ -160,8 +220,8 @@
     "reason": "editor-queue review assertions derive the expected winner from the race responses' positions instead of hard-coding APPROVED, so the expectation is independent of the implementation under test."
   },
   "bf257730-53d6-494c-a7fe-b88b42342901": {
-    "disposition": "fixed",
-    "reason": "The completion route now deletes the losing content-addressed canonical object when a competing upsert wins with different staged bytes; the winner and the staging source stay untouched. Regression: concurrent completions finalizing different bytes assert one immutable winner and loser cleanup."
+    "disposition": "false-positive",
+    "reason": "Corrected during triage: content-addressed keys can be shared by distinct accepted assets, so deleting a losing completion's key can destroy another row's bytes. The unsafe cleanup was removed; unreferenced objects are retained for lifecycle cleanup. The integration regression was retitled 'retains the losing canonical object when concurrent completions finalize different bytes' and now asserts deleteS3Object is never called while both canonical objects survive and the winner stays immutable."
   },
   "9eb6bef3-d72b-4f12-8c22-8053f9576f2d": {
     "disposition": "fixed",
@@ -205,7 +265,7 @@
   },
   "34e260a8-6c10-43c3-860a-6ad6a5227179": {
     "disposition": "skipped",
-    "reason": "Finalize never deletes the staging source and the canonical key is content-addressed, so a retry after a failed transaction re-derives and adopts the same object (proven by 'recovers a failed canonical write'); losing concurrent objects are now cleaned up (bf257730). Permanently abandoned uploads are a manual sweep documented in the operations runbook's S3 section."
+    "reason": "Finalize never deletes the staging source and the canonical key is content-addressed, so a retry after a failed transaction re-derives and adopts the same object (proven by 'recovers a failed canonical write'). Losing concurrent objects are deliberately retained rather than deleted, because a content-addressed key may already be referenced by another accepted asset (bf257730). Permanently abandoned uploads are a manual sweep documented in the operations runbook's S3 section."
   },
   "fbd06bfe-6044-4737-82a9-28ab8ab0fcb6": {
     "disposition": "skipped",
@@ -850,5 +910,721 @@
   "6f191e68-0d2e-40bb-8a1a-89ade511361f": {
     "disposition": "fixed",
     "reason": "The invalid-signature test holds the rejected event and asserts no PaymentEvent row exists for its providerEventId, catching a pre-verification write with a null order link that an orderId-scoped count would miss; the unmatched-event test remains the control."
+  },
+  "e522f2f6-db2f-4460-a2ae-ccc62483a79c": {
+    "disposition": "fixed",
+    "reason": "Forward migration 20270103040000 replaces readiness_human_record_guard so the administrator variable is named actor_role and PostgreSQL no longer resolves it as CURRENT_ROLE; the check remains fail-closed. The 20261221120000 migration is already applied in production, so it was left byte-identical rather than edited in place."
+  },
+  "8dcc0bc4-a8cd-4c6d-9756-277666ac2376": {
+    "disposition": "already-resolved",
+    "reason": "Application receipt verification samples time after acquiring the configuration lock rather than before it, so a lock wait past challenge expiry is rejected independently of the column default. Forward migration 20270103040000 additionally aligns ReadinessTechnicalReceipt.ingestedAt to clock_timestamp() so the stored ingestion time cannot be a pre-lock transaction start; 20261221120000 is already applied and was left unedited."
+  },
+  "64dd0110-3e9d-4dd6-8742-1d4f3f1af4fe": {
+    "disposition": "already-resolved",
+    "reason": "The 20261222120000 admission-fence migration has already run in production, so the first-manifest race window it describes is closed and cannot be retro-locked; adding LOCK TABLE would require editing an applied migration and diverging production. Production was queried directly to confirm the postcondition: ReadinessPolicyManifest holds 0 rows across 0 distinct (environmentId, scope) pairs, ReadinessPolicyFence holds 0 rows, and 0 scopes lack a fence, so every committed scope satisfies the fence invariant."
+  },
+  "d90a1c3c-2ee6-47a4-90d7-269a9685e916": {
+    "disposition": "fixed",
+    "reason": "Forward migration 20270103050000 replaces marketplace_require_current_scoped_declaration so declared selection is rechecked at both quoted_at and post-lock checked_at, rejecting a STANDARD quote after an AUTOMATIC window takes precedence. The 20261226120000 migration is already applied in production, so it was left byte-identical rather than edited in place."
+  },
+  "348c37b7-c8b8-4213-ab61-8cf5b6370ca3": {
+    "disposition": "fixed",
+    "reason": "Forward migration 20270103060000 replaces guard_marketplace_order_header so the sealed accepted-order immutability comparison includes userId, preventing buyer reassignment after item sealing. The 20261227120000 migration is already applied in production, so it was left byte-identical rather than edited in place."
+  },
+  "9c3fb32f-a595-42c7-91c1-8f412be65f2f": {
+    "disposition": "fixed",
+    "reason": "Forward migration 20270103070000 drops the one-execution partial unique index and replaces guard_checkout_shutdown_expiry_run with trigger guards: terminal no-dispatch runs permit a fresh execution, unfinished prior runs and any reservation-wide dispatch still block it. The 20261230120000 migration is already applied in production, so it was left byte-identical rather than edited in place."
+  },
+  "87d36617-900b-4136-ae0b-2048e4c921f6": {
+    "disposition": "fixed",
+    "reason": "Activation excludes physical presets whose total copies exceed maxPhysicalCopies while leaving them visible as unsupported in the UI simulator; a one-copy activation regression passes."
+  },
+  "8e78e8cf-2ec5-416e-b441-8a3833f9a9a6": {
+    "disposition": "fixed",
+    "reason": "Older-page responses and errors are fenced by the queue refresh generation, so a stale request cannot update the refreshed queue."
+  },
+  "8b2079db-784f-4c24-a139-26be93216969": {
+    "disposition": "fixed",
+    "reason": "loadOlderEvents captures queueGeneration and discards responses from an earlier queue reload."
+  },
+  "422e2273-50b1-49c2-8ff5-0c646ff9d13c": {
+    "disposition": "fixed",
+    "reason": "Appending an older page no longer replaces eventCount with the page response count; only a fresh queue census updates the total."
+  },
+  "30b5bca4-c218-4cd8-8bae-aeec589efcc7": {
+    "disposition": "fixed",
+    "reason": "The queue total is retained independently from older-page accumulation, so the remaining-page count cannot overwrite the census total."
+  },
+  "2d9e4b69-6edb-47ba-8e2f-753361def10a": {
+    "disposition": "fixed",
+    "reason": "MarketplaceAdminForm snapshots defaults at confirmation and refuses submission when refreshed defaults differ, requiring reload and renewed review."
+  },
+  "d760f48b-2a78-4ea0-94c9-2a1bab600a3b": {
+    "disposition": "fixed",
+    "reason": "parsePngDimensions validates signature, IHDR ordering, chunk lengths/bounds, IDAT presence, and exact IEND termination before dimensions are accepted."
+  },
+  "2183774d-4a87-4755-badb-365989c96ca1": {
+    "disposition": "fixed",
+    "reason": "Resumption compares format sets after sorting both sides, so the normalized DIGITAL/PHYSICAL order returned by review is accepted."
+  },
+  "11fe330f-7cf9-4d7c-92a3-a8ffc92bf7b1": {
+    "disposition": "fixed",
+    "reason": "Undiscounted line subtotal and discount fields now use safe-integer bounds while billed gross/net/tax and unit prices retain the accepted money cap."
+  },
+  "568325cd-d8ea-4128-a3b4-9082da15111d": {
+    "disposition": "fixed",
+    "reason": "Stored checkout terms accept either historical allowed_payment_method_types or payment_method_types, require exactly one, and still restrict it to card."
+  },
+  "1260ee91-e516-4370-8097-2a169a1f08c8": {
+    "disposition": "fixed",
+    "reason": "Scoped pricing retains a finite 4,000-row history bound but applies the 2,000-profile limit only to ACTIVATE rows, allowing retained deactivations without unbounded reads."
+  },
+  "488fb45b-febe-4a60-8f9c-b4026feebf13": {
+    "disposition": "fixed",
+    "reason": "STANDARD preview expiry is capped at the next enabled AUTOMATIC start, preventing a quote from outliving a scheduled pricing takeover."
+  },
+  "c2d30d48-4a4c-45d9-a660-41a45813a56e": {
+    "disposition": "fixed",
+    "reason": "Digital activation presets now run whenever DIGITAL is reviewed, including mixed-format reviews, with distinct -digital scenario IDs."
+  },
+  "bb542595-fd78-4d88-97e1-125dba9dd016": {
+    "disposition": "fixed",
+    "reason": "Production downloads consume authority and IP request limits before replacement lookup; item quota is consumed only after request-level admission."
+  },
+  "d44caa46-ee6c-45bb-b93c-08038f2587ca": {
+    "disposition": "fixed",
+    "reason": "Production manifest rate limits are keyed by a hash of the authorization credential rather than one global bucket, isolating authorized consumers."
+  },
+  "eebbb762-30ac-4d90-80c1-7712a70e22c4": {
+    "disposition": "fixed",
+    "reason": "Eligible-job SQL now excludes paid jobs whose fulfillment items lack PublicationQualification, so an unrenderable row cannot poison an entire queue page."
+  },
+  "0870021d-8851-4ff8-9822-bffb5976696b": {
+    "disposition": "fixed",
+    "reason": "Purchased downloads enforce the IP limit and record one bounded RATE_LIMITED audit before authentication, origin, or item work."
+  },
+  "4d65c777-7488-4db7-882f-ead03fc218d0": {
+    "disposition": "fixed",
+    "reason": "Readiness canonical JSON now increments UTF-8 byte usage while encoding and throws at 64 KiB instead of materializing an oversized string first."
+  },
+  "02c54ae6-0083-4649-a016-05b6988e08d5": {
+    "disposition": "fixed",
+    "reason": "Readiness approval functions sample checkedAt after fence/admin locks and use it for expiry, authority, and approval timestamps."
+  },
+  "adf3ff95-7146-4d20-91f1-bde76591400a": {
+    "disposition": "false-positive",
+    "reason": "Admission takes the shared advisory lock before fence-row reads and locks those rows, causing Repeatable Read snapshot conflicts to surface rather than authorizing from a stale pre-revocation bundle."
+  },
+  "0c5848ed-af0e-478c-8f93-03187e0a1903": {
+    "disposition": "fixed",
+    "reason": "Canonical reads retrieve each refund again and compare identity, charge, PaymentIntent, amount, currency, and status; a pending-to-succeeded transition forces a fresh provider snapshot."
+  },
+  "459a3744-41fd-45c4-8147-21648c9f8b30": {
+    "disposition": "fixed",
+    "reason": "Refund proof is revalidated against fresh refund objects and references before publication, so stale pending totals cannot authorize an obsolete hold release."
+  },
+  "353b1528-812d-485d-9b04-ae482f8317c3": {
+    "disposition": "fixed",
+    "reason": "Basket ADD merges an existing physical line before normalization enforces the line-count limit; digital quantity remains one."
+  },
+  "70a16b20-f64f-4df8-ada5-8d76184aea73": {
+    "disposition": "fixed",
+    "reason": "Existing same-key basket selections are merged before line-limit validation, avoiding duplicate-line rejection for an incremental quantity update."
+  },
+  "d03f185a-26f5-47b9-ac92-72ce30ca2d26": {
+    "disposition": "fixed",
+    "reason": "Checkout address text validation rejects unpaired UTF-16 surrogates before persistence; regressions cover isolated high and low surrogates."
+  },
+  "d3045cb9-5aaf-4bb9-b458-ea78e9f106fd": {
+    "disposition": "fixed",
+    "reason": "Digital commission release rejects non-digital items before replaying an existing release, so header status cannot infer physical delivery."
+  },
+  "8d7c9d80-0d53-4915-9bc5-37f259e04e19": {
+    "disposition": "fixed",
+    "reason": "Oversized request handling swallows cancellation failures and still throws 413; regression uses a stream whose cancel rejects."
+  },
+  "c16e4bd0-ad78-4ef3-8077-899fc554a6ed": {
+    "disposition": "fixed",
+    "reason": "Listing tags are normalized before min/max length validation, preventing normalization expansion beyond the persisted tag limit."
+  },
+  "18469508-8a06-4743-a141-6a569702f740": {
+    "disposition": "fixed",
+    "reason": "Synthetic preset root IDs avoid all supplied publication roots with deterministic suffixes, preventing identity collisions."
+  },
+  "70f8e637-6340-4d51-8f34-cd266e0f9729": {
+    "disposition": "fixed",
+    "reason": "Validated AI jobId is written after caller evidence, preventing evidence from overriding the approved job identity; integration regression added."
+  },
+  "44e1acae-94dd-45a5-8928-339a4ff044b0": {
+    "disposition": "fixed",
+    "reason": "Purchased downloads reject missing actors and cross-origin requests after IP admission but before user/entitlement quota or purchase lookup."
+  },
+  "227b6005-ec5b-4d6d-97a7-b6f63409d18d": {
+    "disposition": "fixed",
+    "reason": "Production download regression now checks the retained storage key for GET as well as HEAD."
+  },
+  "d302f6ab-1540-4b49-990f-c02a48f65418": {
+    "disposition": "false-positive",
+    "reason": "Losing completion cleanup was removed because canonical content-addressed keys may be shared with existing accepted assets; retaining unreferenced bytes is safe."
+  },
+  "3aa0da29-5afa-456b-a316-a1f94b88383d": {
+    "disposition": "false-positive",
+    "reason": "Identical bytes can map multiple accepted assets to one key, so the losing completion must not delete it. The route now retains shared canonical objects."
+  },
+  "525ead45-57f4-4fdb-ae8d-ae35f4031d8b": {
+    "disposition": "fixed",
+    "reason": "Replay now checks the normalized exact key first, then performs a user-scoped case-insensitive historical lookup inside the acceptance transaction; identical historical uppercase keys recover the original order before offer validation, while ambiguous case variants fail closed. Compatibility regressions cover both replay entry points."
+  },
+  "6c6a4354-239b-468f-a50f-ba41896071e0": {
+    "disposition": "fixed",
+    "reason": "findOrderReplay and acceptOrderQuote share the case-insensitive historical fallback and preserve legacy digest validation. A regression retries an uppercase key through the normalized schema and returns the retained order even with an unusable offer token, without creating an order or payment session."
+  },
+  "b2ff7482-d9dd-4230-9f19-e669df98ecc3": {
+    "disposition": "fixed",
+    "reason": "Applying dispositions now deletes stale disposition and dispositionReason fields when a finding has no verdict, so removing a verdict reopens it instead of preserving a derived closed state."
+  },
+  "5105d46f-d26c-4b08-a692-c720999f02fb": {
+    "disposition": "fixed",
+    "reason": "Confirmed Checkout Session expiry is persisted under the Order lock, and manual settlement rejects any remaining session pointer or active/in-flight payment attempt under that same lock. Regression publishes a replacement session between closure and settlement and verifies HTTP 409 with the replacement retained."
+  },
+  "8ab8a968-d0fe-4812-ac9c-cec1e474606f": {
+    "disposition": "fixed",
+    "reason": "The close-then-settle interval is now fenced by the final locked lifecycle check: a replacement session pointer or active attempt makes manual settlement return PAYMENT_REVIEW_REQUIRED instead of committing. The replacement-session integration regression passes."
+  },
+  "f1a74490-1e35-4653-a7d6-df1d853613cc": {
+    "disposition": "fixed",
+    "reason": "Manual settlement now rejects sessionless attempts whose provider request has started, as well as OPEN/PROCESSING/terminal-review attempts, while allowing harmless unstarted PREPARED rows. Regression verifies an AMBIGUOUS in-flight sessionless attempt cannot be manually settled."
+  },
+  "62c55b07-bafd-4c38-8a14-cb4022383cac": {
+    "disposition": "fixed",
+    "reason": "The settlement transaction rechecks the Order session pointer and payment attempts under FOR UPDATE, so a newly published OPEN session causes PAYMENT_REVIEW_REQUIRED. Integration regressions cover both an existing sessionless request and a replacement published during closure."
+  },
+  "0a19cacb-2f6e-4ae9-bd63-1e4ebb99b53d": {
+    "disposition": "fixed",
+    "reason": "The reconciliation failure path now uses a conditional updateMany limited to RECEIVED/FAILED rows, preventing an ambiguously completing transaction's committed PROCESSED or REVIEW outcome from being overwritten with FAILED."
+  },
+  "2a1cede5-745b-4bfe-9044-337ea9634af2": {
+    "disposition": "fixed",
+    "reason": "The offline credential guard resolves paths before protected-directory classification, preventing relative reads from inside credential directories; child-process regressions cover the bypass."
+  },
+  "d4515f77-a195-4215-8c98-03d0b2327bd0": {
+    "disposition": "fixed",
+    "reason": "Credential guards now cover synchronous, callback, and promise filesystem copy, rename, hard-link, and symlink APIs at both source and destination; regressions verify protected credentials cannot be copied or aliased while ordinary files remain usable."
+  },
+  "71dcb6c0-1d6f-40a9-ac5a-e5d65cd42a30": {
+    "disposition": "fixed",
+    "reason": "The network guard normalizes loopback hostnames to lowercase before DNS validation and returns the normalized host; regressions cover LOCALHOST and LocalHost."
+  },
+  "469c675a-28d4-4fc5-be6d-89ae5f4af16b": {
+    "disposition": "fixed",
+    "reason": "Initial read-only refund discovery now precedes creation of the durable dispatch marker, so discovery failures neither consume the 23-hour create-recovery window nor leave an unrecoverable marker. The marker still commits before provider mutation; integration regression retries successfully beyond the former expiry."
+  },
+  "3b31f1e2-f30f-4fe6-b16a-c277547f0bac": {
+    "disposition": "fixed",
+    "reason": "Administrator PDF HEAD and streaming paths revalidate the original auth session before every release check, in addition to existing database role and artifact eligibility checks; unit regression revokes the session between chunks and verifies transfer failure."
+  },
+  "dac24cec-b241-44e2-a601-fe8d10445921": {
+    "disposition": "false-positive",
+    "reason": "src/proxy.ts matches /api/* and enforces the same-origin check before every API route, including admin marketplace pricing POST; marketplaceActor then independently enforces administrator authorization."
+  },
+  "70816e3d-29e6-45b1-a356-671776a40803": {
+    "disposition": "false-positive",
+    "reason": "commercialConfigurationApproved and storageRetentionVerified are sales/production readiness evidence, not listing readiness gates; requireListings uses the same enabled controls, so listing approval remains reachable when listing gates are satisfied."
+  },
+  "b729b7c6-d46b-48b3-9951-83e3b001bb00": {
+    "disposition": "false-positive",
+    "reason": "The listing creation/editing controls use listing readiness, not later checkout commercial and storage-retention evidence; enabled listing controls remain usable without satisfying unrelated sales gates."
+  },
+  "7f5e5f5d-3b92-4127-8c50-d62904689e6d": {
+    "disposition": "false-positive",
+    "reason": "The legacy print adapter accepts historical null requestKey, quoteSnapshot, expectedMinorAmount, and pricingConfigVersion when the legacy print columns are valid; MARKETPLACE orders do not use this adapter."
+  },
+  "46c925f7-d121-4374-b042-5b0b46263633": {
+    "disposition": "false-positive",
+    "reason": "isLegacyPrintOrder and legacyPrintOrder explicitly accept historical LEGACY_PRINT rows with nullable marketplace fields and an existing stripeSessionId, while continuing to reject MARKETPLACE orders through the legacy path."
+  },
+  "7d26da57-a252-491a-aabf-cd4305ae730b": {
+    "disposition": "false-positive",
+    "reason": "The DIGITAL-only checkout caller passes its actual ['DIGITAL'] formats to marketplaceCheckoutAvailable; callers using the default intentionally require both format groups."
+  },
+  "51e7654a-e8fb-4a89-ab3b-52a998edf0cb": {
+    "disposition": "false-positive",
+    "reason": "The acceptance route maps CheckoutQuoteReviewRequired explicitly, and the checkout client uses that response to enter fresh-quote review recovery rather than treating it as a consumed-quote conflict."
+  },
+  "a92b5ad2-3b9b-4eb8-8a88-49a58f7c1b32": {
+    "disposition": "false-positive",
+    "reason": "Legacy order lists and print-work selectors exclude non-LEGACY_PRINT marketplace orders before dereferencing submission; DIGITAL-only marketplace orders use marketplace readers instead."
+  },
+  "814a4672-5577-4c1e-ad6e-8f4eed7d05ba": {
+    "disposition": "false-positive",
+    "reason": "Canonical projection keeps an open Checkout Session with a requires_payment_method intent OPEN rather than FAILED; preparePaymentAttempt therefore returns the existing attempt instead of issuing another session."
+  },
+  "41c17a0c-9d1d-4811-bd88-e6c8ee3c58d0": {
+    "disposition": "already-resolved",
+    "reason": "The full migration stack preserves the original job/item/artifact identity guards while allowing the replacement authorization binding; the replacement HEAD integration regression persists HEAD_VERIFIED with exact original identities."
+  },
+  "09c92d6e-9a2e-4dd0-8856-4730456aa08e": {
+    "disposition": "false-positive",
+    "reason": "The RefundResolution_receipt_identity PostgreSQL trigger rejects any resolution whose providerRefundId differs from the issued dispatch receipt, preventing re_B from settling re_A's reservation even though the TypeScript lookup accepts a canonical refund identity."
+  },
+  "9c247b81-d42e-4e1d-bc73-05aecc05e598": {
+    "disposition": "false-positive",
+    "reason": "findPurchasedEdition uses a single Prisma findFirst with nested includes rather than separate relation queries, so the order and safety state come from one statement-consistent snapshot."
+  },
+  "82825350-8490-4bad-aaee-d97717754670": {
+    "disposition": "false-positive",
+    "reason": "discoverAttemptSessions consumes providerPages, which traverses every provider page before returning; the one-session length check therefore sees later matching sessions and rejects ambiguity."
+  },
+  "4c6d8d8e-ee60-466f-ae24-ba0debd7e6c9": {
+    "disposition": "skipped",
+    "reason": "The explicit false requirement is an intentional fail-closed cancellation policy. A null field is not evidence that promotion codes were disabled, so it must route to review rather than authorize automatic expiry; no runtime evidence shows explicit false is returned as null under the pinned API."
+  },
+  "8c513d6f-210a-4c22-ac1c-9b647a54304e": {
+    "disposition": "wontfix",
+    "reason": "Accepted provider-boundary policy: a refund authorized under the finance lock may be created just before a later hold commits. It cannot be rolled back, so the durable RefundDispatch already records operator, account, mode, exact idempotency key, and authorization time; reconciliation recognizes the retained in-flight request instead of pretending no mutation occurred."
+  },
+  "6eabec76-d35f-4074-b9f5-e2ffaae6e9bc": {
+    "disposition": "wontfix",
+    "reason": "Accepted conservative access policy: a reconciled dispute loss holds the entire order, while allocation-level cancellation additionally revokes the affected edition. Other editions remain PAYMENT_HOLD until the order-level loss is reviewed, preventing access from continuing under disputed payment evidence."
+  },
+  "a3280f37-dc89-441c-aac9-b084ec165aa0": {
+    "disposition": "false-positive",
+    "reason": "preparePdfTransfer pins retained downloads to the approved storage version when present, otherwise to a HEAD-derived version or ETag before any bytes are released; conditional reads verify object identity while streaming bounds and SHA-256 verification remain in place."
+  },
+  "b7f4db73-921d-498c-b389-bc67cbb74a22": {
+    "disposition": "false-positive",
+    "reason": "The lockfile resolves @smithy/node-http-handler 4.5.0, not the affected 4.8.0 implementation. Its setSocketTimeout installs an inactivity timer on the request/socket and does not cancel it when response headers resolve."
+  },
+  "4161e6f0-d15a-4107-89ed-176419258b3c": {
+    "disposition": "false-positive",
+    "reason": "The installed and locked handler is 4.5.0. Source inspection confirms socketTimeout remains an inactivity timer on the request/socket after headers, so progressing bodies are not cut off and stalled bodies retain the timeout."
+  },
+  "2f3709bd-adff-4093-8890-82beda0f67e7": {
+    "disposition": "false-positive",
+    "reason": "retained-storage.ts handles only HTTP 412 as conditional-write recovery, then reads the existing object with HEAD-derived identity and verifies exact length, SHA-256, and content type before returning its stored version identity."
+  },
+  "87f85ae0-8882-4a86-bf58-6c8ccaa39ac8": {
+    "disposition": "already-resolved",
+    "reason": "Canonical reconciliation now applies the same null total_details/absent-adjustment-as-zero policy as retrieval while continuing to reject explicit nonzero discount or shipping adjustments."
+  },
+  "8825c1b3-2df1-4de9-9b7e-f47c443a7f20": {
+    "disposition": "already-resolved",
+    "reason": "readCanonicalAttempt treats absent total_details and adjustments as zero consistently with session retrieval, while retaining review rejection for any explicit nonzero adjustment."
+  },
+  "d715bd61-ffd0-4c5e-9518-4efcdd2b6d3a": {
+    "disposition": "false-positive",
+    "reason": "vitest.config.mts sets clearMocks: true and restoreMocks: true, so admission spy history is cleared at each test boundary."
+  },
+  "c984ab70-7c29-4424-a36f-b480edfc10fc": {
+    "disposition": "false-positive",
+    "reason": "The unit Vitest configuration enables clearMocks globally, including the hoisted mocks array recording navigation calls; restoreMocks alone is not relied upon."
+  },
+  "3ea7c965-2547-4c8d-b5f9-46772ebacd3d": {
+    "disposition": "false-positive",
+    "reason": "The effective unit Vitest configuration enables clearMocks: true and restoreMocks: true, clearing notFound and findFirst call history before every test."
+  },
+  "ebc2cf39-cc80-4bb6-8850-9bd9212b42f4": {
+    "disposition": "fixed",
+    "reason": "The canonical read now races against the remaining 30-second preflight budget and clears its timer in finally. Regression: a never-settling read resolves to a durable PROVIDER_UNAVAILABLE result with no dispatch marker or expiry write; marketplace-checkout-shutdown.test.ts passes all 127 tests."
+  },
+  "793f522e-b7d7-477f-8923-1ed7a7d3a89f": {
+    "disposition": "already-resolved",
+    "reason": "MarketplaceControl.revision defaults to 1 in Prisma and the compatibility migration, whose CHECK requires revision > 0. Existing integration coverage expects the first row at revision 1, so expectedRevision 0 cannot authorize the first change."
+  },
+  "b2833524-c286-4160-a2c3-b5f90c2f236a": {
+    "disposition": "false-positive",
+    "reason": "MarketplaceCheckout sets the accepted order before basket cleanup and catches cleanup failures, retaining the accepted order and showing recovery guidance instead of discarding the successful checkout."
+  },
+  "76a4760e-7e4e-4367-8dd8-782c48700c53": {
+    "disposition": "false-positive",
+    "reason": "The pricing engine requires GB plus a UK postcode regex; 90210 fails that expression and routes to MANUAL_QUOTE_REQUIRED even though generic input normalization only requires a nonempty postcode."
+  },
+  "068df840-d8d5-4ec3-9864-87c0c79e2c7d": {
+    "disposition": "false-positive",
+    "reason": "canonicalJson recursively sorts object keys before hashing, so JSONB key-order changes do not alter quote calculation digests; array order remains significant."
+  },
+  "c8678ee1-5185-4f0d-9ef4-9d0d6ab03110": {
+    "disposition": "false-positive",
+    "reason": "Although newest-first includes load events in descending order, productionClaimView and productionExecutionView sort by sequence before selecting the latest event, so mutation responses do not regress to an older fence."
+  },
+  "d35c2b96-426d-40b9-8bcc-f24fb6fb68c1": {
+    "disposition": "false-positive",
+    "reason": "Production HTTP browse adapters perform queue selection and manifest hydration in one Prisma transaction with RepeatableRead isolation; admin queue and overview paths use the same isolation."
+  },
+  "eeb5fa40-f97a-4763-88a5-5b6f90ad4c36": {
+    "disposition": "false-positive",
+    "reason": "downloadFromS3 accumulates size while streaming and throws S3ObjectSizeError immediately once maxBytes is exceeded, destroying the stream instead of buffering the full response first."
+  },
+  "bc380361-597b-4ce6-b4fc-dbb9b944f97f": {
+    "disposition": "false-positive",
+    "reason": "The finding is conditional on the pinned runtime accepting alternate SPKI point encodings. The installed Node/OpenSSL createPublicKey rejects a valid compressed-point P-256 SPKI encoding with 'Failed to read asymmetric key'; explicit-parameter encodings also fail the required prime256v1 named-curve check. Thus accepted inputs cannot alias one key through different fingerprints."
+  },
+  "797067bb-7428-4439-bd07-5a65bb8d9cdb": {
+    "disposition": "false-positive",
+    "reason": "The early known-attempt return is shared reconciliation setup, not legacy-only processing. reconcileOrderPayment ignores that return, reloads every attempt for the order, and projects them according to the order origin; import creation occurs only after the LEGACY_PRINT/currency check when no matching attempt exists."
+  },
+  "fe51dc24-5045-4b3d-a420-588a7fd98b10": {
+    "disposition": "false-positive",
+    "reason": "The insert trigger takes the same (741010, 1) transaction advisory lock, recomputes the bounded census, rejects a differing basisDigest, and derives NEW.localCounts from that exact insert-time census. The later application comparison is therefore not the final consistency check."
+  },
+  "391ed6a3-e2d3-4de1-ba09-eec6e8952816": {
+    "disposition": "fixed",
+    "reason": "The pricing POST now uses one 30-second AbortController deadline covering both response headers and response.json(). A timeout leaves safeToRetry false, keeps requestLock engaged, and exposes Reload current state; definitive 4xx responses retain retry behavior."
+  },
+  "1c7d875d-5669-4981-bde5-a7099ea40c06": {
+    "disposition": "false-positive",
+    "reason": "The checkout route projects both new and replay results through acceptanceResultSchema as { order: { id: result.order.id }, created: result.created }, so the browser never receives or rejects the full Prisma order."
+  },
+  "1eafd11d-ae25-4aed-ac6f-7b16b5cf1c7e": {
+    "disposition": "false-positive",
+    "reason": "Submission creation and enqueueInTransaction run inside the same prisma.$transaction. Queue creation, snapshot capture, status update, and transaction errors roll back the submission; the success response is constructed only after commit."
+  },
+  "92f09d8a-50c2-46c8-8b02-5c47d05f3d49": {
+    "disposition": "false-positive",
+    "reason": "The marketplace route authenticates through NextAuth auth(), whose Auth.js getToken accepts a Bearer credential as well as the session cookie. The proxy deliberately leaves API authorization to that route guard."
+  },
+  "24952cd5-77e2-405b-8120-992e86dd96c9": {
+    "disposition": "false-positive",
+    "reason": "DraftPersistence.setInlineDraft calls notify(), which serializes the inline value into the versioned recovery parts; readRecovery validates and restore reloads that value. persistence.test.ts covers inline recovery."
+  },
+  "0a8839b0-456b-42a1-ba9f-b4cb03fb2e85": {
+    "disposition": "false-positive",
+    "reason": "All three drain workflow steps explicitly compare the captured HTTP status with 200 and exit nonzero for anything else, including a Vercel SSO 302."
+  },
+  "511878b5-6800-4e48-943d-f308f589795a": {
+    "disposition": "fixed",
+    "reason": "Corrected the authentication diagram: safe methods skip only CSRF validation and continue to session/route authorization; protected pages without a session redirect to /login, matching src/proxy.ts."
+  },
+  "85d2f9e1-c56d-45f3-b493-3bc831e16bf9": {
+    "disposition": "fixed",
+    "reason": "Corrected the session-management documentation: auth.ts configures one NEXTAUTH_SECRET, so replacing it invalidates existing sessions. Auth.js supports overlapping secret arrays internally, but this application does not configure one; seamless rotation would require an explicit decoder implementation."
+  },
+  "3ae45976-2850-4584-bc87-9d1808780f6e": {
+    "disposition": "fixed",
+    "reason": "Prisma declares provider = postgresql and the queue uses the same Prisma datasource. Replaced stale SQLite labels, validation text, examples, and local-development guidance with the PostgreSQL URL used by .env.example."
+  },
+  "d3038c5c-33d3-46e9-acba-2d6db2196a1d": {
+    "disposition": "fixed",
+    "reason": "The canonical-object sweep procedure now requires pausing finalization/publication, draining in-flight registration, and keeping finalization paused through inventory, candidate revalidation, and deletion."
+  },
+  "9694f4a2-97b0-44c5-8e47-781539d45630": {
+    "disposition": "fixed",
+    "reason": "The same runbook update explicitly prohibits sweeping during active registration and requires draining requests plus immediate candidate revalidation, closing the finalize-before-row-commit race."
+  },
+  "30b24051-db3d-47e1-ba19-67441b80072d": {
+    "disposition": "false-positive",
+    "reason": "projectPayment aggregates receivedMinor across all canonical proofs and adds overpayment when the total exceeds expectedMinorAmount; two expected-amount successful payments therefore produce both overpayment and multiple-payments review reasons."
+  },
+  "04a029f9-97d2-4f00-b53c-d41baf1d97ae": {
+    "disposition": "false-positive",
+    "reason": "The R03 implementation sums receivedMinor across successful attempts, not just per-attempt equality, and also emits multiple-payments. Reconciliation persists the projected review reasons, so combined overpayment cannot silently pass."
+  },
+  "99a4067d-4f32-4166-bc4e-5b47e7d0a641": {
+    "disposition": "fixed",
+    "reason": "The preservation proposal now requires the complete original inventory of all 257 path identities and marks verification incomplete if it is unavailable; current inventories and counts are explicitly insufficient."
+  },
+  "dda67add-79f0-4366-9771-1870b34505d3": {
+    "disposition": "fixed",
+    "reason": "Independent recovery now requires Git checks in an environment unable to access the original repository and explicitly rejects alternates that borrow missing objects from it, while preserving required dependencies outside the primary snapshot."
+  },
+  "dd2b7916-850b-4dcd-aa43-3027368fca23": {
+    "disposition": "false-positive",
+    "reason": "The pinned Prisma client decoded the native OrderItemFormat[] as a JavaScript array during isolated PostgreSQL 17 qualification; suspension returned DIGITAL and PHYSICAL and exact same-key replay passed."
+  },
+  "409bb841-3576-4553-b457-070c27d47564": {
+    "disposition": "fixed",
+    "reason": "Added PublicationVersion.descriptorRevision as a shared Repeatable Read fence: descriptor mutations and qualification inserts update the same row before seal checks. The two-connection publication-registry regression proves a stale descriptor deletion now fails with a write conflict while preserving the sealed rows."
+  },
+  "7b94d233-c24e-467d-b6f3-65c722cab349": {
+    "disposition": "fixed",
+    "reason": "Restore diagnostics now compare the union of source and restored catalog identities, report restored-only entries, and use logical row-number column positions so dropped-column attnum gaps do not create false mismatches. Isolated PostgreSQL 17 logical restore qualification passes."
+  },
+  "94f0adbf-a1db-40a3-88f1-4daea9555d0b": {
+    "disposition": "fixed",
+    "reason": "The intermediate finance-reservation deferred trigger now extracts the composite row through to_jsonb(NEW), avoiding invalid Refund.refundId and AuthorPayout.payoutId references before the later backstop migration is applied."
+  },
+  "d35cc0af-554c-4fa9-a692-b406e375f025": {
+    "disposition": "already-resolved",
+    "reason": "20261126120000_commercial_transition_backstops already rejects ACTIVE-to-REJECTED/DISABLED transitions unless a ListingReview matches the current listing revision, version, metadata snapshot, and corresponding decision."
+  },
+  "77dfcc2f-a847-4bbe-afda-5478867d3354": {
+    "disposition": "false-positive",
+    "reason": "Both supported activation transactions use Prisma's default Read Committed isolation; they do not accept or configure Repeatable Read. The advisory lock therefore orders writers whose subsequent conflict queries use fresh snapshots."
+  },
+  "46baf0c0-b095-4c11-87ef-a4c5eed27807": {
+    "disposition": "false-positive",
+    "reason": "The legacy activation writer also uses the default Read Committed transaction wrapper and acquires the shared operator advisory lock before reading active versions, so the hypothesized stale Repeatable Read snapshot is not reachable through the supported path."
+  },
+  "c38ffe6b-c7d4-468a-bdcc-7959ed133729": {
+    "disposition": "false-positive",
+    "reason": "The earlier protect_order_quote trigger includes quoteAcceptedAt in the immutable row comparison whenever expectedMinorAmount is non-null, so sealed accepted quotes cannot move the timestamp through this later update branch."
+  },
+  "0eaac728-e300-4a95-8950-55abddb3625b": {
+    "disposition": "false-positive",
+    "reason": "payment-reconciliation persists the same canonical proof object to PaymentAttempt.providerSnapshot and projects that proof into Order.paymentSummary.proofs; the finance guard's normalization preserves this writer invariant."
+  },
+  "07ece5fe-f1f3-4528-aeac-5a9180392d44": {
+    "disposition": "false-positive",
+    "reason": "The allocated-refund eligibility function increments failedRefundMinor only for provider status failed, not canceled. A canceled-only history therefore publishes failedRefundMinor = 0 and PAID, matching the gate."
+  },
+  "6b09bd0e-c42d-44c2-8dae-686565e667de": {
+    "disposition": "false-positive",
+    "reason": "The finance backstop requires SUCCEEDED external resolution evidence to equal the canonical jsonb_build_object('proof', proof, 'refund', fact), so a matching provider ID with different refund or proof evidence is rejected at resolution commit time."
+  },
+  "592b6287-3015-4699-97a6-679d89a8861b": {
+    "disposition": "false-positive",
+    "reason": "Later allocated-refund eligibility treats failed provider refunds as REVIEW requiring matching processed admin-review evidence, but does not permanently reject the order; the failed amount is not added to refunded, so a reviewed retry can reserve the still-refundable balance."
+  },
+  "db2ff4a1-73ba-47bb-92b5-6d7b1da424b4": {
+    "disposition": "false-positive",
+    "reason": "The final marketplace_finance_payment_clean definition compares the current canonical proof and provider identities with the original settlement identity, not merely attemptId, so a changed Stripe session or payment intent cannot qualify finance writes."
+  },
+  "2381ecb8-c61b-4902-b037-df192e6236fe": {
+    "disposition": "false-positive",
+    "reason": "PostgreSQL fires same-kind triggers alphabetically: RefundResolution_guard acquires the finance lock before RefundResolution_receipt_identity checks provider IDs, so the waiting identity check runs after the conflicting transaction commits or rolls back."
+  },
+  "d0d580e9-59cc-4e2b-b803-e53110a2395d": {
+    "disposition": "fixed",
+    "reason": "The simulation catch path now terminates and clears the current worker, clears the simulating state, and surfaces the setup error. A focused FakeWorker regression covers postMessage failure and verifies the controls unlock."
+  },
+  "14755133-563e-478a-91c4-b4ea678b0fbd": {
+    "disposition": "false-positive",
+    "reason": "EditorCanvas.finishTextEdit clears editingTextId and calls onTextDraft(element.id, null) before every commit, Escape cancellation, and teardown path, so a completed overlay cannot shadow a later committed scene."
+  },
+  "1414c718-90eb-46e9-b568-707fb5ca851c": {
+    "disposition": "false-positive",
+    "reason": "All inline-edit completion paths, including blur and Control+Enter, flow through finishTextEdit, which clears the draft overlay before committing or returning."
+  },
+  "511be438-a6e6-479e-9215-708b9d6d3cb7": {
+    "disposition": "fixed",
+    "reason": "The maximum-discount output now converts basis points to percentage points for the additional discount while retaining percentage formatting for the total basket rate. A focused rendering regression asserts 1250 bps displays as 12.50 percentage points."
+  },
+  "eb2b02d7-0cac-41ba-b366-f25dadfd5b09": {
+    "disposition": "fixed",
+    "reason": "OrderPanel recovery is keyed by pendingStorageKey and submission.id: changing submissions clears only the in-memory request, loads the new submission's retained payload, and blocks retry/discard until its state is known. The prop-change regression verifies B is recovered and posted while A's stored request remains untouched."
+  },
+  "3dc170f9-4fe3-46b1-9318-00e47b5bfe61": {
+    "disposition": "fixed",
+    "reason": "The same submission-scoped recovery effect replaces mount-only recovery and sets pendingReady only after validating the current submission's stored request; the previous submission's sessionStorage entry is never removed during the transition."
+  },
+  "514dfd17-e639-422f-93a6-2597fc9b14fb": {
+    "disposition": "fixed",
+    "reason": "REQUEST_KEY_CONFLICT no longer clears the retained request or unlocks fresh terms. accepted-quote confirms a conflict can identify an existing order with different inputs, so preserving the original key and uncertain state is required to avoid a second order."
+  },
+  "d990f6fe-89d2-46a1-9407-be18c9409ef5": {
+    "disposition": "fixed",
+    "reason": "assertWire now returns the canonical URL used for authorization, and the broker uses that URL for response validation. The regression passes a dot-segment path normalizing to /v1/account and verifies a mismatched account response is rejected and the grant is stopped."
+  },
+  "c1d673cb-edd9-4986-9b1e-6ebb088fd684": {
+    "disposition": "fixed",
+    "reason": "syntheticBroker snapshots the WireRequest and headers before authorization and dispatches that immutable snapshot after reservation persistence. The regression mutates the caller's body and Idempotency-Key during save and verifies the authorized values are sent."
+  },
+  "63842046-9f6c-4ff6-929c-37823eecda7e": {
+    "disposition": "fixed",
+    "reason": "Grant activity is rechecked after the reservation save and immediately before dispatch inside the failure handler. If the grant expires during persistence, no exchange occurs and the stopped pending reservation is saved."
+  },
+  "0913c611-a605-47db-8ead-1e10136d1558": {
+    "disposition": "fixed",
+    "reason": "Financial reads now require object roots and validate payment-intent IDs, charge IDs/object/livemode/intent scope, and scoped refund/dispute lists before success. Scoped charge-list IDs are retained; null and cross-intent responses fail closed with regressions."
+  },
+  "3e6e859a-5981-4bf0-9c20-1a782565b575": {
+    "disposition": "false-positive",
+    "reason": "SerialGrant poisons itself on save failure and rejects further work in the same process. A reload also fails closed: a pre-commit completion failure leaves pending=true, while a post-commit failure persists creates=1. The commit-then-report-failure regression reloads the journal and confirms a second create is rejected without another exchange."
+  },
+  "9264ac3b-45af-4495-9b17-bc440692ce2d": {
+    "disposition": "fixed",
+    "reason": "SignedDeliveryBoundary now passes the captured millisecond clock to Stripe constructEvent, matching the installed SDK's receivedAt contract. Regressions accept a fresh signature and reject a correctly signed delivery 301 seconds old without consuming the grant."
+  },
+  "a8b65e59-b0d3-4145-91e4-88d432128be2": {
+    "disposition": "fixed",
+    "reason": "accept copies caller bytes before signature verification, retains that verified buffer, and returns a separate buffer. A regression mutates the caller buffer during journal save and the returned buffer afterward, then proves retained replay bytes still match the signed payload."
+  },
+  "a85b53b2-43eb-4e6a-bb55-dff6a8200643": {
+    "disposition": "fixed",
+    "reason": "Windows journal lock and pending files now receive a protected current-user/SYSTEM/Administrators ACL before any grant data is written. The Windows regression creates, saves, reloads, and replaces a real journal through this path."
+  },
+  "5f4687af-e815-48bd-9004-20fee510e702": {
+    "disposition": "fixed",
+    "reason": "Removed the unsupported post-rename directory fsync, which returned EPERM on Windows after disk state had changed. Replacement now uses MoveFileEx with MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH so durability failure is reported by the rename operation itself; the Windows journal regression passes."
+  },
+  "088a08cf-defd-42f2-82e9-28ea654a53c5": {
+    "disposition": "fixed",
+    "reason": "duplicateAsDraft now filters templateTextOverrides against the pinned or locked live template's text slots while preserving valid overrides and unrelated scene data. Integration coverage copies a draft with one stale and one valid override, retains only the valid one, and confirms mergedPages succeeds."
+  },
+  "f57ab546-12ac-4134-80f9-ddd16dc8d52d": {
+    "disposition": "fixed",
+    "reason": "condenseSectionToFrame now tries deterministic adjacent paragraph joins before deletion and returns a joined result only when it lands inside the measured fill window. The six-fact regression proves every word survives when a lossless join fits."
+  },
+  "638fe111-6f99-4189-9bbf-c1f204b47a69": {
+    "disposition": "fixed",
+    "reason": "The 600-paragraph benchmark exceeded 20 seconds before remediation. Condensation now detects one-line lists from the initial measurement, rejects impossible lossless joins with a linear glyph-advance lower bound, and uses arithmetic deletion instead of remeasuring every candidate, so the guided-font regression costs about three full-block measurements. The regression budgets that cost relative to one full-block measurement calibrated in the same process rather than against a fixed 5-second wall clock, which failed whenever a parallel Vitest worker starved it; the observed ratio is about 2.6 against a bound of 8, while the pre-remediation search never finished inside the test timeout."
+  },
+  "b3cea1b7-379a-44d8-97e3-511bf4f072c7": {
+    "disposition": "already-resolved",
+    "reason": "discoverMarketplaceProviderRefund already consumes providerPages completely before filtering and rejects multiple matches. Added the missing cross-page regression: distinct matching refund IDs on two pages reject with identity review and never call refunds.create."
+  },
+  "a95b7b39-5738-44c7-b45f-5dede2e2d62c": {
+    "disposition": "false-positive",
+    "reason": "The supported single-file Vitest command loads scripts/test-network-guard.mjs through setupFiles in vitest.config.mts before test modules and SDK requests execute; the storage acceptance test therefore rejects outbound inspection with TEST_EGRESS_BLOCKED before real transport I/O."
+  },
+  "6b08b6fd-d151-4430-9af6-5ca32eee69c9": {
+    "disposition": "false-positive",
+    "reason": "tests/fixtures/database.ts independently calls testEnvironment() and constructs Prisma with that validated DATABASE_URL rather than the application's default datasource. The supported integration runner therefore rejects unqualified or non-disposable database configuration before fixture transactions execute."
+  },
+  "bb402dc2-d64f-4085-9309-ca63a0c4d63c": {
+    "disposition": "false-positive",
+    "reason": "The finance browser journeys explicitly intercept POST /api/admin/marketplace/finance and fulfill synthetic responses; unmatched-request assertions also require no API calls. The generic nativeFetch fallback does not establish that an existing finance test can reach an application handler."
+  },
+  "c416e3d7-b750-4c39-bba5-5cec0cedc9a8": {
+    "disposition": "false-positive",
+    "reason": "The directly imported checkout POST delegates to marketplaceActor and marketplaceBody, neither of which requires an Origin header. Origin enforcement belongs to the outer proxy, so the unit request factory's missing Origin does not divert success, replay, or service-error cases to a 403 path."
+  },
+  "29a909df-1a65-46e0-beee-1316e22376e0": {
+    "disposition": "false-positive",
+    "reason": "normalizeCheckoutInput uses a strict Zod object where code is required and nullable, not optional. An omitted code fails in the real quote route before inspectIngress reaches its explicit null check, so both paths require explicit null and there is no rehearsal mismatch."
+  },
+  "d59c769b-d17c-46e0-bd0d-fd7c48fa4940": {
+    "disposition": "false-positive",
+    "reason": "marketplace_checkout_attempt_snapshot retains only immutable identity fields (id, sequence, idempotencyKey, expectedMinorAmount, currency, livemode, requestDigest), never status/providerSnapshot, so digest(sets) survives reconciliation. recordAdminReconciliation publishes exactly the revision reconcileOrderPayment returns (hold at R+1, settle at R+2) and writes providerSnapshot from the same schema-parsed readCanonicalAttempt proof that closure.financialProof uses, so the PAYMENT_WON branch commits instead of retrying forever. Added regression \"records PAYMENT_WON when canonical settlement committed before recovery started\" in tests/integration/marketplace-quotes.test.ts."
+  },
+  "b05124e2-c8c3-4e17-9f6e-548b42f2fedf": {
+    "disposition": "false-positive",
+    "reason": "protect_payment_attempt includes NEW.\"orderId\" IS DISTINCT FROM OLD.\"orderId\" in its ROW(...) immutability comparison, so reassigning a started attempt to another order always raises \"Issued payment attempt is immutable\". Added an explicit orderId-reassignment rejection to the existing immutable-attempt regression in tests/integration/marketplace-quotes.test.ts."
+  },
+  "94813fb6-5150-44e9-b71e-c01e198851b8": {
+    "disposition": "false-positive",
+    "reason": "marketplace_finance_payment_clean is documented eligibility-only and deliberately joins Refund to RefundResolution without requiring provider facts, so a reservation created in the same transaction as marketplaceCancellation does not fail the check. reserveMarketplaceRefund and the cancellation insert share one tx; downloads, releases and payouts separately reject unresolved reservations."
+  },
+  "c41e53b7-7546-41d3-973b-1c0b43a3bd28": {
+    "disposition": "false-positive",
+    "reason": "The dispatch insert and the requestStartedAt update commit in a single transaction under lockPaymentOrder(tx, attempt.orderId), and initialRequest is derived from the attempt row re-read under that lock. Concurrent initial requests serialize on the order lock, so the second sees a non-null requestStartedAt and records initialRequest=false; PaymentAttemptDispatch_one_initial cannot be violated."
+  },
+  "afebc537-2dad-4407-80b5-0ee9cbe01719": {
+    "disposition": "false-positive",
+    "reason": "digest() hashes canonicalJson(), which recursively sorts every object key before serialising. A JSONB round-trip therefore cannot change the digest, and savePricingDraft normalises through pricingConfigurationSchema before storing, so the comparison detects semantic normalisation drift rather than key order."
+  },
+  "ff9b88bf-27d5-4b48-a23f-27482a51b33e": {
+    "disposition": "false-positive",
+    "reason": "saveCategory and lockContext take the same pg_advisory_xact_lock(741001, 1), so a concurrent category edit is serialised rather than lost. The existing parametrised case change === \"category\" in tests/integration/marketplace-quotes.test.ts asserts 409 QUOTE_REVIEW_REQUIRED with zero economic writes."
+  },
+  "5c4fbeaf-ec01-4c25-8148-9321e0fb9642": {
+    "disposition": "false-positive",
+    "reason": "requireCurrentScopedPricingDeclaration samples the clock only after readScopedPricingStates returns the pricing fence, and any declaration digest or generation mismatch raises 409. The existing \"pricing\" and \"expiry\" parametrised cases in tests/integration/marketplace-quotes.test.ts cover that rejection path."
+  },
+  "31b02982-9041-4f26-ad91-1064bc1e3ece": {
+    "disposition": "false-positive",
+    "reason": "transport.ts calls options.recheck() before every enqueued chunk and before the withheld final chunk, and production-downloads rechecks the auth session plus re-reads the artifact in a fresh transaction. eligibleJobs and manifestView both reject a suspended PublicationSafetyState. Existing coverage: the \"content\" case of the it.each at tests/integration/marketplace-quotes.test.ts (suspension after STREAM_STARTED) and the mid-stream paymentHold case that aborts the transfer after the first chunk."
+  },
+  "eda6c7ec-6bbc-443a-9b73-2830d12dec53": {
+    "disposition": "false-positive",
+    "reason": "MAX_PHYSICAL_COPIES is 10_000 in src/lib/marketplace/pricing/schema.ts and is enforced by the basket Zod schema, OrderItem_quantity (>= 1 AND <= 10000) and ProductionExecutionEvent_terms (producedQuantity <= 10000). Quantity 10001 is already rejected by tests/unit/marketplace-basket.test.tsx, marketplace-production-leases.test.ts and marketplace-production-reprints.test.ts, so 10_001 copies is unreachable."
+  },
+  "154a1e96-5ef5-4f52-b24b-5cd1326094ca": {
+    "disposition": "fixed",
+    "reason": "Confirmed deliberate fail-closed design but the operator path was undocumented. retainDispatchResult makes an UNKNOWN result permanent for its dispatch, and tracked() plus marketplace_checkout_closure_safe require every result to be OBSERVED, so CLOSED_UNPAID becomes unreachable while PAYMENT_WON stays reachable. adminOrderFinance already exposes unknownDispatches and the recovery observations. Added operator guidance for the retained checkout cancellation recovery terminal state (PENDING_RECOVERY after an UNKNOWN dispatch, reconcile via canonical Stripe truth, never rewrite the dispatch result) to the Payments and reconciliation section of docs/operations-runbook.md."
+  },
+  "321a5956-688d-45e6-9be7-09a4779b82db": {
+    "disposition": "wontfix",
+    "reason": "The migration is already applied and recorded in _prisma_migrations; editing it would break the checksum on every existing environment. Every migration in this repository is a single BEGIN/COMMIT unit applied at deploy, and no migration uses NOT VALID, so splitting these two ADD CONSTRAINT checks would introduce a window where the tightened invariants are unenforced for no operational gain on this pre-launch dataset."
+  },
+  "38b48a14-a301-460a-871e-47edb8f041a0": {
+    "disposition": "false-positive",
+    "reason": "No supported row can have null requestKey/requestDigest with a populated fxRate or quoteAcceptedAt. Migration 20261119120000 added all six columns in one ALTER, so every pre-existing row is NULL for all of them, and the only writer that sets a non-null Order.fxRate is src/lib/orders/accepted-quote.ts, which writes fxRate, quoteAcceptedAt, requestKey, requestDigest, quoteSnapshot and expectedMinorAmount together in a single create. src/lib/marketplace/accepted-order.ts sets fxRate: null and payment-reconciliation only fills expectedMinorAmount/quoteSnapshot."
+  },
+  "cccd16fc-1e92-45a7-861d-25b70d253194": {
+    "disposition": "false-positive",
+    "reason": "activatePricingVersion performs the duplicate-code/selection validation (activeVersions + validateProfileSelection) only in its second transaction, after operatorLock calls requirePublicationAdmin. The revocation between phases therefore trips the administrator check first, and assert.rejects(..., /administrator/i) would fail if the duplicate active CODE profile had won the race, so the probe is self-verifying."
+  },
+  "09c430f8-ea19-4169-aeaf-3264e66fe966": {
+    "disposition": "false-positive",
+    "reason": "testEnvironment() reads the supplied TEST_DATABASE_URL and returns it as both DATABASE_URL and TEST_DATABASE_URL; applyTestEnvironment then replaces process.env with exactly those values, and the only setupFile is the network guard (no globalSetup, no database reset). The acceptance case asserts current_database() matches the scratch source name, atomically consumes the READY marker with UPDATE ... WHERE \"state\" = 'READY' RETURNING expecting one row, and commits COMPLETE evidence back into the same database."
+  },
+  "b7dfd636-876e-4ccc-ad8a-54ca1640dc13": {
+    "disposition": "false-positive",
+    "reason": "activatePricingVersion is the legacy profile-wide writer with a single activeVersionId pointer and no format concept, so its 409 \"already active\" guard is correct there. Per-format scope evidence is recorded by the separate activateScopedPricingVersion writer in src/lib/marketplace/pricing/scopes.ts, which never reads activeVersionId and keys off per-format PricingScopeEvent generations, so adding PHYSICAL evidence for an already DIGITAL-active V1 does not require another published version. tests/integration/marketplace-profiles.test.ts asserts the scoped path leaves activeVersionId null and derives per-format generations."
+  },
+  "4f08f36e-eda9-40a2-97dd-70dac7f4d590": {
+    "disposition": "wontfix",
+    "reason": "Migration is already applied and checksum-recorded, so it cannot be re-edited. docs/operations-runbook.md prescribes an explicit `npx prisma migrate deploy` first-launch procedure with no live legacy traffic, and the `ADD COLUMN ... NOT NULL DEFAULT` backstop is metadata-only on PostgreSQL 11+, so there is no downtime budget to exceed."
+  },
+  "edf54dc1-32eb-4917-99b2-3d65832846c4": {
+    "disposition": "false-positive",
+    "reason": "The same migration renames the prior helper to `marketplace_finance_payment_clean_before_losses` and re-wraps it with `NOT EXISTS (SELECT 1 FROM \"DisputeLoss\" ...)` (lines 302-308). A recorded loss therefore revokes downloads (`purchases.ts:30,96` cleanPayment/REVOKED) and blocks production (`production.ts:41,44`, which adds its own explicit `NOT EXISTS DisputeLoss`) independently of hold clearance, and `fulfillment-status.ts:79` reports REVIEW_REQUIRED. A later reconciliation cannot restore either authority."
+  },
+  "94520ce8-ffc4-4e84-9411-404530e5aeb5": {
+    "disposition": "false-positive",
+    "reason": "`payment-attempts.ts:221-226` is the only marketplace writer of `Order.stripeSessionId` and sets it only when the attempt was just issued for this order, so a non-null header session always accompanies a started attempt; `payment-reconciliation.ts:181` only re-reads it from attempt proof. `protect_marketplace_cancelled_order` (line 258) then forbids reviving the order or rewriting `stripeSessionId` after `UNPAID_RECOVERED_CLOSED`, which `tests/integration/marketplace-quotes.test.ts:220` asserts."
+  },
+  "2962f511-a723-4165-87f8-381164227585": {
+    "disposition": "false-positive",
+    "reason": "Every reservation, lease, execution, and recovery mutation opens ReadCommitted with a 15s timeout (`production-mutations-http.ts:59`, `production-reprints-http.ts:88`). Only the read-only browse `list` path uses RepeatableRead, and it never enters `marketplace_production_lock`, which raises unless `transaction_isolation = 'read committed'` (20261215120000:55-100)."
+  },
+  "64b3d770-a87d-49ab-92b0-c3b382100f37": {
+    "disposition": "false-positive",
+    "reason": "`marketplace_production_remaining` is `f.quantity - sum(SUCCEEDED canceledQuantity)`; deliveries do not decrement it. A quantity-1 item that delivered its only sold copy still reports remaining 1, so `marketplace_original_delivery_event`'s `c.quantity >= remaining AND remaining > 0` predicate (lines 109-116) is satisfiable with the retained proof."
+  },
+  "7b29aae7-60ba-4e0a-b06c-8bc0c34a827d": {
+    "disposition": "false-positive",
+    "reason": "`marketplace_production_transfer_eligible` (20261214120000:45-58) tests `f.quantity > sum(SUCCEEDED canceledQuantity)`, not delivery state, and there is no \"production finished\" rejection anywhere in the release chain. A two-copy original run can therefore release commission after both copies are delivered."
+  },
+  "33fb2dfe-6913-459a-9584-02a7c172e509": {
+    "disposition": "false-positive",
+    "reason": "`guard_marketplace_payout_allocation` (line 59) takes `marketplace_author_finance_lock(authorId)`, which resolves every order for the author's releases and does `SELECT id FROM \"Order\" ... FOR UPDATE` plus advisory `741005` (20261204120000:5-13). The webhook reconciliation, publish, and hold-release paths take `FOR UPDATE` on those same order rows (`payment-reconciliation.ts:129-146,219-229,249-268`), so both orderings serialize under READ COMMITTED and an unprocessed SIGNED_WEBHOOK cannot become visible mid-allocation."
+  },
+  "1a30d5b5-68c3-4c02-8bdb-76dbbff25031": {
+    "disposition": "superseded",
+    "reason": "Resolved later in the same change set: `20261227120000_scoped_pricing_issuance/migration.sql:6-9` drops `CheckoutQuote_00_pricing_formats` and `Order_00_pricing_formats` (and the interim scoped-declaration triggers), cutting inserts over to `marketplace_require_scoped_quote_basis`. The legacy `p.\"activeVersionId\" = v.\"id\"` join at line 66/67 therefore no longer guards new quotes, so a DIGITAL scoped V2 quote cannot be rejected by a legacy pointer still naming V1."
+  },
+  "496f63b3-127f-4503-a64f-298b7134b471": {
+    "disposition": "false-positive",
+    "reason": "`pricing_scope_event_derive` (20261225120000:111-125) writes the per-format `PricingScopeFence` row on every activation - INSERT the first time, `ON CONFLICT (\"format\") DO UPDATE SET revision = revision + 1` thereafter. A competing ACTIVATE therefore either blocks the declaration's `FOR SHARE` at line 87 and raises a RepeatableRead serialization error, or lands before the wait and changes `eventId`/`generation`, which the recheck at both `quoted_at` and `checked_at` rejects. A missing fence row fails closed via `fence_count`."
+  },
+  "3cc69ca7-544d-4e53-9e77-ea84d02a53d5": {
+    "disposition": "superseded",
+    "reason": "The `allow_legacy = TRUE` branch (20261223120000:15) has exactly one caller: `require_marketplace_pricing_formats` at line 73. That function is reachable only from the `CheckoutQuote_00_pricing_formats` and `Order_00_pricing_formats` triggers, both dropped by 20261227120000:6-7. Every remaining caller passes FALSE (20261223120000:53, 20261224120000:104, 20261225120000:64, 20261226120000:65), so a missing `formats` key now raises instead of defaulting to both formats."
+  },
+  "29d64d52-51a2-4793-8335-e0f5462e009c": {
+    "disposition": "false-positive",
+    "reason": "`rootId` is constrained by `pricingIdentity` (`pricing/schema.ts:9`: `^[A-Za-z0-9_-]{1,160}$`), i.e. pure ASCII. For ASCII, JavaScript UTF-16 code-unit order (`profiles.ts:112`) is identical to PostgreSQL byte order under `COLLATE \"C\"` (20261224120000:52-54), so the two override sorts cannot diverge. Duplicate `rootId` values are rejected at `schema.ts:75`, removing the only remaining tie-break ambiguity."
+  },
+  "092edffb-f532-4933-b620-6e128a583c55": {
+    "disposition": "fixed",
+    "reason": "Confirmed by reproduction. `evaluatedAt` is producer-stamped (`checkout-quotes.ts:122` -> `pricing/scopes.ts:108` `now.toISOString()`) but compared against the database `clock_timestamp()` with no tolerance (20261227120000:43), so a clock one second ahead made every quote fail. New migration `20270103030000_quote_evaluated_at_skew_tolerance` replaces `check_marketplace_checkout_quote` with `NEW.\"evaluatedAt\" > checked_at + INTERVAL '5 seconds'`, matching the producer-skew budget already used by `20261203120000:282`, `20261206120000:50` and `20261207120000:137`. Every expiry bound (`expiresAt`, `startsAt`, `endsAt`) keeps its strict comparison. Verified by reverting the function to the strict form: `tests/integration/marketplace-quotes.test.ts` \"quotes successfully while the producer clock leads PostgreSQL\" then fails with `A quote requires a current pricing version and an unexpired preview`, and passes with the tolerance applied."
+  },
+  "577f003d-f8ce-479a-8de6-6dd815e28263": {
+    "disposition": "false-positive",
+    "reason": "`guard_checkout_shutdown_dispatch` (20261228120000:146-156) takes advisory `(741010, 1)` before reading `PaymentAttempt`. The application reaches that insert only through `payment-attempts.ts:180`, inside a transaction that already called `lockPaymentOrder` at line 168; `lockPaymentOrder` (lines 57-61) takes `lockPricingConfiguration` - advisory `(741010, 1)` - first, then `lockAssetReferences`, then the `Order` row `FOR UPDATE`. Both orderings therefore acquire `(741010, 1)` before any row lock, which is the finding's own refutation condition."
+  },
+  "f6df95ae-6fe2-4e94-90bc-403efae700e2": {
+    "disposition": "false-positive",
+    "reason": "`marketplace_shutdown_incident_review` has no HTTP caller: the only consumers of `checkout-shutdown-incident-review.ts` are `tests/fixtures/checkout-shutdown.ts` and `tests/unit/marketplace-checkout-shutdown.test.ts`, both inside a bounded `ReadCommitted` transaction with `timeout: 30_000`. The review is admin-gated and its CTE chain is capped (`LIMIT 1001/4001/8001`). `MARKETPLACE_BUILD_CAPABILITIES.checkout` is `false` (`marketplace/readiness.ts:9-14`), so there is no live checkout whose advisory wait could be delayed."
+  },
+  "23a5a821-e54e-4911-a9c1-15b43489d405": {
+    "disposition": "false-positive",
+    "reason": "Both sides take advisory `(741001, 1)` as their first lock, which is the finding's stated refutation condition. AI approval runs through `completeAiBook` -> `fenceAiBookJob` (`ai-book-job.ts:236-237`: \"Keep source fence -> job -> submission ordering for composition callbacks\"), which calls `lockAssetReferences(tx)` before the `AiBookJob` row and before `runQaStage`'s `Submission ... FOR UPDATE`. The revised-edition insert runs through `duplicateAsDraft` -> `lockSubmission` (`submission-store.ts:41-43`: \"Always take the source fence before row locks\"), which also calls `lockAssetReferences(tx)` before locking the root `Submission`. The `check_publication_root` and `check_publication_version` triggers re-take the same advisory, which is already held by the transaction, so no inversion is reachable."
+  },
+  "7d2d2a5d-0228-4ab0-935c-ead093e001c1": {
+    "disposition": "false-positive",
+    "reason": "Persisted proofs are already `projectPayment` output: `paymentSummary` has exactly one writer, `payment-reconciliation.ts:180` `json(projection.summary)`, and `projectPayment` (`payment-state.ts:76-82`) sorts refunds/disputes by `id.localeCompare`, dedupes and sorts `reviewReasons` and `unmatchedSessionIds`, and sorts proofs by `attemptId`. Re-projecting is therefore idempotent, so `marketplace_normalize_finance_proof` returns byte-identical JSON and the `IS DISTINCT FROM jsonb_build_object('proof',proof,'dispute',fact)` guard at 20261209120000:159 holds. Any real divergence is caught earlier in the application: `dispute-loss.ts:90` recomputes the SHA-256 fingerprint over `{expectedMinorAmount, currency, proofs, reviewReasons}` and 409s before reaching the trigger."
+  },
+  "92ef3601-9720-4374-b33c-4446923c0134": {
+    "disposition": "false-positive",
+    "reason": "No supported writer ever re-PUTs an existing source key. Both presign routes mint a fresh object id per session (`api/assets/presign/route.ts:30-33` `crypto.randomUUID()`; `api/upload/presign/route.ts:67-70` `buildUploadKey(..., randomUUID())`, commented \"a new upload session must never overwrite an image that an existing book references\"), and `finalizeImageUpload` seals the bytes at a content-addressed canonical key `${prefix}/${sha256(sourceKey)}/${sha256(bytes)}.${ext}` (`assets/upload.ts:67-71`). `putS3ObjectOnce` additionally uses `IfNoneMatch: '*'`. Asset removal is a soft delete that `assets/references.ts` refuses while a `publicationVersion.sourceSnapshot` still references the key."
+  },
+  "cdda2c1e-7861-4652-b853-d260f823a6bb": {
+    "disposition": "false-positive",
+    "reason": "Same evidence as the paired source-mutability finding. `finalizeImageUpload` is keyed on the SHA-256 of both the source key and the bytes, so \"Repeating the same finalization writes identical bytes; changed uploads get a different key\" (`assets/upload.ts:69-71`). `api/assets/route.ts:72-87` documents that \"A retry returns the first accepted source; it never re-reads a mutable PUT key\", and the qualification reader at `publication-qualification.ts:72-75` consumes the sealed canonical object, not the transient upload key."
+  },
+  "7c207d22-a3a6-47b2-a845-74e6a04b1903": {
+    "disposition": "false-positive",
+    "reason": "`readAdmission` (`readiness-admission.ts:51-56`) calls `lockPricingConfiguration(tx)` - advisory `(741010, 1)` - as its first statement, before `MarketplaceControl ... FOR SHARE` (line 55) and before `ReadinessAdmissionFence ... FOR SHARE` (lines 62-66). The shutdown-fence read likewise documents \"Call with the configuration lock held\" (`checkout-shutdown-fence.ts:18-19`). Every path therefore acquires `(741010, 1)` before any row lock, which is exactly the finding's own refutation condition."
+  },
+  "039b250f-d5f3-446b-8f51-5afd055b2000": {
+    "disposition": "false-positive",
+    "reason": "A stale RepeatableRead reader fails closed rather than issuing. `apply_checkout_shutdown_cutover` UPDATEs the `CheckoutShutdownFence` rows it revokes, so `readCheckoutShutdownFences`' `FOR SHARE` (`checkout-shutdown-fence.ts:20-22`) hits a concurrently-updated row and PostgreSQL raises 40001 on the obsolete snapshot - the behaviour the in-source comment at `readiness-admission.ts:59-61` states explicitly (\"Advisory waits do not refresh RepeatableRead snapshots ... FOR SHARE must fail on an obsolete snapshot\"). `CheckoutQuote_00_checkout_shutdown` then re-checks with `FOR SHARE` at insert. `tests/fixtures/checkout-shutdown.ts:235` asserts the 'stale RepeatableRead serialization refusal' case."
+  },
+  "00fee3c0-13a8-45ab-b0ae-2fac90d44d75": {
+    "disposition": "false-positive",
+    "reason": "`cleanupFixtures` deletes publication versions before submissions: `tests/fixtures/database.ts:94` runs `tx.publicationVersion.deleteMany({ where: { authorId: { in: users }, qualification: null } })`, scoped to users registered through `createUser`/`trackFixtureUser`. Qualified or sold editions are deliberately excluded and, per the adjacent comment, \"must be tested using transaction rollback\" - which is what `tests/integration/publication-registry.test.ts` does via `rehearsal()`, so those rows never reach the cleanup path."
   }
 }

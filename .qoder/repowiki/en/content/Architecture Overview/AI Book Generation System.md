@@ -21,6 +21,8 @@
 - [template-readiness.ts](file://src/lib/ai/template-readiness.ts)
 - [flow.ts](file://src/lib/ai/flow.ts)
 - [render-job.ts](file://src/lib/pdf/render-job.ts)
+- [covers.ts](file://src/lib/ai/covers.ts)
+- [s3.ts](file://src/lib/s3.ts)
 - [ai-create page.tsx](file://src/app/(protected)/create/ai/page.tsx)
 - [AiBookJobs.tsx](file://src/components/dashboard/AiBookJobs.tsx)
 - [drain.yml](file://.github/workflows/drain.yml)
@@ -30,10 +32,13 @@
 
 ## Update Summary
 **Changes Made**
-- Enhanced text condensation algorithm in condenseSectionToFrame function now uses sentence-granularity height-guided processing instead of paragraph-level condensation
-- Resolved pagination issues where narrative prose was being improperly condensed, causing half-empty pages that exhausted repair budgets
-- New approach measures actual rendered height against target frame capacity and intelligently removes shortest sufficient sentences while preserving list formatting through fallback mechanisms
-- Improved convergence guarantees for both discrete-unit content (vocabulary lists) and narrative prose sections
+- Added comprehensive premium cover image generation system with sophisticated AI-powered cover art creation for both front and back covers
+- Integrated cover generation into the existing autonomous book pipeline through the COMPOSE stage
+- Implemented prompt building, PNG dimension parsing, S3 storage integration, error handling, and intelligent fallback mechanisms
+- Added two cover slots (front and back) with robust retry logic and rate limiting at 10 seconds per user between AI book jobs
+- Premium users are identified through the new aiCoverPremium boolean field on the User model
+- API endpoints now support optional covers.front and covers.back fields containing user descriptions for cover generation
+- Enhanced job model with coverFrontPrompt and coverBackPrompt fields for storing cover descriptions
 
 ## Table of Contents
 1. [Introduction](#introduction)
@@ -76,6 +81,7 @@ Pipeline --> Composer["composer.ts"]
 Pipeline --> ContentPlan["content-plan.ts"]
 Pipeline --> Flow["flow.ts"]
 Pipeline --> QA["qa.ts"]
+Pipeline --> Covers["covers.ts"]
 Pipeline --> RenderJob["Render queue (external)"]
 RenderJob --> DB
 UI["AI Create UI"] --> StatusAPI
@@ -89,8 +95,8 @@ Dashboard --> CancelAPI
 - [books route.ts:1-53](file://src/app/api/ai/books/route.ts#L1-L53)
 - [book status route.ts:1-36](file://src/app/api/ai/books/[id]/route.ts#L1-L36)
 - [cancel route.ts:1-42](file://src/app/api/ai/books/[id]/cancel/route.ts#L1-L42)
-- [ai-book-job.ts:1-519](file://src/lib/ai/ai-book-job.ts#L1-L519)
-- [pipeline.ts:1-1004](file://src/lib/ai/pipeline.ts#L1-L1004)
+- [ai-book-job.ts:1-535](file://src/lib/ai/ai-book-job.ts#L1-L535)
+- [pipeline.ts:1-1056](file://src/lib/ai/pipeline.ts#L1-L1056)
 - [flow.ts:1-725](file://src/lib/ai/flow.ts#L1-L725)
 - [ai-create page.tsx:1-386](file://src/app/(protected)/create/ai/page.tsx#L1-L386)
 - [AiBookJobs.tsx:1-243](file://src/components/dashboard/AiBookJobs.tsx#L1-L243)
@@ -113,6 +119,7 @@ Dashboard --> CancelAPI
 - **New**: Template readiness checking for AI-ready template validation.
 - **New**: Separate failure and repair budgets with independent budget tracking.
 - **New**: Resumable per-stage output processing with stageOutput persistence.
+- **New**: Comprehensive premium cover image generation system with AI-powered cover art creation for both front and back covers.
 - **Updated**: Enhanced page-fit convergence logic with deterministic text condensation and improved flow repair targeting.
 - **Updated**: New structured section handling with improved list-like content processing and condenseSectionToFrame algorithm using sentence-granularity height-guided processing.
 - **Updated**: Comprehensive telemetry logging for repair loop behavior and convergence tracking.
@@ -129,6 +136,7 @@ Key responsibilities by file:
 - template-readiness.ts: single definition of AI-ready template validation.
 - flow.ts: deterministic page-fill pagination with enhanced convergence logic, text condensation capabilities, and listLike detection.
 - render-job.ts: dual-artifact rendering with complete artifact set validation.
+- covers.ts: premium cover image generation system with AI-powered cover art creation, S3 storage integration, and intelligent fallback mechanisms.
 - ai-book-worker.ts: polling loop for AI book jobs.
 - render-worker.ts: polling loop for render jobs.
 - books route.ts: authenticated endpoint to start a job with rate limiting.
@@ -138,9 +146,9 @@ Key responsibilities by file:
 - AiBookJobs.tsx: dashboard component with two-step cancellation confirmation.
 
 **Section sources**
-- [ai-book-job.ts:1-519](file://src/lib/ai/ai-book-job.ts#L1-L519)
+- [ai-book-job.ts:1-535](file://src/lib/ai/ai-book-job.ts#L1-L535)
 - [job-status.ts:1-170](file://src/lib/ai/job-status.ts#L1-L170)
-- [pipeline.ts:1-1004](file://src/lib/ai/pipeline.ts#L1-L1004)
+- [pipeline.ts:1-1056](file://src/lib/ai/pipeline.ts#L1-L1056)
 - [content-plan.ts:1-30](file://src/lib/ai/content-plan.ts#L1-L30)
 - [composer.ts:1-68](file://src/lib/ai/composer.ts#L1-L68)
 - [qa.ts:1-589](file://src/lib/ai/qa.ts#L1-L589)
@@ -149,6 +157,7 @@ Key responsibilities by file:
 - [template-readiness.ts:1-58](file://src/lib/ai/template-readiness.ts#L1-L58)
 - [flow.ts:1-725](file://src/lib/ai/flow.ts#L1-L725)
 - [render-job.ts:1-141](file://src/lib/pdf/render-job.ts#L1-L141)
+- [covers.ts:1-214](file://src/lib/ai/covers.ts#L1-L214)
 - [ai-book-worker.ts:1-34](file://src/workers/ai-book-worker.ts#L1-L34)
 - [render-worker.ts:1-33](file://src/workers/render-worker.ts#L1-L33)
 - [books route.ts:1-53](file://src/app/api/ai/books/route.ts#L1-L53)
@@ -170,11 +179,13 @@ participant CancelAPI as "Cancel API"
 participant DB as "PostgreSQL"
 participant Worker as "AI Book Worker"
 participant Pipeline as "Pipeline"
+participant Covers as "Cover Generator"
+participant S3 as "S3 Storage"
 participant Flow as "Flow Pagination"
 participant Render as "Render Queue"
-Client->>UI : Submit concept
-UI->>API : POST /api/ai/books {concept, templateId?}
-API->>DB : Create AiBookJob (QUEUED)
+Client->>UI : Submit concept + optional cover prompts
+UI->>API : POST /api/ai/books {concept, templateId?, covers.front?, covers.back?}
+API->>DB : Create AiBookJob (QUEUED) with cover prompts
 API-->>UI : 202 {jobId}
 UI->>API : Poll GET /api/ai/books/ : id
 API-->>UI : {status, stage, submissionId}
@@ -187,6 +198,10 @@ CancelAPI-->>Dashboard : {cancelled : true, status : "FAILED"}
 Worker->>DB : Claim next eligible job (lease)
 Worker->>Pipeline : processAiBookJob(job)
 Pipeline->>Pipeline : CONCEPT -> CONTENT -> COMPOSE
+Pipeline->>Covers : prepareCoverAssets(job, state, options)
+Covers->>S3 : Upload generated cover images
+S3-->>Covers : S3 keys and metadata
+Covers-->>Pipeline : CoverArtState with asset IDs
 Pipeline->>Flow : paginatePlan with convergence logic
 Flow-->>Pipeline : Paginated content with issues
 Pipeline->>Render : Enqueue render job (dual artifacts)
@@ -203,13 +218,55 @@ end
 - [books route.ts:1-53](file://src/app/api/ai/books/route.ts#L1-L53)
 - [book status route.ts:1-36](file://src/app/api/ai/books/[id]/route.ts#L1-L36)
 - [cancel route.ts:1-42](file://src/app/api/ai/books/[id]/cancel/route.ts#L1-L42)
-- [ai-book-job.ts:1-519](file://src/lib/ai/ai-book-job.ts#L1-L519)
-- [pipeline.ts:1-1004](file://src/lib/ai/pipeline.ts#L1-L1004)
+- [ai-book-job.ts:1-535](file://src/lib/ai/ai-book-job.ts#L1-L535)
+- [pipeline.ts:1-1056](file://src/lib/ai/pipeline.ts#L1-L1056)
+- [covers.ts:1-214](file://src/lib/ai/covers.ts#L1-L214)
 - [flow.ts:1-725](file://src/lib/ai/flow.ts#L1-L725)
 - [ai-create page.tsx:61-105](file://src/app/(protected)/create/ai/page.tsx#L61-L105)
 - [AiBookJobs.tsx:75-93](file://src/components/dashboard/AiBookJobs.tsx#L75-L93)
 
 ## Detailed Component Analysis
+
+### Premium Cover Image Generation System
+**New** Comprehensive premium cover image generation system with sophisticated AI-powered cover art creation:
+- Two cover slots supported: front and back covers with independent generation
+- AI-powered cover art generation using OpenAI's image generation API
+- Intelligent prompt building that converts user descriptions into optimized cover prompts
+- PNG dimension parsing without external dependencies using IHDR header extraction
+- S3 storage integration with idempotent uploads and conflict resolution
+- Robust error handling with retryable vs non-retryable error classification
+- Intelligent fallback mechanisms when cover generation fails
+- Rate limiting integration with 10-second delays between AI book jobs
+- Premium user identification through aiCoverPremium boolean field on User model
+- Durable state persistence allowing resumption after interruptions
+
+```mermaid
+flowchart TD
+Start(["Cover Generation Request"]) --> CheckExisting{"Check for existing cover<br/>in S3"}
+CheckExisting --> |Found| Reuse["Reuse existing cover<br/>from S3"]
+CheckExisting --> |Not Found| Moderate["Moderate cover description"]
+Moderate --> ModerationCheck{"Moderation result"}
+ModerationCheck --> |Flagged| Skip["Skip cover generation<br/>(generation-unavailable)"]
+ModerationCheck --> |Unavailable| RetryableError["Throw retryable error"]
+ModerationCheck --> |Clear| Generate["Generate cover via OpenAI API"]
+Generate --> ApiError{"API error?"}
+ApiError --> |Retryable| ThrowError["Throw CoverImageError<br/>(retryable)"]
+ApiError --> |Non-retryable| ThrowError2["Throw CoverImageError<br/>(non-retryable)"]
+ApiError --> |Success| Validate["Validate response<br/>and parse dimensions"]
+Validate --> Upload["Upload to S3 with idempotent key"]
+Upload --> Success["Return GeneratedCoverImage"]
+Reuse --> Success
+Skip --> PersistSkip["Persist skip reason"]
+```
+
+**New** Added comprehensive premium cover image generation system with AI-powered cover art creation
+
+**Diagram sources**
+- [covers.ts:139-175](file://src/lib/ai/covers.ts#L139-L175)
+- [covers.ts:186-213](file://src/lib/ai/covers.ts#L186-L213)
+
+**Section sources**
+- [covers.ts:1-214](file://src/lib/ai/covers.ts#L1-L214)
 
 ### Enhanced Page-Fit Convergence Logic with Sentence-Granularity Height-Guided Processing
 **Updated** The flow pagination system now includes enhanced convergence logic with sentence-granularity height-guided processing for better page fitting:
@@ -436,11 +493,11 @@ CancelCheck --> |No| Done["Job completed"]
 **Updated** Enhanced with Prisma transaction support, improved error classification, separate failure/repair budgets, and atomic cancellation support
 
 **Diagram sources**
-- [ai-book-job.ts:33-519](file://src/lib/ai/ai-book-job.ts#L33-L519)
-- [pipeline.ts:317-1004](file://src/lib/ai/pipeline.ts#L317-L1004)
+- [ai-book-job.ts:33-535](file://src/lib/ai/ai-book-job.ts#L33-L535)
+- [pipeline.ts:317-1056](file://src/lib/ai/pipeline.ts#L317-L1056)
 
 **Section sources**
-- [ai-book-job.ts:1-519](file://src/lib/ai/ai-book-job.ts#L1-L519)
+- [ai-book-job.ts:1-535](file://src/lib/ai/ai-book-job.ts#L1-L535)
 
 ### Improved Pipeline Orchestration with Defensive Programming
 The pipeline executes five stages in order with enhanced error handling and defensive programming:
@@ -470,10 +527,10 @@ CancelCheck --> |No| Terminal["Terminal failure"]
 
 **Diagram sources**
 - [pipeline.ts:50-56](file://src/lib/ai/pipeline.ts#L50-L56)
-- [pipeline.ts:179-1004](file://src/lib/ai/pipeline.ts#L179-L1004)
+- [pipeline.ts:179-1056](file://src/lib/ai/pipeline.ts#L179-L1056)
 
 **Section sources**
-- [pipeline.ts:1-1004](file://src/lib/ai/pipeline.ts#L1-L1004)
+- [pipeline.ts:1-1056](file://src/lib/ai/pipeline.ts#L1-L1056)
 
 ### Enhanced UI with Worker Status Tracking
 The AI book creation UI now provides enhanced status tracking with worker state awareness:
@@ -537,12 +594,12 @@ Success --> WorkerAbort["Worker detects lease loss<br/>and aborts current stage"
 
 **Diagram sources**
 - [cancel route.ts:1-42](file://src/app/api/ai/books/[id]/cancel/route.ts#L1-L42)
-- [ai-book-job.ts:478-519](file://src/lib/ai/ai-book-job.ts#L478-L519)
+- [ai-book-job.ts:478-535](file://src/lib/ai/ai-book-job.ts#L478-L535)
 - [AiBookJobs.tsx:75-93](file://src/components/dashboard/AiBookJobs.tsx#L75-L93)
 
 **Section sources**
 - [cancel route.ts:1-42](file://src/app/api/ai/books/[id]/cancel/route.ts#L1-L42)
-- [ai-book-job.ts:478-519](file://src/lib/ai/ai-book-job.ts#L478-L519)
+- [ai-book-job.ts:478-535](file://src/lib/ai/ai-book-job.ts#L478-L535)
 - [AiBookJobs.tsx:75-93](file://src/components/dashboard/AiBookJobs.tsx#L75-L93)
 
 ### Enhanced Dashboard UI with Cancellation Controls
@@ -793,12 +850,12 @@ participant API as "Books API"
 participant CancelAPI as "Cancel API"
 participant Auth as "Auth"
 participant JobLib as "ai-book-job.ts"
-Client->>UI : Submit concept
+Client->>UI : Submit concept + optional cover prompts
 UI->>API : POST /api/ai/books
 API->>Auth : Verify session
 Auth-->>API : Session
 API->>API : Rate limit check
-API->>JobLib : enqueueAiBookJob(userId, concept, templateId?)
+API->>JobLib : enqueueAiBookJob(userId, concept, templateId?, {coverFrontPrompt?, coverBackPrompt?})
 JobLib-->>API : jobId (with separate budgets)
 API-->>UI : 202 {jobId}
 Dashboard->>CancelAPI : POST /api/ai/books/ : id/cancel
@@ -902,6 +959,7 @@ Pipeline --> Contract["book-contract.ts"]
 Pipeline --> Prompts["book-prompts.ts"]
 Pipeline --> Readiness["template-readiness.ts"]
 Pipeline --> RenderJob["render-job.ts"]
+Pipeline --> Covers["covers.ts"]
 UI["ai-create page.tsx"] --> StatusAPI
 UI --> WorkerDetection["Worker State Detection"]
 Dashboard["AiBookJobs.tsx"] --> StatusAPI
@@ -911,14 +969,14 @@ JobStatus --> Dashboard
 DBModel["schema.prisma"] --> All["All components"]
 ```
 
-**Updated** Added dependencies for cancellation system, job status handling, dashboard UI, CI/CD workflows, and enhanced flow pagination with sentence-granularity height-guided processing
+**Updated** Added dependencies for cancellation system, job status handling, dashboard UI, CI/CD workflows, enhanced flow pagination with sentence-granularity height-guided processing, and premium cover image generation system
 
 **Diagram sources**
 - [books route.ts:1-53](file://src/app/api/ai/books/route.ts#L1-L53)
 - [book status route.ts:1-36](file://src/app/api/ai/books/[id]/route.ts#L1-L36)
 - [cancel route.ts:1-42](file://src/app/api/ai/books/[id]/cancel/route.ts#L1-L42)
 - [ai-book-worker.ts:1-34](file://src/workers/ai-book-worker.ts#L1-L34)
-- [pipeline.ts:1-1004](file://src/lib/ai/pipeline.ts#L1-L1004)
+- [pipeline.ts:1-1056](file://src/lib/ai/pipeline.ts#L1-L1056)
 - [flow.ts:1-725](file://src/lib/ai/flow.ts#L1-L725)
 - [composer.ts:1-68](file://src/lib/ai/composer.ts#L1-L68)
 - [content-plan.ts:1-30](file://src/lib/ai/content-plan.ts#L1-L30)
@@ -927,6 +985,7 @@ DBModel["schema.prisma"] --> All["All components"]
 - [book-prompts.ts:1-191](file://src/lib/ai/book-prompts.ts#L1-L191)
 - [template-readiness.ts:1-58](file://src/lib/ai/template-readiness.ts#L1-L58)
 - [render-job.ts:1-141](file://src/lib/pdf/render-job.ts#L1-L141)
+- [covers.ts:1-214](file://src/lib/ai/covers.ts#L1-L214)
 - [ai-create page.tsx:1-386](file://src/app/(protected)/create/ai/page.tsx#L1-L386)
 - [AiBookJobs.tsx:1-243](file://src/components/dashboard/AiBookJobs.tsx#L1-L243)
 - [job-status.ts:1-170](file://src/lib/ai/job-status.ts#L1-L170)
@@ -950,6 +1009,8 @@ DBModel["schema.prisma"] --> All["All components"]
 - **New**: Atomic cancellation operations prevent race conditions between cancellation and job completion.
 - **New**: Two-step confirmation workflow reduces accidental cancellations and improves user experience.
 - **New**: Hardened CI/CD workflows with bounded execution times and comprehensive error handling.
+- **New**: Premium cover image generation with idempotent S3 uploads and intelligent fallback mechanisms.
+- **New**: Cover generation rate limiting with 10-second delays between AI book jobs.
 - **Updated**: Enhanced page-fit convergence logic reduces unnecessary repairs through deterministic condensation with sentence-granularity height-guided processing.
 - **Updated**: Improved content moderation filtering reduces false positives and unnecessary rejections.
 - **Updated**: Refined prompt system with measured repair targets improves AI accuracy and reduces iteration cycles.
@@ -973,6 +1034,9 @@ Common issues and diagnostics:
 - **New**: Permission denied errors (403) occur when users attempt to cancel other users' jobs without administrator privileges.
 - **New**: CI/CD drain failures with HTTP 302 indicate Vercel SSO protection; ensure PROD_URL is correctly configured.
 - **New**: CI/CD drain failures with HTTP 401 indicate CRON_SECRET mismatch; verify environment variables are properly set.
+- **New**: Cover generation failures may indicate OpenAI API issues, moderation problems, or S3 storage conflicts.
+- **New**: Cover image size limit exceeded errors indicate generated images exceed the 15MB maximum.
+- **New**: PNG dimension parsing failures indicate invalid image format from the AI provider.
 - **Updated**: Page-fit convergence issues may require adjusting repair targets or checking flow measurement accuracy.
 - **Updated**: Content moderation false positives should be reviewed in moderation logs and may indicate need for policy adjustments.
 - **Updated**: Prompt system issues may require checking measured repair targets and server limit communication.
@@ -991,6 +1055,8 @@ Operational tips:
 - **New**: Verify both artifacts (print sheets and reading-order PDFs) are present in completed renders.
 - **New**: Use the two-step cancellation workflow to prevent accidental job terminations.
 - **New**: Monitor CI/CD drain workflow logs for detailed error information when troubleshooting queue processing issues.
+- **New**: Monitor cover generation logs for ai-book-cover-generated and ai-book-cover-skipped events.
+- **New**: Check S3 storage permissions and bucket configuration for cover image uploads.
 - **Updated**: Monitor flow convergence metrics to identify pages that consistently require condensation or expansion.
 - **Updated**: Review moderation flagging patterns to distinguish between genuine policy violations and false positives.
 - **Updated**: Check prompt version effectiveness and measured repair target accuracy for optimal AI performance.
@@ -1000,8 +1066,8 @@ Operational tips:
 - **Updated**: The sentence-granularity height-guided processing in condenseSectionToFrame now provides better convergence for narrative prose, preventing the improper condensation that previously caused half-empty pages.
 
 **Section sources**
-- [ai-book-job.ts:27-519](file://src/lib/ai/ai-book-job.ts#L27-L519)
-- [pipeline.ts:357-1004](file://src/lib/ai/pipeline.ts#L357-L1004)
+- [ai-book-job.ts:27-535](file://src/lib/ai/ai-book-job.ts#L27-L535)
+- [pipeline.ts:357-1056](file://src/lib/ai/pipeline.ts#L357-L1056)
 - [qa.ts:22-25](file://src/lib/ai/qa.ts#L22-L25)
 - [ai-book-worker.ts:18-33](file://src/workers/ai-book-worker.ts#L18-L33)
 - [render-worker.ts:17-32](file://src/workers/render-worker.ts#L17-L32)
@@ -1013,6 +1079,7 @@ Operational tips:
 - [qa.ts:164-211](file://src/lib/ai/qa.ts#L164-L211)
 - [book-prompts.ts:154-182](file://src/lib/ai/book-prompts.ts#L154-L182)
 - [pipeline.ts:578-596](file://src/lib/ai/pipeline.ts#L578-L596)
+- [covers.ts:139-175](file://src/lib/ai/covers.ts#L139-L175)
 
 ## Conclusion
 The AI book generation system combines robust job leasing with enhanced transaction support, staged orchestration, template-aware content generation, and automated QA to deliver reliable, scalable booklet creation. Its separation of concerns—API, workers, and domain libraries—supports maintainability and observability. With careful tuning of lease durations, polling intervals, and retry policies, the system can handle variable workloads while preserving correctness and safety.
@@ -1022,3 +1089,5 @@ The AI book generation system combines robust job leasing with enhanced transact
 **Updated** The latest improvements include enhanced page-fit convergence logic with deterministic text condensation capabilities via the `condenseTextToCharBudget` function, improved content moderation filtering that reduces false positives for factual content by excluding non-graphic violence flags, and a refined prompt system that provides better server limit communication through measured repair targets. These enhancements significantly improve the reliability and efficiency of the AI book generation pipeline while maintaining backward compatibility and preserving the system's core architectural principles.
 
 **Updated** The most recent additions include structured section handling with improved list-like content processing, the new `condenseSectionToFrame` algorithm with sentence-granularity height-guided processing that resolves pagination issues where narrative prose was being improperly condensed, upgraded prompts to v9-structured-sections version, enhanced flow measurement with listLike detection, and comprehensive telemetry logging for repair loop behavior. These features provide better convergence guarantees, improved handling of vocabulary lists and step-by-step content, enhanced diagnostic capabilities, more precise repair targeting for complex content structures, and prevent half-empty pages from exhausting repair budgets through intelligent sentence-level condensation that measures actual rendered height against target frame capacity.
+
+**Updated** The most significant addition is the comprehensive premium cover image generation system that integrates seamlessly with the existing autonomous book pipeline. This system provides sophisticated AI-powered cover art creation for both front and back covers, featuring intelligent prompt building, PNG dimension parsing, S3 storage integration, robust error handling, and intelligent fallback mechanisms. The cover generation system operates within the COMPOSE stage, persisting cover assets durably and integrating with the existing job lifecycle, rate limiting, and retry mechanisms. Premium users are identified through the aiCoverPremium boolean field, and the system supports optional cover descriptions through the covers.front and covers.back API fields, providing a complete end-to-end solution for AI-generated book covers.

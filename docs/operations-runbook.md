@@ -72,6 +72,17 @@ account/mode.
   Reconcile partial/full/pending/failed refunds and dispute outcomes afterward.
   Cancellation is not a refund. Review a held unstarted order before production;
   preserve already shipped orders and physical Vault copies.
+- A retained `CheckoutCancellationRequest` is recovered by one operator action,
+  never by bounded issuance. Recovery ends `CLOSED_UNPAID` (every dispatch
+  observed, no refund) or `PAYMENT_WON` (canonical settlement). A dispatch whose
+  provider invocation returned `UNKNOWN` keeps that result permanently, so
+  `CLOSED_UNPAID` is no longer reachable and recovery stays in
+  `PENDING_RECOVERY`. That is deliberate fail-closed manual review, not a
+  retryable error: do not delete or rewrite the dispatch result. Read
+  `unknownDispatches` and the recovery observations on the admin payment view,
+  establish canonical provider truth in Stripe, then reconcile. A proved charge
+  still resolves the request as `PAYMENT_WON`; without one, refund or release
+  through the authorized order path and record the decision.
 - A payment-created `STORED` Vault row is an entitlement/record, not physical
   receipt evidence. Catalog visibility requires separate owner `publicConsent`.
   Record actual receipt, storage and withdrawal through the agreed operator
@@ -148,9 +159,12 @@ deterministic content-addressed canonical key, so a failed registration
 transaction leaves a reusable object rather than a broken retry. A canonical
 object whose registration never succeeded, or a staging object that was never
 finalized, is therefore retained indefinitely. If orphans become a concern,
-sweep `assets/<userId>/canonical/` keys with no matching `Asset.s3Key` row and
-staging keys past the upload retry window; this is a manual operator task, not
-an automatic lifecycle rule.
+first pause upload finalization and publication, drain all in-flight asset
+registration requests, and keep finalization paused for the entire sweep.
+Then inventory and sweep `assets/<userId>/canonical/` keys with no matching
+`Asset.s3Key` row and staging keys past the upload retry window. Revalidate
+each candidate immediately before deletion; never sweep while registration is
+active. This is a manual operator task, not an automatic lifecycle rule.
 
 ## Database backups and restore
 

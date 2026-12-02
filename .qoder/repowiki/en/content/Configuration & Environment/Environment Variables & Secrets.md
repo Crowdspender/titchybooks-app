@@ -52,8 +52,8 @@ This document explains how environment variables and secrets are used in Titchyb
 
 ## Project Structure
 The application relies on environment variables for:
-- Authentication via NextAuth (with enhanced secret rotation support)
-- Database connectivity (SQLite via Prisma)
+- Authentication via NextAuth (with the configured session secret)
+- Database connectivity (PostgreSQL via Prisma)
 - AWS S3 integration (region, credentials, bucket)
 - Email system integration (Resend API for password reset and welcome emails)
 - Vector PDF rendering (optional high-quality text rendering)
@@ -76,7 +76,7 @@ QUEUE["Queue Monitor"]
 MARKET["Marketplace Engine"]
 end
 subgraph "External Services"
-DB["SQLite Database"]
+DB["PostgreSQL Database"]
 S3["AWS S3"]
 RESEND["Resend Email API"]
 STRIPE_API["Stripe API"]
@@ -121,10 +121,10 @@ This section enumerates the environment variables used by the application and th
 
 ### Database Connectivity
 - DATABASE_URL
-  - Purpose: Prisma datasource URL for SQLite
+  - Purpose: Prisma datasource URL for PostgreSQL
   - Type: String (URL)
   - Required: Yes
-  - Validation: Must be a valid SQLite connection URL
+  - Validation: Must be a valid PostgreSQL connection URL
   - Notes: Used in Prisma schema via environment variable substitution
 
 ### AWS S3 Integration
@@ -365,9 +365,9 @@ Security note: The current NextAuth configuration supports session secret rotati
 
 ## Architecture Overview
 The runtime reads environment variables to configure:
-- Prisma client for SQLite
+- Prisma client for PostgreSQL
 - AWS SDK S3 client for uploads/downloads
-- NextAuth for authentication with secret rotation support
+- NextAuth for authentication with the configured session secret
 - Resend email service for password reset and welcome emails
 - Optional vector PDF rendering pipeline
 - Stripe payment processing and webhook handling
@@ -414,9 +414,9 @@ Note over Email : Password reset/welcome emails sent via Resend API
 
 ### Database Connectivity (Prisma)
 - Variable: DATABASE_URL
-- Role: Provides the Prisma datasource URL for SQLite
+- Role: Provides the Prisma datasource URL for PostgreSQL
 - Behavior: Loaded via Prisma schema environment substitution
-- Validation: Must be a valid SQLite URL; misconfiguration leads to startup failures
+- Validation: Must be a valid PostgreSQL URL; misconfiguration leads to startup failures
 
 ```mermaid
 flowchart TD
@@ -653,7 +653,7 @@ ENV --> PDF["PDF Renderer"]
 ENV --> STRIPE["Stripe Integration"]
 ENV --> QUEUE["Queue Monitor"]
 ENV --> MARKET["Marketplace Engine"]
-PRISMA --> DB["SQLite"]
+PRISMA --> DB["PostgreSQL"]
 S3LIB --> S3["AWS S3"]
 NEXTAUTH --> APP["Next.js App"]
 EMAIL --> RESEND["Resend API"]
@@ -697,7 +697,7 @@ MARKET --> STRIPE
 Common configuration errors and resolutions:
 - Missing or invalid DATABASE_URL
   - Symptom: Application fails to start or Prisma client initialization errors
-  - Resolution: Ensure DATABASE_URL points to a valid SQLite URL
+  - Resolution: Ensure DATABASE_URL points to a valid PostgreSQL URL
 
 - Missing AWS_REGION or invalid region
   - Symptom: S3 client creation errors or signature mismatches
@@ -785,7 +785,7 @@ Titchybook Creator requires a comprehensive set of environment variables to conn
 ## Appendices
 
 ### Environment Variable Reference
-- DATABASE_URL: Prisma datasource URL for SQLite
+- DATABASE_URL: Prisma datasource URL for PostgreSQL
 - AWS_REGION: AWS region for S3 client
 - AWS_ACCESS_KEY_ID: AWS access key ID
 - AWS_SECRET_ACCESS_KEY: AWS secret access key
@@ -821,7 +821,7 @@ Titchybook Creator requires a comprehensive set of environment variables to conn
 ### Example .env File Structure
 ```bash
 # Database
-DATABASE_URL=sqlite:./dev.db
+DATABASE_URL="postgresql://USER:PASSWORD@HOST:PORT/DATABASE?sslmode=require"
 
 # AWS S3
 AWS_REGION=us-east-1
@@ -900,7 +900,7 @@ TEST_EMAIL=test@example.com
 - **New**: Run environment validation checks before deployment
 
 ### Local Development vs Production Differences
-- Local: Use local SQLite via DATABASE_URL; ensure AWS credentials are valid for testing
+- Local: Use local PostgreSQL via DATABASE_URL; ensure AWS credentials are valid for testing
 - Production: Use managed database and S3; restrict IAM policies; enforce HTTPS for NEXTAUTH_URL and NEXT_PUBLIC_AWS_BUCKET_URL
 - Local development can run without email service; production should always have RESEND_API_KEY configured
 - Enable VECTOR_RENDER in production for optimal PDF quality; disable in development for faster iteration

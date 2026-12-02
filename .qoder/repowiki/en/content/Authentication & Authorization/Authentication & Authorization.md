@@ -262,9 +262,9 @@ ReleaseBoth --> ReturnUser["Return user with id, email, name, role"]
 ```mermaid
 flowchart TD
 A["Incoming Request"] --> MethodCheck{"SAFE_METHOD?"}
-MethodCheck --> |Yes| Allow["Allow request"]
+MethodCheck --> |Yes| SessionCheck["Check NextAuth session / route authorization"]
 MethodCheck --> |No| PathCheck{"Path starts with /api/?"}
-PathCheck --> |No| AuthCheck["Check NextAuth session"]
+PathCheck --> |No| SessionCheck
 PathCheck --> |Yes| AuthExempt{"Is /api/auth/* or /api/stripe/webhook?"}
 AuthExempt --> |Yes| Allow
 AuthExempt --> |No| FetchSite["Check sec-fetch-site header"]
@@ -274,6 +274,9 @@ CrossSite --> |No| ValidateOrigin["Validate Origin/Referer"]
 ValidateOrigin --> ValidOrigin{"Origin matches?"}
 ValidOrigin --> |No| Block
 ValidOrigin --> |Yes| Allow
+SessionCheck --> Authenticated{"Protected page has a session?"}
+Authenticated --> |No| Redirect["Redirect to /login"]
+Authenticated --> |Yes| Allow
 ```
 
 **Diagram sources**
@@ -789,7 +792,7 @@ AD["Admin Components"] --> AA
 - Stripe webhook and NextAuth endpoint exemptions for proper functionality
 
 ### Session Management
-- Secret rotation support allows seamless key rotation without downtime
+- The configured single `NEXTAUTH_SECRET` signs and decrypts sessions; changing it invalidates existing session cookies and requires reauthentication. Seamless rotation requires an explicitly implemented overlapping-secret decoder; it is not provided by the current NextAuth configuration.
 - Weak secret detection prevents insecure configurations
 - Environment validation catches misconfigurations at boot time
 - Graceful degradation maintains session availability during failures

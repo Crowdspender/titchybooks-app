@@ -194,7 +194,11 @@ separately authorized credential provisioning and external-state recovery.
   capture invalidate the attempt; retain the partial attempt and its diagnostics
   without calling it complete.
 - Verify the original 60 modified paths, 197 additions, and 29 new migration
-  files by identity and content, plus approved subsequent review documents.
+  files against the complete original inventory of all 257 path identities and
+  their captured content, plus approved subsequent review documents. A current
+  inventory or historical counts alone cannot identify paths removed since the
+  baseline; if that original inventory is unavailable, record the verification
+  as incomplete.
 - Record the approved exclusions and exceptions; none may be hidden behind an
   overall success count.
 
@@ -208,8 +212,11 @@ separately authorized credential provisioning and external-state recovery.
    metadata against the snapshot's manifest.
 4. Verify raw Git object integrity, HEAD, branch refs, index content, and
    expected staged/unstaged/untracked state using offline, non-mutating Git
-   checks. Existing locks stay preserved; inability to perform a check is an
-   exception, not permission to remove a lock.
+   checks in an isolated environment that cannot access the original repository.
+   Ensure `.git/objects/info/alternates` cannot resolve into that repository;
+   preserved dependencies must remain available without borrowing missing
+   objects from the original. Existing locks stay preserved; inability to perform
+   a check is an exception, not permission to remove a lock.
 5. Confirm every migration and recovery journal is present with the captured
    bytes and identity.
 6. Do not execute copied hooks, build scripts, dependency installation,
