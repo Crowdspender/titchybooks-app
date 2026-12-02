@@ -124,8 +124,9 @@ export function validateUnpaidSession(value: unknown, journal: UnpaidJournal): s
     origin: z.literal(ORIGIN) }).strict().safeParse(s.metadata);
   const details = z.object({ amount_discount: z.literal(0), amount_tax: z.literal(0),
     amount_shipping: z.union([z.literal(0), z.null()]) }).passthrough().safeParse(s.total_details);
-  const recovery = s.after_expiration === null || z.object({ recovery: z.object({ enabled: z.literal(false) }).passthrough() })
-    .passthrough().safeParse(s.after_expiration).success;
+  const recovery = s.after_expiration === null || z.object({ recovery: z.union([
+    z.object({ enabled: z.literal(false) }).passthrough(), z.null(),
+  ]) }).passthrough().safeParse(s.after_expiration).success;
   requireUnpaid(sessionSchema.safeParse(s.id).success && (!journal.sessionId || s.id === journal.sessionId) &&
     s.object === 'checkout.session' && s.livemode === false && s.mode === 'payment' && metadata.success &&
     s.client_reference_id === request.client_reference_id && s.currency === 'gbp' && s.amount_total === 1039 &&
@@ -441,6 +442,14 @@ export async function withUnpaidJournal<T>(prepare: boolean, action: (store: Unp
   }
 }
 
+export function startUnpaidDeadline(onExpire: () => void, ms = unpaidLimits.budgetMs + 5000) {
+  // Terminate the process rather than returning while a filesystem write may
+  // still be running. The invocation-owned grant.lock is deliberately retained.
+  const timer = setTimeout(onExpire, ms);
+  timer.unref();
+  return () => clearTimeout(timer);
+}
+
 export async function runUnpaidCli(args: readonly string[], environment: Record<string, string | undefined>) {
   const options = parseUnpaidArguments(args);
   if (options.mode === 'preflight') {
@@ -480,9 +489,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       if (options.mode !== 'prepare') isolated.STRIPE_UNPAID_RESTRICTED_TEST_KEY = process.env.STRIPE_UNPAID_RESTRICTED_TEST_KEY;
     }
     applyTestEnvironment(offlineTestEnvironment());
-    const result = await runUnpaidCli(args, isolated);
-    console.log(JSON.stringify(result));
-    if (result.status === 'UNCONFIRMED') process.exitCode = 1;
+    const cancelDeadline = options.mode === 'preflight' ? () => undefined : startUnpaidDeadline(() => {
+      console.error(JSON.stringify({ scope: SCOPE, status: 'UNCONFIRMED', errorCode: 'PROCESS_DEADLINE_EXCEEDED',
+        instruction: 'Retain grant.lock and the journal for manual review; do not start a replacement grant.', ...noAuthority }));
+      process.exit(1);
+    });
+    try {
+      const result = await runUnpaidCli(args, isolated);
+      console.log(JSON.stringify(result));
+      if (result.status === 'UNCONFIRMED') process.exitCode = 1;
+    } finally { cancelDeadline(); }
   } catch (cause) {
     applyTestEnvironment(offlineTestEnvironment());
     await import('./test-network-guard.mjs');

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { open, lstat, rename, realpath } from 'node:fs/promises';
+import { open, lstat, realpath } from 'node:fs/promises';
 import { dirname, basename, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { z } from 'zod';
@@ -104,13 +104,41 @@ export function assertOwnerOnlyAcl(path: string) {
   const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { shell: false, windowsHide: true, timeout: 5_000, stdio: 'ignore' });
   if (result.status !== 0 || result.error) refuse('PRIVATE_ACL_REQUIRED');
 }
+/** Protect a newly created, still-empty custody file before writing any data. */
+export function protectOwnerOnlyAcl(path: string) {
+  if (process.platform !== 'win32') refuse('WINDOWS_CUSTODY_NOT_VERIFIED');
+  const quoted = path.replaceAll("'", "''");
+  const script = `$ErrorActionPreference='Stop';$p='${quoted}';$s=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value;$a=Get-Acl -LiteralPath $p;$a.SetAccessRuleProtection($true,$false);$a.SetOwner([System.Security.Principal.SecurityIdentifier]::new($s));foreach($r in @($a.Access)){$a.RemoveAccessRule($r)};foreach($id in @($s,'S-1-5-18','S-1-5-32-544')){$a.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new([System.Security.Principal.SecurityIdentifier]::new($id),'FullControl','Allow'))};Set-Acl -LiteralPath $p -AclObject $a`;
+  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { shell: false, windowsHide: true, timeout: 5_000, stdio: 'ignore' });
+  if (result.status !== 0 || result.error) refuse('PRIVATE_ACL_REQUIRED');
+}
+/** MoveFileEx(WRITE_THROUGH) is the supported Windows equivalent of syncing the
+ * containing directory after an atomic replacement. A failure is reported by
+ * the rename operation itself, never by a separate post-rename directory fsync. */
+function durableRename(source: string, destination: string) {
+  const script = `$ErrorActionPreference='Stop';Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class JournalMove {
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  public static extern bool MoveFileEx(string existing, string replacement, uint flags);
+}
+'@;if(![JournalMove]::MoveFileEx($env:JOURNAL_SOURCE,$env:JOURNAL_DESTINATION,0x1 -bor 0x8)){throw [System.ComponentModel.Win32Exception]::new([Runtime.InteropServices.Marshal]::GetLastWin32Error())}`;
+  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    shell: false, windowsHide: true, timeout: 5_000, stdio: 'ignore',
+    env: { ...process.env, JOURNAL_SOURCE: source, JOURNAL_DESTINATION: destination },
+  });
+  if (result.status !== 0 || result.error) refuse('JOURNAL_RENAME_UNCONFIRMED');
+}
 /** The lifetime lock is deliberately retained on disk. Restart/stale-lock recovery
  * requires a separate operator decision; opening never clears a prior lock. */
 export async function openPrivateJournal(path: string) {
   const absolute = resolve(path), parent = dirname(absolute);
   if (basename(absolute) !== 'grant.json' || (await realpath(parent)).toLowerCase() !== parent.toLowerCase()) refuse('UNSAFE_JOURNAL_PATH');
   assertOwnerOnlyAcl(parent); assertOwnerOnlyAcl(absolute);
-  const lock = await open(`${absolute}.lock`, 'wx', 0o600);
+  const lockPath = `${absolute}.lock`;
+  const lock = await open(lockPath, 'wx', 0o600);
+  protectOwnerOnlyAcl(lockPath);
   await lock.writeFile(JSON.stringify({ pid: process.pid, nonce: randomUUID() })); await lock.sync();
   let identity = await lstat(absolute);
   if (!identity.isFile() || identity.isSymbolicLink() || identity.nlink !== 1) refuse('UNSAFE_JOURNAL_FILE');
@@ -134,13 +162,15 @@ export async function openPrivateJournal(path: string) {
       assertOwnerOnlyAcl(parent); assertOwnerOnlyAcl(absolute);
       const temporary = `${absolute}.${randomUUID()}.pending`;
       const file = await open(temporary, 'wx', 0o600);
-      try { await file.writeFile(bytes); await file.sync(); } finally { await file.close(); }
+      try {
+        protectOwnerOnlyAcl(temporary);
+        assertOwnerOnlyAcl(temporary);
+        await file.writeFile(bytes); await file.sync();
+      } finally { await file.close(); }
       assertOwnerOnlyAcl(temporary);
       if (!sameFile(identity, await lstat(absolute))) refuse('JOURNAL_CHANGED');
-      await rename(temporary, absolute); identity = await lstat(absolute); assertOwnerOnlyAcl(absolute);
-      // Do not silently claim crash durability where directory fsync is unavailable.
-      const directory = await open(parent, 'r');
-      try { await directory.sync(); } finally { await directory.close(); }
+      durableRename(temporary, absolute);
+      identity = await lstat(absolute); assertOwnerOnlyAcl(absolute);
     },
   };
   return { store, close: () => lock.close() };

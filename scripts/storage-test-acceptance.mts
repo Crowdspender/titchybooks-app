@@ -186,6 +186,18 @@ export async function executeStorageAcceptance(runId: string, env: Record<string
   try {
     provider = providerFactory(config); await provider.inspect();
     const beforeWrite = async () => { withinWindow(); await provider!.inspect(); withinWindow(); };
+    const fenceAttempt = async (entry: StorageJournal['entries'][number], attempted: 'originalAttempted' | 'changedAttempted' | 'recoveredAttempted') => {
+      await beforeWrite();
+      const prior = entry[attempted];
+      entry[attempted] = true;
+      try { await save(); }
+      catch (cause) {
+        // No PUT was dispatched: do not retain a false unknown-write fence.
+        entry[attempted] = prior;
+        throw cause;
+      }
+      withinWindow();
+    };
     const putInput = (sample: Sample, role: Role, bytes: Buffer, condition: { IfNoneMatch: '*' } | { IfMatch: string }): PutObjectCommandInput => ({
       Bucket: config.bucket, ExpectedBucketOwner: config.accountId, Key: role === 'recovered' ? sample.recoveryKey : sample.key,
       Body: bytes, ContentLength: bytes.length, ContentType: role === 'changed' ? 'application/octet-stream' : sample.contentType,
@@ -203,8 +215,8 @@ export async function executeStorageAcceptance(runId: string, env: Record<string
         } else {
           // An unknown write followed by absence is not proof it never existed.
           check(!entry[attempted], 'MISSING_AFTER_UNKNOWN_STORAGE_WRITE');
-          await provider!.assertUnused(key); await beforeWrite();
-          entry[attempted] = true; await save(); withinWindow();
+          await provider!.assertUnused(key);
+          await fenceAttempt(entry, attempted);
           const result = identitySchema.parse(await provider!.put(putInput(sample, role, bytes, { IfNoneMatch: '*' })));
           current = await provider!.head(key);
           validateHead(current, runId, sample, role, result);
@@ -234,7 +246,7 @@ export async function executeStorageAcceptance(runId: string, env: Record<string
       if (current.versionId === original.versionId) {
         validateHead(current, runId, sample, 'original', original);
         check(!entry.changedAttempted && !entry.changed, 'UNKNOWN_OVERWRITE_REQUIRES_MANUAL_REVIEW');
-        await beforeWrite(); entry.changedAttempted = true; await save(); withinWindow();
+        await fenceAttempt(entry, 'changedAttempted');
         const changed = identitySchema.parse(await provider.put(putInput(sample, 'changed', sample.changed, { IfMatch: original.etag })));
         current = await provider.head(sample.key); validateHead(current, runId, sample, 'changed', changed);
       } else { check(entry.changedAttempted, 'UNOWNED_CHANGED_CURRENT_VERSION'); }

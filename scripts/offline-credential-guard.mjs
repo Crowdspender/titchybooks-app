@@ -4,11 +4,12 @@
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
 
 function protectedPath(value) {
   if (typeof value === 'number' || value === undefined || value === null) return false;
   const raw = value instanceof URL ? fileURLToPath(value) : String(value);
-  const normalized = raw.replaceAll('\\', '/').toLowerCase();
+  const normalized = resolve(raw).replaceAll('\\', '/').toLowerCase();
   const name = normalized.split('/').at(-1);
   return name === '.env' || name?.startsWith('.env.') ||
     ['.npmrc', '.netrc', 'credentials', 'id_rsa', 'id_ed25519'].includes(name) ||
@@ -46,6 +47,30 @@ if (!globalThis[installed]) {
     fs.promises[name] = async function (path, ...args) {
       if (protectedPath(path)) throw absent();
       return promiseOriginal.call(this, path, ...args);
+    };
+  }
+  for (const name of ['copyFileSync', 'cpSync', 'linkSync', 'symlinkSync', 'renameSync']) {
+    const original = fs[name];
+    fs[name] = function (source, destination, ...args) {
+      if (protectedPath(source) || protectedPath(destination)) throw absent();
+      return original.call(this, source, destination, ...args);
+    };
+  }
+  for (const name of ['copyFile', 'cp', 'link', 'symlink', 'rename']) {
+    const original = fs[name];
+    fs[name] = function (source, destination, ...args) {
+      if (protectedPath(source) || protectedPath(destination)) {
+        const callback = args.at(-1);
+        if (typeof callback !== 'function') throw absent();
+        queueMicrotask(() => callback(absent()));
+        return;
+      }
+      return original.call(this, source, destination, ...args);
+    };
+    const promiseOriginal = fs.promises[name];
+    fs.promises[name] = async function (source, destination, ...args) {
+      if (protectedPath(source) || protectedPath(destination)) throw absent();
+      return promiseOriginal.call(this, source, destination, ...args);
     };
   }
   syncBuiltinESMExports();

@@ -3,33 +3,57 @@
 // persists every local review under
 //   %APPDATA%/Qoder/User/workspaceStorage/<hash>/coderabbit.coderabbit-vscode/*.json
 // Usage: node scripts/extract-coderabbit.mjs [storageJsonPath]
+// Existing dispositions are preserved when a finding is extracted again.
+import os from 'node:os';
+import path from 'node:path';
 import fs from 'node:fs';
 
-const DEFAULT_STORAGE =
-  'C:/Users/Dell/AppData/Roaming/Qoder/User/workspaceStorage/' +
-  '794f564c425ab0038cd4420271bc0469/coderabbit.coderabbit-vscode/' +
-  'c8b769e70a8625938987a21d16c8d95fb4749ca5235dedad713b43f81467cc07.json';
+const DEFAULT_STORAGE_DIR =
+  path.join(os.homedir(), 'AppData/Roaming/Qoder/User/workspaceStorage') +
+  '/794f564c425ab0038cd4420271bc0469/coderabbit.coderabbit-vscode';
+const BACKLOG_PATH = 'docs/coderabbit-backlog.json';
+const ACTIVE_SINCE = new Date('2026-11-18T00:00:00.000Z');
 
-const storagePath = process.argv[2] ?? DEFAULT_STORAGE;
-const runs = JSON.parse(fs.readFileSync(storagePath, 'utf8'));
+const storagePath = process.argv[2];
+const storagePaths = storagePath
+  ? [storagePath]
+  : fs.readdirSync(DEFAULT_STORAGE_DIR)
+      .filter((name) => name.endsWith('.json'))
+      .map((name) => path.join(DEFAULT_STORAGE_DIR, name));
+const runsByRunId = new Map();
+for (const candidate of storagePaths) {
+  const stored = JSON.parse(fs.readFileSync(candidate, 'utf8'));
+  if (!Array.isArray(stored)) continue;
+  for (const run of stored) {
+    if (!run || run.status !== 'completed' || !run.timestamp) continue;
+    if (new Date(run.timestamp) < ACTIVE_SINCE) continue;
+    // The same review can be persisted in more than one storage snapshot.
+    const existing = runsByRunId.get(run.id);
+    if (existing && existing.timestamp >= run.timestamp) continue;
+    runsByRunId.set(run.id, run);
+  }
+}
+const active = [...runsByRunId.values()].sort((a, b) => a.timestamp - b.timestamp);
 
-// The two reviews shown as unresolved in the extension History panel
-// (Nov 18: 21 + 192 findings). Older completed runs are superseded.
-const active = runs
-  .filter((r) => r.status === 'completed')
-  .filter((r) => new Date(r.timestamp).toISOString() >= '2026-11-18')
-  .sort((a, b) => a.timestamp - b.timestamp);
+const previous = fs.existsSync(BACKLOG_PATH)
+  ? JSON.parse(fs.readFileSync(BACKLOG_PATH, 'utf8'))
+  : [];
+const previousById = new Map(previous.map((finding) => [finding.id, finding]));
 
 const findings = [];
-const seen = new Map(); // dedupe key -> finding (later run wins)
+const seen = new Map(); // id -> finding (later review wins)
 for (const run of active) {
   for (const [file, review] of Object.entries(run.fileReviewMap ?? {})) {
     for (const c of review.comments ?? []) {
-      const key = `${c.filename ?? file}::${c.startLine}::${(c.comment ?? '').slice(0, 100)}`;
+      const id = c.id ?? `${run.id}::${c.filename ?? file}::${c.startLine}::${(c.comment ?? '').slice(0, 100)}`;
+      const prior = previousById.get(id);
       const entry = {
-        id: c.id,
+        ...(prior ?? {}),
+        id,
         run: run.title,
         reviewedAt: new Date(run.timestamp).toISOString(),
+        headCommitId: run.headCommitId,
+        baseCommitId: run.baseCommitId,
         file: c.filename ?? file,
         startLine: c.startLine,
         endLine: c.endLine,
@@ -41,11 +65,11 @@ for (const run of active) {
         suggestions: c.suggestions ?? [],
         fingerprint: c.fingerprint,
       };
-      if (seen.has(key)) {
-        const prev = seen.get(key);
+      if (seen.has(id)) {
+        const prev = seen.get(id);
         findings.splice(findings.indexOf(prev), 1);
       }
-      seen.set(key, entry);
+      seen.set(id, entry);
       findings.push(entry);
     }
   }
@@ -73,8 +97,9 @@ for (const f of findings) {
 const lines = [
   '# CodeRabbit backlog (extracted from IDE extension storage)',
   '',
-  `Total unresolved findings: ${findings.length}`,
-  `Reviews: ${active.map((r) => `${r.title} (${new Date(r.timestamp).toISOString()})`).join('; ')}`,
+  `Total findings: ${findings.length} | triaged: ${findings.filter((f) => f.disposition).length} | open: ${findings.filter((f) => !f.disposition).length}`,
+  `Storage snapshots scanned: ${storagePaths.length}`,
+  `Reviews: ${active.map((r) => `${r.title || '(untitled)'} (${new Date(r.timestamp).toISOString()}, ${Object.values(r.fileReviewMap ?? {}).reduce((n, review) => n + (review.comments?.length ?? 0), 0)})`).join('; ')}`,
   '',
   '## By severity',
   ...Object.entries(bySev).map(([s, n]) => `- ${s}: ${n}`),
@@ -85,12 +110,15 @@ for (const [file, list] of Object.entries(byFile).sort((a, b) => b[1].length - a
   lines.push('', `### ${file} (${list.length})`);
   for (const f of list) {
     const title = (f.comment ?? '').split('\n')[0].slice(0, 140);
-    lines.push(`- [ ] **${f.severity}** L${f.startLine}-${f.endLine} ${title}`);
+    lines.push(`- [ ] **${f.severity}** ${f.id} ${f.file}:L${f.startLine}-${f.endLine} ${title}`);
   }
 }
 fs.writeFileSync('docs/coderabbit-backlog.md', lines.join('\n') + '\n');
 
-console.log(`Extracted ${findings.length} findings from ${active.length} reviews`);
+console.log(
+  `Extracted ${findings.length} unique findings from ${active.length} reviews (${previous.length} previously recorded)`,
+);
+console.log(`Dispositions preserved: ${findings.filter((f) => f.disposition).length}`);
 console.log('By severity:', bySev);
 console.log('Files touched:', Object.keys(byFile).length);
 console.log('Wrote docs/coderabbit-backlog.json and docs/coderabbit-backlog.md');

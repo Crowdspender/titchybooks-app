@@ -39,7 +39,7 @@ export async function bindSyntheticRequest(g: Grant, orderId: string, attemptId:
   active(g, clock());
   return { ...g, orderId, attemptId, idempotencyKey, requestJson: json, requestHash: sha256(json), wire: captured.body, wireHash: sha256(captured.body) };
 }
-export function assertWire(request: WireRequest, g: Grant) {
+export function assertWire(request: WireRequest, g: Grant): URL {
   if (request.host !== 'api.stripe.com' || ![443, '443'].includes(request.port) || request.protocol !== 'https' ||
       !request.path.startsWith('/v1/') || request.path.includes('#') || request.path.includes('\\') || request.path.includes('%')) refuse('UNSAFE_PROVIDER_TARGET');
   const headers = new Map<string, string>();
@@ -55,21 +55,21 @@ export function assertWire(request: WireRequest, g: Grant) {
         sha256(request.body) !== g.wireHash || headers.get('idempotency-key') !== g.idempotencyKey) refuse('CREATE_NOT_AUTHORIZED');
     const stored = JSON.parse(g.requestJson), email = stored.customer_email;
     if (g.requestJson !== readinessCanonicalJson(approvedRequest(g.orderId!, g.attemptId!, email))) refuse('REQUEST_TERMS_CHANGED');
-    return;
+    return new URL(request.path, 'https://api.stripe.com');
   }
   if (request.method !== 'GET' || request.body || headers.has('idempotency-key')) refuse('PROVIDER_WRITE_FORBIDDEN');
   const url = new URL(request.path, 'https://api.stripe.com');
-  if (url.pathname === '/v1/account' && !url.search) return;
+  if (url.pathname === '/v1/account' && !url.search) return url;
   if (!g.sessionId) refuse('RETAINED_SESSION_REQUIRED');
-  if (url.pathname === `/v1/checkout/sessions/${g.sessionId}` && !url.search) return;
-  if (g.intentId && url.pathname === `/v1/payment_intents/${g.intentId}` && !url.search) return;
-  if (g.chargeIds.some(id => url.pathname === `/v1/charges/${id}`) && !url.search) return;
+  if (url.pathname === `/v1/checkout/sessions/${g.sessionId}` && !url.search) return url;
+  if (g.intentId && url.pathname === `/v1/payment_intents/${g.intentId}` && !url.search) return url;
+  if (g.chargeIds.some(id => url.pathname === `/v1/charges/${id}`) && !url.search) return url;
   const query = url.searchParams, keys = [...query.keys()];
   if (keys.length !== new Set(keys).size || keys.some(k => !['payment_intent', 'charge', 'limit', 'starting_after'].includes(k)) || query.get('limit') !== '100') refuse('UNSCOPED_PROVIDER_READ');
   const prefix = url.pathname === '/v1/charges' ? 'ch' : url.pathname === '/v1/refunds' ? 're' : 'dp';
   if (query.has('starting_after') && !new RegExp(`^${prefix}_[A-Za-z0-9]+$`).test(query.get('starting_after')!)) refuse('UNSCOPED_PROVIDER_READ');
-  if (url.pathname === '/v1/charges' && keys.every(k => k !== 'charge') && g.intentId && query.get('payment_intent') === g.intentId) return;
-  if (['/v1/refunds', '/v1/disputes'].includes(url.pathname) && !query.has('payment_intent') && g.chargeIds.includes(query.get('charge') ?? '')) return;
+  if (url.pathname === '/v1/charges' && keys.every(k => k !== 'charge') && g.intentId && query.get('payment_intent') === g.intentId) return url;
+  if (['/v1/refunds', '/v1/disputes'].includes(url.pathname) && !query.has('payment_intent') && g.chargeIds.includes(query.get('charge') ?? '')) return url;
   refuse('UNSCOPED_PROVIDER_READ');
 }
 export function validateSession(raw: unknown, g: Grant, creation: boolean) {
@@ -89,23 +89,63 @@ export function validateSession(raw: unknown, g: Grant, creation: boolean) {
   }
   return s;
 }
+function responseRecord(raw: unknown): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) refuse('UNSAFE_PROVIDER_RESPONSE');
+  return raw as Record<string, unknown>;
+}
+function responseIdentity(value: unknown): string | null {
+  if (typeof value === 'string') return value;
+  if (value && typeof value === 'object' && typeof (value as { id?: unknown }).id === 'string') return (value as { id: string }).id;
+  return null;
+}
+function validateFinancialRead(raw: unknown, route: URL, g: Grant): string[] {
+  const value = responseRecord(raw);
+  if (route.pathname.startsWith('/v1/payment_intents/')) {
+    if (value.object !== 'payment_intent' || value.id !== g.intentId || value.livemode !== false) refuse('UNSAFE_PROVIDER_RESPONSE');
+    return [];
+  }
+  if (route.pathname.startsWith('/v1/charges/')) {
+    const id = route.pathname.slice('/v1/charges/'.length);
+    if (value.object !== 'charge' || value.id !== id || value.livemode !== false || responseIdentity(value.payment_intent) !== g.intentId) refuse('UNSAFE_PROVIDER_RESPONSE');
+    return [id];
+  }
+  if (value.object !== 'list' || !Array.isArray(value.data) || typeof value.has_more !== 'boolean') refuse('UNSAFE_PROVIDER_RESPONSE');
+  const items = value.data.map(responseRecord);
+  if (route.pathname === '/v1/charges') {
+    const ids = items.map(item => {
+      if (item.object !== 'charge' || item.livemode !== false || typeof item.id !== 'string' || !/^ch_[A-Za-z0-9]+$/.test(item.id) ||
+          responseIdentity(item.payment_intent) !== g.intentId) refuse('UNSAFE_PROVIDER_RESPONSE');
+      return item.id;
+    });
+    return ids;
+  }
+  const charge = route.searchParams.get('charge');
+  const prefix = route.pathname === '/v1/refunds' ? 're' : 'dp';
+  for (const item of items) {
+    if (item.livemode !== false || typeof item.id !== 'string' || !new RegExp(`^${prefix}_[A-Za-z0-9]+$`).test(item.id) ||
+        responseIdentity(item.charge) !== charge) refuse('UNSAFE_PROVIDER_RESPONSE');
+  }
+  return [];
+}
 /** Synthetic qualification boundary: there is deliberately no native/provider
  * delegate. Connecting this to Stripe requires later separately qualified custody. */
 export function syntheticBroker(ledger: SerialGrant, exchange: SyntheticExchange, clock = Date.now) {
   return (request: WireRequest) => ledger.run(async (g, save) => {
-    active(g, clock()); assertWire(request, g);
+    const authorized = { ...request, headers: { ...request.headers } };
+    active(g, clock()); const route = assertWire(authorized, g);
     if (g.calls >= limits.calls || g.responseBytes >= limits.totalBytes) refuse('PROVIDER_BUDGET_EXHAUSTED');
-    const post = request.method === 'POST';
+    const post = authorized.method === 'POST';
     g = { ...g, calls: g.calls + 1, creates: post ? 1 : g.creates, pending: true };
     await save(g);
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const deadline = new Promise<never>((_, reject) => { timer = setTimeout(() => { abort.abort(); reject(new Error('TIMEOUT')); }, limits.requestMs); });
     try {
+      active({ ...g, pending: false }, clock());
+      const deadline = new Promise<never>((_, reject) => { timer = setTimeout(() => { abort.abort(); reject(new Error('TIMEOUT')); }, limits.requestMs); });
       // The raced task collects bytes only. It cannot publish state after losing
       // the deadline race, even if an injected exchange ignores AbortSignal.
       const { raw, size } = await Promise.race([(async () => {
-        const response = await exchange(request, abort.signal);
+        const response = await exchange(authorized, abort.signal);
         if (response.status !== 200) refuse('PROVIDER_RESPONSE_REJECTED');
         const chunks: Buffer[] = []; let size = 0;
         for await (const chunk of response.chunks) {
@@ -117,13 +157,17 @@ export function syntheticBroker(ledger: SerialGrant, exchange: SyntheticExchange
         return { raw, size };
       })(), deadline]);
       active({ ...g, pending: false }, clock());
-      if (post || request.path.startsWith('/v1/checkout/sessions/')) {
+      if (post || route.pathname.startsWith('/v1/checkout/sessions/')) {
         const session = validateSession(raw, g, post);
         const intent = typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent?.id ?? null;
         if (g.intentId && intent !== g.intentId) refuse('INTENT_IDENTITY_CHANGED');
         if (intent !== null && !/^pi_[A-Za-z0-9]+$/.test(intent)) refuse('UNSAFE_INTENT_IDENTITY');
         g = { ...g, sessionId: session.id, intentId: intent, stage: 'BOUND' };
-      } else if (request.path === '/v1/account' && (raw as { id?: string }).id !== g.accountId) refuse('ACCOUNT_IDENTITY_CHANGED');
+      } else if (route.pathname === '/v1/account' && (raw as { id?: string }).id !== g.accountId) refuse('ACCOUNT_IDENTITY_CHANGED');
+      else {
+        const chargeIds = validateFinancialRead(raw, route, g);
+        g = { ...g, chargeIds: [...new Set([...g.chargeIds, ...chargeIds])] };
+      }
       await save({ ...g, pending: false, responseBytes: g.responseBytes + size });
       return raw;
     } catch {

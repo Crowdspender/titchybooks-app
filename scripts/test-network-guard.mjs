@@ -63,11 +63,12 @@ function withGuardedLookup(args) {
     return [normalized, ...args.slice(1)];
   }
   if (first && typeof first === 'object') {
-    if (first.path || (first.host ?? 'localhost') !== 'localhost') return args;
-    return [{ ...first, lookup: guardedLookup(first.lookup) }, ...args.slice(1)];
+    const host = String(first.host ?? 'localhost').toLowerCase();
+    if (first.path || host !== 'localhost') return args;
+    return [{ ...first, host, lookup: guardedLookup(first.lookup) }, ...args.slice(1)];
   }
   if (isPipeName(first)) return args;
-  const host = typeof args[1] === 'string' ? args[1] : 'localhost';
+  const host = typeof args[1] === 'string' ? args[1].toLowerCase() : 'localhost';
   if (host !== 'localhost') return args;
   const rest = typeof args[1] === 'string' ? args.slice(2) : args.slice(1);
   return [{ port: first, host, lookup: guardedLookup() }, ...rest];

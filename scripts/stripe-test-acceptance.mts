@@ -28,6 +28,12 @@ export function parseArguments(args: string[]) {
   return { execute: true as const, runId };
 }
 
+export function parseRecoveryArguments(args: string[]) {
+  requireCheck(args.length === 4 && args[0] === '--recover' && args[1] === '--confirm-read-only-recovery' &&
+    args[2] === '--run-id', 'EXPLICIT_TEST_RECOVERY_REQUIRED');
+  return { execute: true as const, runId: z.uuid().parse(args[3]), recovery: true as const };
+}
+
 export function acceptanceConfiguration(env: Record<string, string | undefined>) {
   const key = env.STRIPE_ACCEPTANCE_SECRET_KEY ?? '';
   requireCheck(/^sk_test_[A-Za-z0-9]{16,}$/.test(key), 'DEDICATED_TEST_KEY_REQUIRED');
@@ -53,7 +59,8 @@ export function acceptanceRequest(runId: string) {
 const journalSchema = z.object({
   scope: z.literal(SCOPE), runId: z.uuid(), accountId: z.string().regex(/^acct_[A-Za-z0-9]{8,}$/), approvalDigest: z.string().regex(/^[a-f0-9]{64}$/),
   startedAt: z.string().datetime(), requestBody: z.string(), requestSha256: z.string().regex(/^[a-f0-9]{64}$/),
-  idempotencyKey: z.string(), sessionId: z.string().regex(/^cs_test_[A-Za-z0-9]+$/).nullable(),
+  idempotencyKey: z.string(), provenance: z.enum(['SYNTHETIC', 'AUTHENTICATED_PROVIDER']),
+  sessionId: z.string().regex(/^cs_test_[A-Za-z0-9]+$/).nullable(),
   status: z.enum(['PREPARED', 'UNCONFIRMED', 'PASSED']), checks: z.array(z.enum(CHECKS)), errorCode: z.string().nullable(),
 }).strict();
 export type Journal = z.infer<typeof journalSchema>;
@@ -87,30 +94,41 @@ function validateSession(session: Stripe.Checkout.Session, runId: string, expect
   }
 }
 
+export interface AcceptanceExecution {
+  provenance: 'SYNTHETIC' | 'AUTHENTICATED_PROVIDER';
+  mode: 'initialize' | 'recover';
+}
+
 /** Mock ports qualify this code offline, never provider acceptance. Production callers do not import this harness. */
 export async function executeAcceptance(runId: string, env: Record<string, string | undefined>, store: JournalStore,
-  providerFactory: (key: string) => TestProvider, now = () => new Date()) {
+  providerFactory: (key: string) => TestProvider, now = () => new Date(),
+  execution: AcceptanceExecution = { provenance: 'SYNTHETIC', mode: 'initialize' }) {
   const config = acceptanceConfiguration(env), frozen = acceptanceRequest(runId);
   const stored = await store.load();
+  requireCheck(execution.mode === 'initialize' ? stored === null : stored !== null,
+    execution.mode === 'initialize' ? 'INITIALIZATION_REQUIRES_ABSENT_JOURNAL' : 'RETAINED_JOURNAL_REQUIRED_FOR_RECOVERY');
+  const provenance = execution.provenance;
   let journal: Journal = stored === null ? {
     scope: SCOPE, runId, accountId: config.accountId, approvalDigest: config.approvalDigest, startedAt: now().toISOString(),
     requestBody: frozen.body, requestSha256: digest(frozen.body), idempotencyKey: frozen.idempotencyKey,
-    sessionId: null, status: 'PREPARED', checks: [], errorCode: null,
+    provenance, sessionId: null, status: 'PREPARED', checks: [], errorCode: null,
   } : journalSchema.parse(stored);
   requireCheck(journal.runId === runId && journal.accountId === config.accountId && journal.approvalDigest === config.approvalDigest &&
     journal.requestBody === frozen.body && journal.requestSha256 === digest(frozen.body) && journal.idempotencyKey === frozen.idempotencyKey, 'RETAINED_RUN_IDENTITY_MISMATCH');
+  requireCheck(journal.provenance === provenance, 'JOURNAL_PROVENANCE_MISMATCH');
   if (journal.status === 'PASSED') {
     requireCheck(journal.sessionId && journal.errorCode === null && new Date(journal.startedAt).getTime() <= now().getTime() &&
       JSON.stringify(journal.checks) === JSON.stringify(CHECKS), 'INCOMPLETE_RETAINED_RESULT');
-    return { ...journal, evidence: 'RETAINED_PROVIDER_CONTRACT_RESULT', externalGates };
+    const prefix = provenance === 'SYNTHETIC' ? 'SYNTHETIC_PROVIDER_CONTRACT' : 'PROVIDER_CONTRACT';
+    return { ...journal, evidence: `RETAINED_${prefix}_RESULT`, externalGates };
   }
   const withinRecoveryWindow = () => {
     const age = now().getTime() - new Date(journal.startedAt).getTime();
     requireCheck(age >= 0 && age < RECOVERY_WINDOW_MS, 'RECOVERY_WINDOW_CLOSED_MANUAL_REVIEW_REQUIRED');
   };
   withinRecoveryWindow();
-  // Persist the exact request before constructing the provider, including on retry.
-  await store.save(journal);
+  // Persist the exact request before constructing the provider on initialization.
+  if (execution.mode === 'initialize') await store.save(journal);
   try {
     const provider = providerFactory(config.key);
     requireCheck((await provider.account()).id === config.accountId, 'PROVIDER_ACCOUNT_MISMATCH');
@@ -118,6 +136,15 @@ export async function executeAcceptance(runId: string, env: Record<string, strin
     requireCheck(endpoints.has_more === false && Array.isArray(endpoints.data) && endpoints.data.every(endpoint => endpoint?.livemode === false && endpoint.status === 'disabled'), 'DEDICATED_SANDBOX_WITHOUT_ENABLED_WEBHOOKS_REQUIRED');
     const destinations = await provider.eventDestinations();
     requireCheck(destinations.next_page_url === null && Array.isArray(destinations.data) && destinations.data.every(destination => destination?.livemode === false && destination.status === 'disabled'), 'DEDICATED_SANDBOX_WITHOUT_ENABLED_EVENT_DESTINATIONS_REQUIRED');
+    if (execution.mode === 'recover') {
+      requireCheck(journal.sessionId, 'RETAINED_SESSION_REQUIRED_FOR_RECOVERY');
+      const retained = await provider.retrieve(journal.sessionId);
+      validateSession(retained, runId, journal.sessionId!);
+      requireCheck(retained.status === 'expired', 'RECOVERY_REQUIRES_TERMINAL_UNPAID_SESSION');
+      journal = { ...journal, status: 'PASSED', checks: [...CHECKS], errorCode: null };
+      await store.save(journal);
+      return { ...journal, evidence: `RETAINED_${provenance === 'SYNTHETIC' ? 'SYNTHETIC_PROVIDER_CONTRACT' : 'PROVIDER_CONTRACT'}_RESULT`, externalGates };
+    }
     journal = { ...journal, checks: [...CHECKS.slice(0, 3)], errorCode: null };
     await store.save(journal);
     withinRecoveryWindow();
@@ -138,7 +165,7 @@ export async function executeAcceptance(runId: string, env: Record<string, strin
     requireCheck(terminal.status === 'expired', 'EXPIRATION_UNCONFIRMED');
     journal = { ...journal, status: 'PASSED', checks: [...CHECKS], errorCode: null };
     await store.save(journal);
-    return { ...journal, evidence: 'PROVIDER_CONTRACT_ONLY', externalGates };
+    return { ...journal, evidence: provenance === 'SYNTHETIC' ? 'SYNTHETIC_PROVIDER_CONTRACT_ONLY' : 'PROVIDER_CONTRACT_ONLY', externalGates };
   } catch (cause) {
     // SDK error text/objects can contain credentials, customer data, or hosted URLs.
     journal = { ...journal, status: 'UNCONFIRMED', errorCode: cause instanceof HarnessError ? cause.code : 'PROVIDER_OR_JOURNAL_OPERATION_UNCONFIRMED' };
@@ -182,13 +209,15 @@ export async function withJournal<T>(runId: string, action: (store: JournalStore
 }
 
 export async function runAcceptanceCli(args: string[], env: Record<string, string | undefined>) {
-  const options = parseArguments(args);
+  const recovery = args[0] === '--recover';
+  const options = recovery ? parseRecoveryArguments(args) : parseArguments(args);
   if (!options.execute) {
     const frozen = acceptanceRequest('00000000-0000-4000-8000-000000000001');
     return { scope: SCOPE, status: 'OFFLINE_PREFLIGHT_ONLY', providerCalls: 0, databaseAccess: false,
       commerceActivated: false, amountPence: AMOUNT, currency: 'GBP', requestSha256: digest(frozen.body),
       requiredEnvironment: ['STRIPE_ACCEPTANCE_SECRET_KEY', 'STRIPE_ACCEPTANCE_ACCOUNT_ID', 'STRIPE_ACCEPTANCE_APPROVAL_REFERENCE'],
       futureExecution: '--execute --confirm-isolated-test-writes --run-id <UUID>',
+      futureRecovery: '--recover --confirm-read-only-recovery --run-id <UUID>',
       journalDirectory: 'test-results/stripe-acceptance/<UUID>.json', recoveryWindowHours: 23,
       recovery: 'Retain the same UUID and journal after unknown outcomes. Missing/corrupt journals, stale locks, or a closed recovery window require manual review.',
       isolation: 'Approval must cover a dedicated sandbox, absent organization-level production event routing, and unchanged destination configuration during the run. Endpoint inspection cannot prove those organizational controls.',
@@ -199,7 +228,8 @@ export async function runAcceptanceCli(args: string[], env: Record<string, strin
   const isolated = { STRIPE_ACCEPTANCE_SECRET_KEY: config.key, STRIPE_ACCEPTANCE_ACCOUNT_ID: config.accountId,
     STRIPE_ACCEPTANCE_APPROVAL_REFERENCE: env.STRIPE_ACCEPTANCE_APPROVAL_REFERENCE };
   return withJournal(options.runId, async store => {
-    const result = await executeAcceptance(options.runId, isolated, store, provider);
+    const result = await executeAcceptance(options.runId, isolated, store, provider, undefined,
+      { provenance: 'AUTHENTICATED_PROVIDER', mode: recovery ? 'recover' : 'initialize' });
     return { scope: result.scope, runId: result.runId, status: result.status, evidence: result.evidence,
       accountId: result.accountId, sessionId: result.sessionId, requestSha256: result.requestSha256,
       checks: result.checks, commerceActivated: false, externalGates };
@@ -213,7 +243,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     STRIPE_ACCEPTANCE_APPROVAL_REFERENCE: process.env.STRIPE_ACCEPTANCE_APPROVAL_REFERENCE };
   applyTestEnvironment(offlineTestEnvironment());
   try {
-    if (!args.includes('--execute')) await import('./test-network-guard.mjs');
+    if (!args.includes('--execute') && !args.includes('--recover')) await import('./test-network-guard.mjs');
     console.log(JSON.stringify(await runAcceptanceCli(args, isolated), null, 2));
   } catch (cause) {
     console.error(JSON.stringify({ scope: SCOPE, status: 'NOT_ACCEPTED',

@@ -85,16 +85,20 @@ export class SignedDeliveryBoundary {
   constructor(private ledger: SerialGrant, private clock = Date.now) {}
   accept(bytes: Buffer, signature: string, secret: string) {
     return this.ledger.run(async (g, save) => {
-      active(g, this.clock());
+      const receivedAt = this.clock();
+      active(g, receivedAt);
       if (g.deliveries >= limits.deliveries || !bytes.length || bytes.length > limits.webhookBytes || signature.length > 1024 || !secret.startsWith('whsec_')) refuse('DELIVERY_NOT_AUTHORIZED');
-      const event = Stripe.webhooks.constructEvent(bytes, signature, secret, 300, undefined, Math.floor(this.clock() / 1000));
+      // Own the exact bytes that are verified. The caller may reuse or mutate its
+      // buffer while the journal save is awaiting disk I/O.
+      const verified = Buffer.from(bytes);
+      const event = Stripe.webhooks.constructEvent(verified, signature, secret, 300, undefined, receivedAt);
       const session = event.data.object as Stripe.Checkout.Session;
       if (event.type !== 'checkout.session.completed' || event.livemode !== false || (event.account !== undefined && event.account !== g.accountId) ||
           !g.sessionId || session.id !== g.sessionId || session.livemode !== false || session.client_reference_id !== g.orderId ||
           session.metadata?.origin !== 'MARKETPLACE' || session.metadata.orderId !== g.orderId || session.metadata.attemptId !== g.attemptId) refuse('DELIVERY_IDENTITY_CHANGED');
       await save({ ...g, deliveries: g.deliveries + 1 });
-      if (!this.retained && !this.replayed) this.retained = { bytes: Buffer.from(bytes), signature, receivedAt: this.clock() };
-      return { bytes: Buffer.from(bytes), signature, evidence: 'SIGNED_DELIVERY_REQUIRES_REAL_HANDLER' as const };
+      if (!this.retained && !this.replayed) this.retained = { bytes: verified, signature, receivedAt };
+      return { bytes: Buffer.from(verified), signature, evidence: 'SIGNED_DELIVERY_REQUIRES_REAL_HANDLER' as const };
     });
   }
   replay(secret: string) {

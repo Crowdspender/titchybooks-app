@@ -107,7 +107,7 @@ export async function snapshot(db: PrismaClient) {
   }
   const catalogs = await db.$queryRawUnsafe<Array<{ kind: string; schema: string; name: string; definition: string }>>(`
     SELECT 'column' AS kind, n.nspname AS schema, c.relname || '.' || a.attname AS name,
-      jsonb_build_array(a.attnum,format_type(a.atttypid,a.atttypmod),a.attnotnull,
+      jsonb_build_array(row_number() OVER (PARTITION BY c.oid ORDER BY a.attnum) - 1,format_type(a.atttypid,a.atttypmod),a.attnotnull,
         pg_get_expr(d.adbin,d.adrelid),a.attidentity,a.attgenerated)::text AS definition
     FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid
       JOIN pg_namespace n ON n.oid=c.relnamespace
@@ -519,8 +519,13 @@ export async function rehearse() {
     assertScratch(names.restored, target.base, owned);
     tool(['pg_restore', '-h', '127.0.0.1', '-d', names.restored, '--exit-on-error', '--single-transaction', '--no-owner', '--no-privileges'], dump);
     const restoredSnapshot = await snapshot(restored);
-    writeFileSync(resolve(output, 'catalog-differences.json'), JSON.stringify(expected.catalogs.flatMap((item, index) =>
-      JSON.stringify(item) === JSON.stringify(restoredSnapshot.catalogs[index]) ? [] : [{ source: item, restored: restoredSnapshot.catalogs[index] }]), null, 2) + '\n');
+    const differences = [...new Set([...expected.catalogs, ...restoredSnapshot.catalogs].map(item => JSON.stringify([item.kind, item.schema, item.name])))]
+      .flatMap(key => {
+        const source = expected.catalogs.find(item => JSON.stringify([item.kind, item.schema, item.name]) === key);
+        const restored = restoredSnapshot.catalogs.find(item => JSON.stringify([item.kind, item.schema, item.name]) === key);
+        return JSON.stringify(source) === JSON.stringify(restored) ? [] : [{ source: source ?? null, restored: restored ?? null }];
+      });
+    writeFileSync(resolve(output, 'catalog-differences.json'), JSON.stringify(differences, null, 2) + '\n');
     assert.deepEqual(restoredSnapshot, expected, 'Full restored rows/catalog differ from source');
     const restoredProduction = spawnSync(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', '--config',
       'vitest.integration.config.mts', 'tests/integration/marketplace-quotes.test.ts', '-t', 'scratch-only restored production'], {
