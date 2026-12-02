@@ -1513,6 +1513,7 @@ model PublicationVersion {
   sourceSubmission      Submission                   @relation("PublicationSource", fields: [sourceSubmissionId], references: [id], onDelete: Restrict)
   sourceRevision        Int
   edition               Int
+  descriptorRevision    Int                       @default(0)
   authorId              String
   author                User                         @relation("PublicationAuthor", fields: [authorId], references: [id], onDelete: Restrict)
   titleSnapshot         String?
@@ -1878,7 +1879,7 @@ model ReadinessTechnicalReceipt {
   receiptDigest    String                         @unique
   issuedAt         DateTime                       @db.Timestamptz(3)
   expiresAt        DateTime                       @db.Timestamptz(3)
-  ingestedAt       DateTime                       @default(now()) @db.Timestamptz(3)
+  ingestedAt       DateTime                       @default(dbgenerated("clock_timestamp()")) @db.Timestamptz(3)
   launchApprovals  ReadinessLaunchApproval[]
 
   @@unique([id, manifestId, generation])
