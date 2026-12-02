@@ -367,10 +367,13 @@ export function condenseTextToCharBudget(text: string, maxChars: number, minChar
  * over the window and can never land inside it. When removal undershoots, the
  * pre-removal text is restored and adjacent paragraphs are joined with a
  * space - every word preserved, one paragraph gap shaved per join - until the
- * block lands inside the window. A word-boundary cut is the final fallback
- * only when joins cannot reach it. The paginator still decides acceptance;
- * this only guarantees the repair loop converges for structurally complex
- * prompts instead of oscillating expand/condense until the budget runs out.
+ * block lands inside the window. Whole-paragraph steps are too coarse for
+ * narrative prose (one paragraph is many lines), so a sentence-granularity
+ * pass over the full text follows the joins; a word-boundary cut is the final
+ * fallback only when neither reaches it. The paginator still decides
+ * acceptance; this only guarantees the repair loop converges for structurally
+ * complex prompts instead of oscillating expand/condense until the budget runs
+ * out, without mangling simple narratives into underfull pages.
  */
 export function condenseSectionToFrame(text: string, slot: AiTemplateSlot): string {
   const normalized = text.trim().replace(/\r\n?/g, "\n");
@@ -384,7 +387,7 @@ export function condenseSectionToFrame(text: string, slot: AiTemplateSlot): stri
   let paragraphs = normalized.split("\n").map((paragraph) => paragraph.trim()).filter(Boolean);
   if (heightOf(paragraphs) <= capacity + HEIGHT_EPS) return paragraphs.join("\n");
 
-  /** Longest word-boundary prefix of one paragraph that fits the frame. */
+  /** Longest word-boundary prefix of the text (any paragraph count) that fits the frame. */
   const trimToFrame = (source: string): string => {
     let low = 0;
     let high = source.length;
@@ -444,10 +447,55 @@ export function condenseSectionToFrame(text: string, slot: AiTemplateSlot): stri
       height = mergedHeight;
     }
   }
-  // Still underfull (joins exhausted or legacy zero-gap styles): return the
-  // closest fitting text. The paginator reports the gap and the next repair
-  // expands; never pad or repeat content here.
-  return paragraphs.join("\n");
+  // Whole-paragraph steps are too coarse for narrative prose: removing one
+  // long paragraph undershoots the window by hundreds of pixels and the few
+  // available joins cannot recover. Retry from the FULL text at sentence
+  // granularity, whose ~one-line steps match the window width, driven by
+  // measured height rather than characters. List items carry no sentence
+  // punctuation, so for them this pass degenerates to the paragraph pass and
+  // the join result above already converged.
+  const sentences = normalized
+    .split("\n")
+    .map((paragraph) => paragraph.trim())
+    .filter(Boolean)
+    .map((paragraph) => paragraph.split(/(?<=[.!?…])\s+/).filter(Boolean));
+  const render = () => sentences.map((group) => group.join(" ")).filter(Boolean).join("\n");
+  const textHeight = (copy: string) => (copy.trim() ? measureTextBlock(copy, slot.box.width, style).height : 0);
+  let sentenceText = render();
+  let sentenceHeight = textHeight(sentenceText);
+  while (sentenceHeight > capacity + HEIGHT_EPS) {
+    const excess = sentenceHeight - capacity;
+    let shortestSufficient: { p: number; s: number; drop: number } | null = null;
+    let largest: { p: number; s: number; drop: number } | null = null;
+    let count = 0;
+    for (let p = 0; p < sentences.length; p++) {
+      for (let s = 0; s < sentences[p].length; s++) {
+        count++;
+        const without = sentences.map((group, index) => (index === p ? group.filter((_, i) => i !== s) : group));
+        const drop = sentenceHeight - textHeight(without.map((group) => group.join(" ")).filter(Boolean).join("\n"));
+        if (drop >= excess - HEIGHT_EPS && (!shortestSufficient || drop < shortestSufficient.drop)) shortestSufficient = { p, s, drop };
+        if (!largest || drop > largest.drop) largest = { p, s, drop };
+      }
+    }
+    const pick = shortestSufficient ?? largest;
+    if (!pick || count <= 1) break;
+    sentences[pick.p].splice(pick.s, 1);
+    sentenceText = render();
+    sentenceHeight = textHeight(sentenceText);
+  }
+  if (inWindow(sentenceHeight)) return sentenceText;
+  // Whole sentences undershot the window (or the last sentence is still over
+  // cap): a word-boundary prefix of the FULL text provably lands inside the
+  // window, the same rescue the character-budget condenser used via its
+  // minimum guard. Prefer it over returning a half-empty section.
+  const trimmed = trimToFrame(normalized);
+  if (inWindow(textHeight(trimmed))) return trimmed;
+  // Neither reached the window: keep the tallest fitting candidate. The
+  // paginator reports the remaining gap and the next repair expands; never pad
+  // or repeat content here.
+  const candidates = [paragraphs.join("\n"), sentenceText, trimmed].filter((copy) => copy.trim() && textHeight(copy) <= capacity + HEIGHT_EPS);
+  if (candidates.length === 0) return trimmed;
+  return candidates.reduce((best, copy) => (textHeight(copy) > textHeight(best) ? copy : best));
 }
 
 /** Map soft-wrapped lines back to source offsets without inventing newlines or spaces. */

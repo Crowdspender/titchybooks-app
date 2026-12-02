@@ -904,3 +904,54 @@ describe('condenseSectionToFrame (discrete-unit list content)', () => {
     expect(condenseSectionToFrame('  ', slot)).toBe('');
   });
 });
+
+describe('condenseSectionToFrame (narrative prose regression)', () => {
+  // A simple narrative prompt ("write a story about a cat") produces 2-3 long
+  // paragraphs per section. The whole-paragraph condenser added for discrete
+  // list content undershoots the fill window by hundreds of pixels for prose,
+  // leaving half-empty pages that exhaust the repair budget. The sentence-
+  // granularity pass must restore convergence without re-breaking lists.
+  it.each([10, 30])('condenses an overfull legacy prose section back into the fill window (extra words: %s)', (extra) => {
+    const manifest = prepareAiBookLayout(recipePin(1)).manifest;
+    const slot = interiorFlowPages(manifest)[0].flow;
+    const style = styleOfSlot(slot);
+    const lineStep = style.fontSize * style.lineHeight;
+    const texts = [...NATURAL_GUIDE_SECTIONS];
+    texts[0] = `${texts[0]} ${words(extra)}`;
+    expect(measureTextBlock(texts[0], slot.box.width, style).height).toBeGreaterThan(slot.box.height + 0.01);
+    const fitted = condenseSectionToFrame(texts[0], slot);
+    const height = measureTextBlock(fitted, slot.box.width, style).height;
+    expect(height).toBeLessThanOrEqual(slot.box.height + 0.01);
+    expect(height + lineStep).toBeGreaterThan(slot.box.height);
+    // Most of the narrative survives: whole sentences, not half a page.
+    expect(fitted.length).toBeGreaterThan(texts[0].length * 0.6);
+    const result = paginatePlan({ manifest, overrides: bodies(manifest, [fitted, ...texts.slice(1)]).concat(headings(manifest, HEADINGS)) });
+    expect(result.issues).toEqual([]);
+    expect(result.pages.every((page) => page.filled)).toBe(true);
+    expectNoOverflow(result, manifest);
+  });
+
+  it('condenses an overfull guided prose section inside the measured window', { timeout: 20000 }, () => {
+    const manifest = prepareAiBookLayout(recipePin(3)).manifest;
+    const slot = interiorFlowPages(manifest)[0].flow;
+    const style = styleOfSlot(slot);
+    const lineStep = style.fontSize * style.lineHeight;
+    const heightOf = (copy: string) => measureTextBlock(copy, slot.box.width, style).height;
+    // Longest word-boundary prefix of a natural prose section that fits: the
+    // "already full" state a simple narrative reaches before it overflows.
+    const source = NATURAL_GUIDE_SECTIONS[0];
+    let low = 0; let high = source.length;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      if (heightOf(source.slice(0, mid)) <= slot.box.height + 0.01) low = mid; else high = mid - 1;
+    }
+    const fitBase = source.slice(0, source.slice(0, low).lastIndexOf(' ')).trimEnd();
+    const text = `${fitBase} ${words(15)}`;
+    expect(heightOf(text)).toBeGreaterThan(slot.box.height + 0.01);
+    const fitted = condenseSectionToFrame(text, slot);
+    const height = heightOf(fitted);
+    expect(height).toBeLessThanOrEqual(slot.box.height + 0.01);
+    expect(height + lineStep).toBeGreaterThan(slot.box.height);
+    expect(fitted.length).toBeGreaterThan(text.length * 0.6);
+  });
+});
