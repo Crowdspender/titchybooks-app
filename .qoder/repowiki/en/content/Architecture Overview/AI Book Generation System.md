@@ -30,12 +30,12 @@
 
 ## Update Summary
 **Changes Made**
-- Enhanced page-fit convergence logic with improved flow pagination and repair targeting
-- Added new deterministic text condensation capabilities via condenseTextToCharBudget function
-- Improved content moderation filtering to reduce false positives for factual content
-- Refined prompt system with better server limit communication through measured repair targets
-- Enhanced flow repair target calculation for balanced section expansion and condensation
-- Updated QA moderation to exclude non-graphic violence flags from policy rejections
+- Enhanced with structured section handling for improved list-like content processing
+- Improved page-fit repair convergence with new condenseSectionToFrame algorithm
+- Upgraded prompts to v9-structured-sections version with enhanced guidance
+- Enhanced flow measurement with listLike detection for better repair targeting
+- Added comprehensive telemetry logging for repair loop behavior and convergence tracking
+- Improved deterministic text condensation capabilities with sentence-level precision
 
 ## Table of Contents
 1. [Introduction](#introduction)
@@ -116,6 +116,8 @@ Dashboard --> CancelAPI
 - **New**: Separate failure and repair budgets with independent budget tracking.
 - **New**: Resumable per-stage output processing with stageOutput persistence.
 - **Updated**: Enhanced page-fit convergence logic with deterministic text condensation and improved flow repair targeting.
+- **Updated**: New structured section handling with improved list-like content processing and condenseSectionToFrame algorithm.
+- **Updated**: Comprehensive telemetry logging for repair loop behavior and convergence tracking.
 
 Key responsibilities by file:
 - ai-book-job.ts: job model helpers, enhanced lease fencing with Prisma transactions, retries, progress persistence, separate failure/repair budgets, and cancellation logic.
@@ -127,7 +129,7 @@ Key responsibilities by file:
 - book-contract.ts: shared "what counts as a finished book" contract with text-only generation validation.
 - book-prompts.ts: prompt builders for autonomous book generation with versioned prompts and repair functionality.
 - template-readiness.ts: single definition of AI-ready template validation.
-- flow.ts: deterministic page-fill pagination with enhanced convergence logic and text condensation capabilities.
+- flow.ts: deterministic page-fill pagination with enhanced convergence logic, text condensation capabilities, and listLike detection.
 - render-job.ts: dual-artifact rendering with complete artifact set validation.
 - ai-book-worker.ts: polling loop for AI book jobs.
 - render-worker.ts: polling loop for render jobs.
@@ -211,13 +213,15 @@ end
 
 ## Detailed Component Analysis
 
-### Enhanced Page-Fit Convergence Logic
-**Updated** The flow pagination system now includes enhanced convergence logic for better page fitting:
+### Enhanced Page-Fit Convergence Logic with Structured Section Handling
+**Updated** The flow pagination system now includes enhanced convergence logic with structured section handling for better page fitting:
 - Deterministic last-resort condensation removes shortest sentences that clear excess while preserving reading order.
 - Improved repair target calculation measures raw sections independently to guide balanced repairs.
 - Text condensation at sentence boundaries ensures the repair loop converges instead of exhausting repair budgets.
 - Word-boundary fallback when whole sentences undershoot minimum character requirements.
 - Enhanced flow repair targets provide precise min/max character ranges for each section.
+- **New**: Structured section handling with improved list-like content processing that detects vocabulary lists, steps, and items.
+- **New**: condenseSectionToFrame algorithm handles discrete-unit content where whole-item removal cannot land inside fill windows.
 
 ```mermaid
 flowchart TD
@@ -226,24 +230,28 @@ Measure --> Analyze{"Analyze overflow/underfull"}
 Analyze --> |Overflow| Condense["Condense overlong sections<br/>at sentence boundaries"]
 Analyze --> |Underfull| Expand["Expand short sections<br/>toward capacity"]
 Analyze --> |Balanced| Accept["Accept current layout"]
-Condense --> SentenceCheck{"Whole sentences fit?"}
+Condense --> ListDetection{"List-like content?"}
+ListDetection --> |Yes| FrameCondense["Use condenseSectionToFrame<br/>for discrete units"]
+ListDetection --> |No| SentenceCheck{"Whole sentences fit?"}
 SentenceCheck --> |Yes| KeepSentences["Keep complete sentences"]
 SentenceCheck --> |No| WordFallback["Fall back to word-boundary cut"]
-KeepSentences --> Validate["Validate within fill window"]
+FrameCondense --> Validate["Validate within fill window"]
+KeepSentences --> Validate
 WordFallback --> Validate
 Expand --> TargetCalc["Calculate target min/max chars"]
 TargetCalc --> Validate
 Validate --> Result["Return repair targets"]
 ```
 
-**Updated** Enhanced with deterministic condensation, improved repair targeting, and better convergence guarantees
+**Updated** Enhanced with structured section handling, improved repair targeting, and better convergence guarantees
 
 **Diagram sources**
 - [flow.ts:291-336](file://src/lib/ai/flow.ts#L291-L336)
 - [flow.ts:236-284](file://src/lib/ai/flow.ts#L236-L284)
+- [flow.ts:375-451](file://src/lib/ai/flow.ts#L375-L451)
 
 **Section sources**
-- [flow.ts:1-562](file://src/lib/ai/flow.ts#L1-L562)
+- [flow.ts:1-677](file://src/lib/ai/flow.ts#L1-L677)
 
 ### New Deterministic Text Condensation Capabilities
 **New** The `condenseTextToCharBudget` function provides deterministic text condensation:
@@ -276,6 +284,92 @@ WordFallback --> ReturnCondensed
 
 **Section sources**
 - [flow.ts:291-336](file://src/lib/ai/flow.ts#L291-L336)
+
+### New condenseSectionToFrame Algorithm for Discrete Units
+**New** The `condenseSectionToFrame` algorithm handles structurally complex content where whole-item removal cannot land inside fill windows:
+- Handles discrete-unit content (one vocabulary item or step per line) where each paragraph costs lineStep + paragraphGap.
+- Removes shortest whole paragraphs that clear excess, mirroring sentence-level condenser behavior.
+- Restores pre-removal state and shaves paragraph gaps instead of words when removal undershoots.
+- Uses binary search for frame-finding and preserves all words while removing paragraph gaps.
+- Returns closest fitting text when joins cannot reach the window, letting paginator report gaps for expansion.
+
+```mermaid
+flowchart TD
+Input["Text + slot"] --> Normalize["Normalize and measure"]
+Normalize --> Check{"Fits frame?"}
+Check --> |Yes| ReturnOriginal["Return original text"]
+Check --> |No| RemoveParagraphs["Remove shortest paragraphs<br/>that clear excess"]
+RemoveParagraphs --> JoinPass["Join adjacent paragraphs<br/>to shave gaps"]
+JoinPass --> WindowCheck{"In fill window?"}
+WindowCheck --> |Yes| ReturnMerged["Return merged text"]
+WindowCheck --> |No| TrimFrame["Trim to frame boundary"]
+TrimFrame --> ReturnTrimmed["Return trimmed text"]
+```
+
+**New** Added discrete-unit condensation for list-like content
+
+**Diagram sources**
+- [flow.ts:375-451](file://src/lib/ai/flow.ts#L375-L451)
+
+**Section sources**
+- [flow.ts:375-451](file://src/lib/ai/flow.ts#L375-L451)
+
+### Enhanced Flow Measurement with listLike Detection
+**Updated** Flow measurement now includes sophisticated list-like detection:
+- Detects sections with many short one-line paragraphs (vocabulary lists, steps, items).
+- Calculates listLike flag when paragraphs.length >= 3 && singleLine * 2 >= paragraphs.length.
+- Provides specialized guidance for rewriting list items as flowing prose instead of adding/removing lines.
+- Enhanced repair targets include listLike property for targeted repair instructions.
+- Improves repair loop convergence by preventing oscillating expand/condense cycles.
+
+```mermaid
+flowchart TD
+Input["Raw section text"] --> Split["Split into paragraphs"]
+Split --> CountLines["Count single-line paragraphs"]
+CountLines --> Check{"paragraphs.length >= 3<br/>&& singleLine * 2 >= paragraphs.length?"}
+Check --> |Yes| SetListLike["Set listLike = true<br/>and provide prose guidance"]
+Check --> |No| NormalTargets["Normal repair targets"]
+SetListLike --> Targets["Generate repair targets"]
+NormalTargets --> Targets
+Targets --> Output["FlowRepairTarget with listLike flag"]
+```
+
+**Updated** Enhanced flow measurement with listLike detection for better repair targeting
+
+**Diagram sources**
+- [flow.ts:243-295](file://src/lib/ai/flow.ts#L243-L295)
+
+**Section sources**
+- [flow.ts:243-295](file://src/lib/ai/flow.ts#L243-L295)
+
+### Comprehensive Telemetry Logging for Repair Loop Behavior
+**New** Comprehensive telemetry logging provides detailed visibility into repair loop behavior:
+- Logs ai-book-flow-repair events with job ID, repair count, and maximum repairs allowed.
+- Tracks which pages remain over/under full with detailed flow metrics.
+- Records what each raw section is asked to do next (expand, condense, keep).
+- Includes current and target character counts, measured heights, and capacity information.
+- Lists listLike flags for sections requiring prose conversion.
+- Enables diagnosis of stalled repair loops without replaying jobs.
+
+```mermaid
+flowchart TD
+Validation["Content validation fails"] --> CalculateTargets["Calculate repair targets"]
+CalculateTargets --> LogEvent["Log ai-book-flow-repair event"]
+LogEvent --> IncludeMetrics["Include flow metrics and section details"]
+IncludeMetrics --> ContinueRepair["Continue repair loop"]
+ContinueRepair --> MonitorConvergence["Monitor convergence"]
+MonitorConvergence --> Success{"Converged?"}
+Success --> |Yes| Complete["Complete successfully"]
+Success --> |No| Exhausted["Exhaust repair budget"]
+```
+
+**New** Added comprehensive telemetry logging for repair loop diagnostics
+
+**Diagram sources**
+- [pipeline.ts:578-596](file://src/lib/ai/pipeline.ts#L578-L596)
+
+**Section sources**
+- [pipeline.ts:578-596](file://src/lib/ai/pipeline.ts#L578-L596)
 
 ### Improved Content Moderation Filtering
 **Updated** Content moderation filtering has been improved to reduce false positives:
@@ -313,6 +407,7 @@ Reject --> Flag["Flag for review"]
 - Clear distinction between soft limits (estimates) and hard limits (server constraints).
 - Improved guidance for expanding short sections and condensing overlong ones.
 - Better communication of page-fit requirements and natural line wrapping expectations.
+- **Updated**: Upgraded to v9-structured-sections prompt version with enhanced guidance.
 
 ```mermaid
 flowchart TD
@@ -326,14 +421,14 @@ Validation --> |Pass| Accept["Accept revised content"]
 Validation --> |Fail| Refine["Refine targets and retry"]
 ```
 
-**Updated** Enhanced prompt system with measured repair targets and clearer server limit communication
+**Updated** Enhanced prompt system with measured repair targets, clearer server limit communication, and v9-structured-sections upgrade
 
 **Diagram sources**
 - [book-prompts.ts:154-182](file://src/lib/ai/book-prompts.ts#L154-L182)
 - [flow.ts:236-284](file://src/lib/ai/flow.ts#L236-L284)
 
 **Section sources**
-- [book-prompts.ts:1-188](file://src/lib/ai/book-prompts.ts#L1-L188)
+- [book-prompts.ts:1-191](file://src/lib/ai/book-prompts.ts#L1-L191)
 - [flow.ts:236-284](file://src/lib/ai/flow.ts#L236-L284)
 
 ### Enhanced Lease Management and Error Handling
@@ -664,7 +759,7 @@ Severity --> |No| ManualReview["Leave for manual review"]
 - Branding region protection on back cover.
 - Box geometry validation within safe margins.
 - **New** Prompt management system with versioned prompts and repair-focused content generation:
-  - AUTONOMOUS_PROMPT_VERSION for prompt versioning.
+  - AUTONOMOUS_PROMPT_VERSION for prompt versioning (now v9-structured-sections).
   - bookPlanSystemPrompt and bookPlanUserPrompt for initial content generation.
   - bookRepairSystemPrompt and bookRepairUserPrompt for targeted repairs.
   - PromptSlot interface for structured slot descriptions.
@@ -676,19 +771,19 @@ CharCheck --> PlaceholderCheck["Placeholder Text Detection"]
 PlaceholderCheck --> BrandingCheck["Branding Region Protection"]
 BrandingCheck --> GeometryCheck["Box Geometry Validation"]
 GeometryCheck --> PromptMgmt["Prompt Management"]
-PromptMgmt --> VersionCheck["Prompt Version Control"]
+PromptMgmt --> VersionCheck["Prompt Version Control (v9-structured-sections)"]
 VersionCheck --> RepairPrompts["Repair-Focused Prompts"]
 ```
 
-**New** Added contract validation and prompt management system
+**New** Added contract validation and prompt management system with v9-structured-sections upgrade
 
 **Diagram sources**
 - [book-contract.ts:1-164](file://src/lib/ai/book-contract.ts#L1-L164)
-- [book-prompts.ts:1-188](file://src/lib/ai/book-prompts.ts#L1-L188)
+- [book-prompts.ts:1-191](file://src/lib/ai/book-prompts.ts#L1-L191)
 
 **Section sources**
 - [book-contract.ts:1-164](file://src/lib/ai/book-contract.ts#L1-L164)
-- [book-prompts.ts:1-188](file://src/lib/ai/book-prompts.ts#L1-L188)
+- [book-prompts.ts:1-191](file://src/lib/ai/book-prompts.ts#L1-L191)
 
 ### Enhanced Job Status Handling for Cancellations
 **New** Dedicated cancellation status handling with AI_BOOK_CANCELLED_PREFIX:
@@ -854,12 +949,12 @@ DBModel["schema.prisma"] --> All["All components"]
 - [cancel route.ts:1-42](file://src/app/api/ai/books/[id]/cancel/route.ts#L1-L42)
 - [ai-book-worker.ts:1-34](file://src/workers/ai-book-worker.ts#L1-L34)
 - [pipeline.ts:1-964](file://src/lib/ai/pipeline.ts#L1-L964)
-- [flow.ts:1-562](file://src/lib/ai/flow.ts#L1-L562)
+- [flow.ts:1-677](file://src/lib/ai/flow.ts#L1-L677)
 - [composer.ts:1-68](file://src/lib/ai/composer.ts#L1-L68)
 - [content-plan.ts:1-30](file://src/lib/ai/content-plan.ts#L1-L30)
 - [qa.ts:1-589](file://src/lib/ai/qa.ts#L1-L589)
 - [book-contract.ts:1-164](file://src/lib/ai/book-contract.ts#L1-L164)
-- [book-prompts.ts:1-188](file://src/lib/ai/book-prompts.ts#L1-L188)
+- [book-prompts.ts:1-191](file://src/lib/ai/book-prompts.ts#L1-L191)
 - [template-readiness.ts:1-58](file://src/lib/ai/template-readiness.ts#L1-L58)
 - [render-job.ts:1-141](file://src/lib/pdf/render-job.ts#L1-L141)
 - [ai-create page.tsx:1-386](file://src/app/(protected)/create/ai/page.tsx#L1-L386)
@@ -888,6 +983,9 @@ DBModel["schema.prisma"] --> All["All components"]
 - **Updated**: Enhanced page-fit convergence logic reduces unnecessary repairs through deterministic condensation.
 - **Updated**: Improved content moderation filtering reduces false positives and unnecessary rejections.
 - **Updated**: Refined prompt system with measured repair targets improves AI accuracy and reduces iteration cycles.
+- **Updated**: New condenseSectionToFrame algorithm improves convergence for list-like content by handling discrete units.
+- **Updated**: Comprehensive telemetry logging enables better diagnosis of repair loop behavior without job replay.
+- **Updated**: Enhanced flow measurement with listLike detection prevents oscillating expand/condense cycles.
 
 ## Troubleshooting Guide
 Common issues and diagnostics:
@@ -908,6 +1006,9 @@ Common issues and diagnostics:
 - **Updated**: Page-fit convergence issues may require adjusting repair targets or checking flow measurement accuracy.
 - **Updated**: Content moderation false positives should be reviewed in moderation logs and may indicate need for policy adjustments.
 - **Updated**: Prompt system issues may require checking measured repair targets and server limit communication.
+- **New**: Repair loop stalls can be diagnosed using ai-book-flow-repair telemetry logs showing which pages remain over/under full.
+- **New**: List-like content issues may require checking listLike flags in repair targets and ensuring prose conversion guidance.
+- **New**: condenseSectionToFrame failures indicate discrete-unit content that cannot be resolved through simple paragraph removal.
 
 Operational tips:
 - Monitor worker logs for claimed and finished events.
@@ -922,6 +1023,9 @@ Operational tips:
 - **Updated**: Monitor flow convergence metrics to identify pages that consistently require condensation or expansion.
 - **Updated**: Review moderation flagging patterns to distinguish between genuine policy violations and false positives.
 - **Updated**: Check prompt version effectiveness and measured repair target accuracy for optimal AI performance.
+- **New**: Analyze ai-book-flow-repair telemetry logs to diagnose stalled repair loops and convergence issues.
+- **New**: Check listLike flags in repair targets to identify sections requiring prose conversion instead of line manipulation.
+- **New**: Monitor condenseSectionToFrame usage for discrete-unit content that requires special handling.
 
 **Section sources**
 - [ai-book-job.ts:27-519](file://src/lib/ai/ai-book-job.ts#L27-L519)
@@ -933,8 +1037,10 @@ Operational tips:
 - [cancel route.ts:29-41](file://src/app/api/ai/books/[id]/cancel/route.ts#L29-L41)
 - [drain.yml:32-78](file://.github/workflows/drain.yml#L32-L78)
 - [flow.ts:291-336](file://src/lib/ai/flow.ts#L291-L336)
+- [flow.ts:375-451](file://src/lib/ai/flow.ts#L375-L451)
 - [qa.ts:164-211](file://src/lib/ai/qa.ts#L164-L211)
 - [book-prompts.ts:154-182](file://src/lib/ai/book-prompts.ts#L154-L182)
+- [pipeline.ts:578-596](file://src/lib/ai/pipeline.ts#L578-L596)
 
 ## Conclusion
 The AI book generation system combines robust job leasing with enhanced transaction support, staged orchestration, template-aware content generation, and automated QA to deliver reliable, scalable booklet creation. Its separation of concerns—API, workers, and domain libraries—supports maintainability and observability. With careful tuning of lease durations, polling intervals, and retry policies, the system can handle variable workloads while preserving correctness and safety.
@@ -942,3 +1048,5 @@ The AI book generation system combines robust job leasing with enhanced transact
 **Updated** Recent enhancements include improved lease fencing with Prisma transactions, better error classification with dedicated error classes, transaction-scoped QA approval, defensive programming patterns, comprehensive integration test coverage for edge cases like lease loss and missing submissions, and an enhanced UI with worker status tracking that distinguishes between QUEUED and PROCESSING states with stale worker detection capabilities. Additionally, the system now supports dual-artifact rendering (print sheets and reading-order PDFs), comprehensive contract validation for text-only generation, prompt management with versioned prompts, template readiness checking, separate failure and repair budgets, resumable per-stage output processing for improved reliability and performance, and a comprehensive owner-scoped job cancellation system with two-step confirmation workflow, atomic database operations, and hardened CI/CD drain workflows with enhanced error handling and monitoring.
 
 **Updated** The latest improvements include enhanced page-fit convergence logic with deterministic text condensation capabilities via the `condenseTextToCharBudget` function, improved content moderation filtering that reduces false positives for factual content by excluding non-graphic violence flags, and a refined prompt system that provides better server limit communication through measured repair targets. These enhancements significantly improve the reliability and efficiency of the AI book generation pipeline while maintaining backward compatibility and preserving the system's core architectural principles.
+
+**Updated** The most recent additions include structured section handling with improved list-like content processing, the new `condenseSectionToFrame` algorithm for discrete-unit content, upgraded prompts to v9-structured-sections version, enhanced flow measurement with listLike detection, and comprehensive telemetry logging for repair loop behavior. These features provide better convergence guarantees, improved handling of vocabulary lists and step-by-step content, enhanced diagnostic capabilities, and more precise repair targeting for complex content structures.
