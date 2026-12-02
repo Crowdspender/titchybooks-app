@@ -50,17 +50,18 @@ export async function purchasedPdfResponse(request: Request, id: string, actorId
       requestedEntitlementId: id, entitlementId: row?.id ?? null, artifactId: artifact?.id ?? null,
       kind: kind === 'print' ? 'PRINT' : 'READING', method, ipHash } });
     auditId = audit.id;
-    const windows = await Promise.all([
-      consumeRateLimit(`purchase-download:ip:${ipHash}`, { limit: PURCHASE_DOWNLOAD_LIMITS.ip, windowMs: PURCHASE_DOWNLOAD_LIMITS.windowMs }),
-      ...(actor ? [
-        consumeRateLimit(`purchase-download:user:${actor.id}`, { limit: PURCHASE_DOWNLOAD_LIMITS.user, windowMs: PURCHASE_DOWNLOAD_LIMITS.windowMs }),
-        consumeRateLimit(`purchase-download:entitlement:${actor.id}:${hash(id)}`, { limit: PURCHASE_DOWNLOAD_LIMITS.entitlement, windowMs: PURCHASE_DOWNLOAD_LIMITS.windowMs }),
-      ] : []),
-    ]);
-    for (const window of windows) if (!window.allowed) retryAfter = Math.max(retryAfter, Math.ceil(window.retryAfterMs / 1000), 1);
+    const ipWindow = await consumeRateLimit(`purchase-download:ip:${ipHash}`,
+      { limit: PURCHASE_DOWNLOAD_LIMITS.ip, windowMs: PURCHASE_DOWNLOAD_LIMITS.windowMs });
+    if (!ipWindow.allowed) retryAfter = Math.max(Math.ceil(ipWindow.retryAfterMs / 1000), 1);
     if (retryAfter) { await observe('RATE_LIMITED'); throw new PdfTransferError(429, 'Too many PDF requests. Please retry shortly.'); }
     if (!actor) throw new PdfTransferError(401, 'Sign in to request purchased PDFs.');
     if (!sameOrigin(request)) throw new PdfTransferError(403, 'Use a same-origin link from your Purchases page.');
+    const windows = await Promise.all([
+      consumeRateLimit(`purchase-download:user:${actor.id}`, { limit: PURCHASE_DOWNLOAD_LIMITS.user, windowMs: PURCHASE_DOWNLOAD_LIMITS.windowMs }),
+      consumeRateLimit(`purchase-download:entitlement:${actor.id}:${hash(id)}`, { limit: PURCHASE_DOWNLOAD_LIMITS.entitlement, windowMs: PURCHASE_DOWNLOAD_LIMITS.windowMs }),
+    ]);
+    for (const window of windows) if (!window.allowed) retryAfter = Math.max(retryAfter, Math.ceil(window.retryAfterMs / 1000), 1);
+    if (retryAfter) { await observe('RATE_LIMITED'); throw new PdfTransferError(429, 'Too many PDF requests. Please retry shortly.'); }
     if (!row) throw new PdfTransferError(404, 'This purchase could not be found.');
     const authorized = requirePurchasedArtifact(row, actor.id, kind);
     transportAuthorized = true;

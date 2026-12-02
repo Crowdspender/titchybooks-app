@@ -67,7 +67,10 @@ export async function readScopedPricingStates(tx: Prisma.TransactionClient, rawF
     SELECT s."profileId", s."format", s."eventId", e."generation", e."action"::text AS action, e."versionId", e."activationEvidence"
     FROM "PricingScopeState" s JOIN "PricingScopeEvent" e ON e."id" = s."eventId"
     WHERE s."format" = ANY(${formats}::text[]) ORDER BY s."profileId" COLLATE "C", s."format" COLLATE "C" FOR SHARE OF s`;
-  const states = z.array(stateSchema).max(2000).parse(rows);
+  // Retained deactivations do not consume the active-profile bound. Keep a
+  // separate finite history bound so large histories still fail closed.
+  const states = z.array(stateSchema).max(4000).parse(rows);
+  if (states.filter(state => state.action === 'ACTIVATE').length > 2000) conflict();
   if (fences.length > 2 || new Set(fences.map(fence => fence.format)).size !== fences.length ||
     fences.some(fence => !formats.includes(fence.format) || !Number.isSafeInteger(fence.revision) || fence.revision <= 0 || fence.revision > 2_147_483_647) ||
     states.some(state => !formats.includes(state.format)) ||

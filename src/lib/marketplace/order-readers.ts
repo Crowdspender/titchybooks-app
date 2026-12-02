@@ -18,6 +18,8 @@ export async function withFulfillmentReview<T extends { id: string; origin: stri
 }
 
 const amount = z.number().int().min(0).max(99999999);
+// A discounted line's undiscounted subtotal may exceed the accepted order cap.
+const lineAmount = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const productSchema = z.object({
   versionId: z.string(), listingId: z.string(), authorId: z.string(), title: z.string(),
   authorName: z.string().nullable(), edition: z.number().int().positive(),
@@ -25,8 +27,8 @@ const productSchema = z.object({
 }).passthrough();
 const lineSchema = z.object({
   versionId: z.string(), format: z.enum(['PHYSICAL', 'DIGITAL']), quantity: z.number().int().positive(),
-  listUnitPence: amount, tierUnitPence: amount, originalPence: amount,
-  tierDiscountPence: amount, digitalPromotionPence: amount, basketDiscountPence: amount,
+  listUnitPence: amount, tierUnitPence: amount, originalPence: lineAmount,
+  tierDiscountPence: lineAmount, digitalPromotionPence: lineAmount, basketDiscountPence: lineAmount,
   grossPence: amount, netPence: amount, taxPence: amount,
 }).passthrough();
 const snapshotTerms = { products: z.array(productSchema),

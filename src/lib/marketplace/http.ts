@@ -53,7 +53,10 @@ export async function boundedRequestBytes(request: Request, maxBytes: number) {
       const next = await reader.read();
       if (next.done) break;
       size += next.value.byteLength;
-      if (size > maxBytes) { await reader.cancel(); throw new SubmissionError(413, 'Request is too large'); }
+      if (size > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new SubmissionError(413, 'Request is too large');
+      }
       chunks.push(next.value);
     }
   } finally { reader.releaseLock(); }

@@ -45,5 +45,8 @@ export function selectPricingProfile(raw: unknown, enteredCode: string | null, e
     if (!selected) throw new MarketplacePricingError('INVALID_CODE', 'The promotional code is invalid or expired.');
   } else selected = profiles.find(p => p.kind === 'AUTOMATIC' && eligible(p)) ?? profiles.find(p => p.kind === 'STANDARD' && eligible(p));
   if (!selected) throw new MarketplacePricingError('INVALID_CONFIGURATION', 'No complete pricing profile is available.');
-  return { profile: selected, evaluatedAt: evaluatedAt.toISOString(), previewExpiresAt: new Date(Math.min(now + 10 * 60_000, selected.endsAt ? Date.parse(selected.endsAt) : Infinity)).toISOString() };
+  const nextAutomaticStart = profiles.filter(p => p.enabled && p.kind === 'AUTOMATIC' && Date.parse(p.startsAt!) > now)
+    .reduce((next, p) => Math.min(next, Date.parse(p.startsAt!)), Infinity);
+  return { profile: selected, evaluatedAt: evaluatedAt.toISOString(), previewExpiresAt: new Date(Math.min(now + 10 * 60_000,
+    selected.endsAt ? Date.parse(selected.endsAt) : Infinity, nextAutomaticStart)).toISOString() };
 }

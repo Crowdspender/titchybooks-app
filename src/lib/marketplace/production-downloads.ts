@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { auth } from '@/auth';
 import { prisma } from '@/lib/prisma';
 import { clientIp, consumeRateLimit } from '@/lib/rate-limit';
 import { digest } from '@/lib/pricing/offer';
@@ -69,6 +70,13 @@ export async function productionPdfResponse(request: Request, jobId: string, ite
     auditAllowed = true;
     if (new URL(request.url).search) throw new SubmissionError(400, 'Production file reads do not accept query parameters.');
     if (request.headers.has('range')) throw new SubmissionError(416, 'Production files require a complete transfer; byte ranges are not supported.');
+    const subject = actorId ?? 'integration';
+    const requestLimits = await Promise.all([
+      consumeRateLimit(`production-download:ip:${ipHash}`, { limit: PRODUCTION_DOWNLOAD_LIMITS.ip, windowMs: PRODUCTION_DOWNLOAD_LIMITS.windowMs }),
+      consumeRateLimit(`production-download:authority:${subject}`, { limit: PRODUCTION_DOWNLOAD_LIMITS.authority, windowMs: PRODUCTION_DOWNLOAD_LIMITS.windowMs }),
+    ]);
+    for (const window of requestLimits) if (!window.allowed) retryAfter = Math.max(retryAfter, Math.ceil(window.retryAfterMs / 1000), 1);
+    if (retryAfter) throw new SubmissionError(429, 'Too many production PDF requests. Please retry shortly.');
     if (reprintId) {
       const binding = await prisma.reprintAuthorization.findUnique({ where: { id: reprintId }, select: { itemId: true, item: { select: { jobId: true } } } });
       if (!binding) throw new SubmissionError(404,'Replacement authorization not found.');
@@ -78,13 +86,8 @@ export async function productionPdfResponse(request: Request, jobId: string, ite
       : { kind: 'INTEGRATION', credential: request.headers.get('authorization')?.slice(7) ?? '' };
     const readArtifact = (tx: Prisma.TransactionClient) => reprintId ? requireReprintArtifact(tx,operator,reprintId) : requireProductionArtifact(tx,jobId,itemId,actorId);
     const isolationLevel = reprintId ? Prisma.TransactionIsolationLevel.ReadCommitted : Prisma.TransactionIsolationLevel.RepeatableRead;
-    const subject = actorId ?? 'integration';
-    const windows = await Promise.all([
-      consumeRateLimit(`production-download:ip:${ipHash}`, { limit: PRODUCTION_DOWNLOAD_LIMITS.ip, windowMs: PRODUCTION_DOWNLOAD_LIMITS.windowMs }),
-      consumeRateLimit(`production-download:authority:${subject}`, { limit: PRODUCTION_DOWNLOAD_LIMITS.authority, windowMs: PRODUCTION_DOWNLOAD_LIMITS.windowMs }),
-      consumeRateLimit(`production-download:item:${subject}:${hash(jobId + ':' + itemId)}`, { limit: PRODUCTION_DOWNLOAD_LIMITS.item, windowMs: PRODUCTION_DOWNLOAD_LIMITS.windowMs }),
-    ]);
-    for (const window of windows) if (!window.allowed) retryAfter = Math.max(retryAfter, Math.ceil(window.retryAfterMs / 1000), 1);
+    const itemWindow = await consumeRateLimit(`production-download:item:${subject}:${hash(jobId + ':' + itemId)}`, { limit: PRODUCTION_DOWNLOAD_LIMITS.item, windowMs: PRODUCTION_DOWNLOAD_LIMITS.windowMs });
+    if (!itemWindow.allowed) retryAfter = Math.max(retryAfter, Math.ceil(itemWindow.retryAfterMs / 1000), 1);
     if (retryAfter) throw new SubmissionError(429, 'Too many production PDF requests. Please retry shortly.');
     const prepared = await prisma.$transaction(async tx => {
       const authorized = await readArtifact(tx);
@@ -95,7 +98,12 @@ export async function productionPdfResponse(request: Request, jobId: string, ite
     auditId = prepared.audit.id;
     transportAuthorized = true;
     const recheck = async () => {
-      if (!admin) { if (reprintId) authorizeReprintRequest(request); else authorizeProductionArtifactRequest(request); }
+      if (admin) {
+        // Role checks alone cannot observe logout/session revocation. Revalidate
+        // the original administrator session before every HEAD and streamed chunk.
+        const session = await auth();
+        if (session?.user?.id !== actorId) throw new SubmissionError(401, 'Sign in to continue');
+      } else if (reprintId) authorizeReprintRequest(request); else authorizeProductionArtifactRequest(request);
       const fresh = await prisma.$transaction(readArtifact,{ isolationLevel });
       if (digest(fresh) !== digest(prepared.authorized)) throw new SubmissionError(409, 'The exact sold production file or remaining quantity needs review.');
     };

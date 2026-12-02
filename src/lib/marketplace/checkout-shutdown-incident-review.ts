@@ -70,7 +70,7 @@ export async function requestCheckoutShutdownResumption(tx: Prisma.TransactionCl
   const choice = requestInput.parse(raw);
   const incident = await readIncident(tx, operatorId, choice.incidentId);
   if (choice.generation !== incident.generation || choice.accountId !== incident.providerAccountId ||
-      choice.livemode !== incident.livemode || choice.formats.join(',') !== incident.formats.join(',')) throw unavailable();
+      choice.livemode !== incident.livemode || [...choice.formats].sort().join(',') !== [...incident.formats].sort().join(',')) throw unavailable();
   const [prior] = await tx.$queryRaw<Request[]>`SELECT "id", "operatorId", "reason", "basisDigest", "localCounts", "createdAt"
     FROM "CheckoutShutdownResumptionRequest" WHERE "incidentId" = ${incident.id} AND "requestKey" = ${choice.requestKey}`;
   let retained = prior;

@@ -26,12 +26,19 @@ export function MarketplaceAdminForm(
 ) {
   const router = useRouter();
   const lock = useRef(false);
+  const confirmedDefaults = useRef<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [message, setMessage] = useState("");
   const [reloadRequired, setReloadRequired] = useState(false);
   async function submit(form: HTMLFormElement) {
     if (lock.current || !confirmed) return;
+    if (confirmedDefaults.current !== JSON.stringify(defaults)) {
+      setConfirmed(false);
+      setMessage("The current state changed. Reload and review it before authorizing this action.");
+      setReloadRequired(true);
+      return;
+    }
     lock.current = true;
     setBusy(true);
     setMessage("");
@@ -138,6 +145,7 @@ export function MarketplaceAdminForm(
             checked={confirmed}
             onChange={(event) => {
               event.stopPropagation();
+              confirmedDefaults.current = event.target.checked ? JSON.stringify(defaults) : null;
               setConfirmed(event.target.checked);
             }}
           />I have checked the details and authorize this recorded action.

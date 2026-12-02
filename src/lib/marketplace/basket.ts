@@ -41,7 +41,16 @@ export type BasketChange = { kind: 'ADD'; line: BasketLine } | { kind: 'REMOVE';
 export function changeBasket(current: BasketSelection, change: BasketChange): BasketSelection {
   if (change.kind === 'CLEAR') return emptyBasket();
   const basket = normalizeBasketSelection(current);
-  if (change.kind === 'ADD') return normalizeBasketSelection({ version: 1, lines: [...basket.lines, change.line] });
+  if (change.kind === 'ADD') {
+    const key = basketLineKey(change.line);
+    const existing = basket.lines.find(line => basketLineKey(line) === key);
+    const lines = existing
+      ? basket.lines.map(line => basketLineKey(line) === key
+        ? { ...line, quantity: line.format === 'DIGITAL' ? 1 : line.quantity + change.line.quantity }
+        : line)
+      : [...basket.lines, change.line];
+    return normalizeBasketSelection({ version: 1, lines });
+  }
   if (!basket.lines.some(line => basketLineKey(line) === change.key)) throw new BasketSelectionError('The basket changed. Reload before editing this item.');
   return normalizeBasketSelection({ version: 1, lines: change.kind === 'REMOVE'
     ? basket.lines.filter(line => basketLineKey(line) !== change.key)

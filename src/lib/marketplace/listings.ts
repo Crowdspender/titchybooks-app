@@ -8,7 +8,7 @@ import { lockPublicationVersion, requirePublicationAdmin } from './publications'
 const id = z.string().min(1).max(100);
 const reason = z.string().trim().min(1).max(2000);
 const slug = z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*$/).max(160);
-const tag = z.string().trim().min(1).max(40).transform(value => value.normalize('NFKC').toLowerCase());
+const tag = z.string().trim().transform(value => value.normalize('NFKC').toLowerCase()).pipe(z.string().min(1).max(40));
 export const listingMetadataSchema = z.object({
   versionId: id, title: z.string().trim().min(1).max(200), description: z.string().trim().max(5000),
   categoryId: id.nullable(), tags: z.array(tag).max(10).transform(values => [...new Set(values)].sort()),

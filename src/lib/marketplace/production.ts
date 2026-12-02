@@ -50,6 +50,8 @@ async function eligibleJobs(tx: Prisma.TransactionClient, cursor: string, limit:
         (SELECT COALESCE(sum(a."canceledQuantity"),0) FROM "RefundAllocation" a
           JOIN "RefundResolution" r ON r."refundId" = a."refundId" AND r."status" = 'SUCCEEDED'
           WHERE a."orderItemId" = f."orderItemId"))
+      AND NOT EXISTS (SELECT 1 FROM "FulfillmentItem" f WHERE f."jobId" = j."id"
+        AND NOT EXISTS (SELECT 1 FROM "PublicationQualification" q WHERE q."versionId" = f."versionId"))
     ORDER BY j."id" COLLATE "C" LIMIT ${limit}`;
 }
 

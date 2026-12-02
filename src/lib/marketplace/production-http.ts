@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { SubmissionError } from '@/lib/editor/submission-store';
@@ -22,9 +23,10 @@ function queryParameters(request: Request) {
 export async function productionManifestResponse(request: Request, id?: string) {
   try {
     authorizeProductionManifestRequest(request);
-    const rate = await consumeRateLimit('marketplace:production:manifest-read', { limit: 120, windowMs: 60_000 });
-    if (!rate.allowed) throw new SubmissionError(429, 'Too many production requests. Please try again shortly.');
     const query = queryParameters(request);
+    const principal = createHash('sha256').update(request.headers.get('authorization') ?? '').digest('hex');
+    const rate = await consumeRateLimit(`marketplace:production:manifest-read:${principal}`, { limit: 120, windowMs: 60_000 });
+    if (!rate.allowed) throw new SubmissionError(429, 'Too many production requests. Please try again shortly.');
     if (id !== undefined && Object.keys(query).length) throw new SubmissionError(400, 'Manifest detail does not accept query parameters.');
     const result = await prisma.$transaction(async tx => id === undefined ? listProductionJobs(tx, query) : readProductionManifest(tx, id),
       { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });

@@ -51,42 +51,58 @@ export function salesScopesForFormats(formats: readonly ('DIGITAL' | 'PHYSICAL')
  * This is not an assertion of compatibility with an external JCS implementation.
  * No implicit omission, Date/toJSON conversion, floats, or private key handling. */
 export function readinessCanonicalJson(value: unknown): string {
+  let bytes = 0;
+  const parts: string[] = [];
+  function append(part: string): string {
+    bytes += Buffer.byteLength(part, 'utf8');
+    if (bytes > 65536) throw new Error('Readiness JSON size limit exceeded');
+    parts.push(part);
+    return part;
+  }
   function encode(node: unknown, depth: number): string {
     if (depth > 16) throw new Error('Readiness JSON nesting limit exceeded');
-    if (node === null || typeof node === 'boolean') return JSON.stringify(node);
+    if (node === null || typeof node === 'boolean') return append(JSON.stringify(node));
     if (typeof node === 'string') {
       if (node.length > 65536 || node.includes('\u0000') || /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(node)) {
         throw new Error('Invalid readiness JSON string');
       }
-      return JSON.stringify(node);
+      return append(JSON.stringify(node));
     }
-    if (typeof node === 'number' && Number.isSafeInteger(node)) return JSON.stringify(node);
+    if (typeof node === 'number' && Number.isSafeInteger(node)) return append(JSON.stringify(node));
     if (Array.isArray(node)) {
       if (node.length > 1000 || Object.keys(node).length !== node.length || Object.getOwnPropertySymbols(node).length) {
         throw new Error('Invalid readiness JSON array');
       }
-      const items = Array.from({ length: node.length }, (_, index) => {
+      append('[');
+      for (let index = 0; index < node.length; index++) {
+        if (index) append(',');
         const descriptor = Object.getOwnPropertyDescriptor(node, String(index));
         if (!descriptor || !('value' in descriptor)) throw new Error('Invalid readiness JSON array');
-        return encode(descriptor.value, depth + 1);
-      });
-      return `[${items.join(',')}]`;
+        encode(descriptor.value, depth + 1);
+      }
+      return append(']');
     }
     if (node && typeof node === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(node))) {
       const keys = Object.keys(node).sort();
       if (keys.length > 1000 || Object.getOwnPropertySymbols(node).length ||
           keys.some(key => !/^[A-Za-z0-9_./:-]{1,200}$/.test(key))) throw new Error('Invalid readiness JSON object');
-      return `{${keys.map(key => {
+      append('{');
+      for (let index = 0; index < keys.length; index++) {
+        const key = keys[index];
+        if (index) append(',');
         const descriptor = Object.getOwnPropertyDescriptor(node, key)!;
         if (!('value' in descriptor)) throw new Error('Readiness JSON accessors are forbidden');
-        return `${encode(key, depth + 1)}:${encode(descriptor.value, depth + 1)}`;
-      }).join(',')}}`;
+        encode(key, depth + 1);
+        append(':');
+        encode(descriptor.value, depth + 1);
+      }
+      return append('}');
     }
     throw new Error('Readiness requires plain JSON');
   }
   const encoded = encode(value, 0);
-  if (Buffer.byteLength(encoded, 'utf8') > 65536) throw new Error('Readiness JSON size limit exceeded');
-  return encoded;
+  void encoded;
+  return parts.join('');
 }
 export function readinessHash(value: unknown): string {
   return createHash('sha256').update(readinessCanonicalJson(value), 'utf8').digest('hex');

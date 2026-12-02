@@ -114,13 +114,14 @@ export async function publishReadinessManifest(tx: Prisma.TransactionClient, act
   return { id };
 }
 export async function reserveReadinessChallenge(tx: Prisma.TransactionClient, actorId: string,
-  raw: unknown, trust: VerifiedReadinessTrust, now = Date.now()) {
+  raw: unknown, trust: VerifiedReadinessTrust, now?: number) {
   const input = parse(challengeInput, raw);
   await fence(tx); await admin(tx, actorId);
+  const checkedAt = now ?? Date.now();
   const manifest = await manifestRecord(tx, input.manifestId);
   const { id: _id, references: _references, ...binding } = manifest;
   void _id; void _references;
-  const challenge = createReadinessChallenge({ ...binding, verifierIdentity: input.verifierIdentity }, trust, now);
+  const challenge = createReadinessChallenge({ ...binding, verifierIdentity: input.verifierIdentity }, trust, checkedAt);
   await tx.$executeRaw`INSERT INTO "ReadinessVerificationChallenge" ("id", "manifestId", "runId", "nonce", "generation", "registryRevision", "verifierIdentity", "binding", "requestedById", "issuedAt", "expiresAt")
     VALUES (${challenge.id}, ${manifest.id}, ${challenge.runId}, ${challenge.nonce}, ${challenge.generation}, ${challenge.registryRevision},
       ${challenge.verifierIdentity}, ${readinessCanonicalJson(challenge)}::jsonb, ${actorId}, ${new Date(challenge.issuedAt)}, ${new Date(challenge.expiresAt)})`;
@@ -129,12 +130,13 @@ export async function reserveReadinessChallenge(tx: Prisma.TransactionClient, ac
 /** authenticatedIdentity is injected by verified workload middleware, never
  * extracted from a body/header by this function. No ADMIN evidence bypass. */
 export async function ingestReadinessReceipt(tx: Prisma.TransactionClient, authenticatedIdentity: string,
-  raw: unknown, trust: VerifiedReadinessTrust, now = Date.now()) {
+  raw: unknown, trust: VerifiedReadinessTrust, now?: number) {
   const envelope = parse(readinessReceiptEnvelopeSchema, raw);
   await fence(tx);
+  const checkedAt = now ?? Date.now();
   const challenge = await row(tx, 'ReadinessVerificationChallenge', envelope.body.challengeId);
-  const proof = verifyReadinessReceipt(envelope, parse(readinessChallengeSchema, challenge.binding), trust, now);
-  const record = requireReadinessIngestionIdentity(proof, authenticatedIdentity, now);
+  const proof = verifyReadinessReceipt(envelope, parse(readinessChallengeSchema, challenge.binding), trust, checkedAt);
+  const record = requireReadinessIngestionIdentity(proof, authenticatedIdentity, checkedAt);
   const prior = await tx.$queryRaw<{ id: string; receiptDigest: string }[]>`SELECT "id", "receiptDigest" FROM "ReadinessTechnicalReceipt" WHERE "challengeId" = ${envelope.body.challengeId}`;
   if (prior.length) { check(prior[0].id === envelope.body.reportId && prior[0].receiptDigest === record.receiptDigest); return prior[0]; }
   await tx.$executeRaw`INSERT INTO "ReadinessTechnicalReceipt" ("id", "challengeId", "manifestId", "generation", "keyId", "verifierIdentity", "envelope", "receiptDigest", "issuedAt", "expiresAt")
@@ -143,31 +145,33 @@ export async function ingestReadinessReceipt(tx: Prisma.TransactionClient, authe
   return { id: envelope.body.reportId, receiptDigest: record.receiptDigest };
 }
 export async function approveReadinessCommercialPolicy(tx: Prisma.TransactionClient, actorId: string,
-  raw: unknown, trust: VerifiedReadinessTrust, now = Date.now()) {
+  raw: unknown, trust: VerifiedReadinessTrust, now?: number) {
   const input = parse(commercialInput, raw);
-  check(Date.parse(input.expiresAt) > now);
   await fence(tx); await admin(tx, actorId);
+  const checkedAt = now ?? Date.now();
+  check(Date.parse(input.expiresAt) > checkedAt);
   const manifest = await manifestRecord(tx, input.manifestId);
-  governedManifest(manifest, trust, now);
-  requireReadinessOperatorAuthority(trust, actorId, manifest.scope, 'COMMERCIAL_APPROVAL', now);
+  governedManifest(manifest, trust, checkedAt);
+  requireReadinessOperatorAuthority(trust, actorId, manifest.scope, 'COMMERCIAL_APPROVAL', checkedAt);
   const id = randomUUID();
   await tx.$executeRaw`INSERT INTO "ReadinessCommercialApproval" ("id", "manifestId", "actorId", "reason", "approvedAt", "expiresAt")
-    VALUES (${id}, ${manifest.id}, ${actorId}, ${input.reason}, ${new Date(now)}, ${new Date(input.expiresAt)})`;
+    VALUES (${id}, ${manifest.id}, ${actorId}, ${input.reason}, ${new Date(checkedAt)}, ${new Date(input.expiresAt)})`;
   return { id };
 }
 export async function approveReadinessLaunch(tx: Prisma.TransactionClient, actorId: string,
-  raw: unknown, trust: VerifiedReadinessTrust, now = Date.now()) {
+  raw: unknown, trust: VerifiedReadinessTrust, now?: number) {
   const input = parse(launchInput, raw);
   await fence(tx); await admin(tx, actorId);
+  const checkedAt = now ?? Date.now();
   const manifest = await manifestRecord(tx, input.manifestId);
-  const state = governedManifest(manifest, trust, now);
-  requireReadinessOperatorAuthority(trust, actorId, manifest.scope, 'LAUNCH_APPROVAL', now);
+  const state = governedManifest(manifest, trust, checkedAt);
+  requireReadinessOperatorAuthority(trust, actorId, manifest.scope, 'LAUNCH_APPROVAL', checkedAt);
   const commercial = commercialRecord(await row(tx, 'ReadinessCommercialApproval', input.commercialApprovalId), manifest);
-  requireReadinessOperatorAuthority(trust, commercial.actorId, manifest.scope, 'COMMERCIAL_APPROVAL', now);
+  requireReadinessOperatorAuthority(trust, commercial.actorId, manifest.scope, 'COMMERCIAL_APPROVAL', checkedAt);
   const savedReceipt = await row(tx, 'ReadinessTechnicalReceipt', input.receiptId);
   check(savedReceipt.manifestId === manifest.id);
   const challenge = await row(tx, 'ReadinessVerificationChallenge', readinessIdentity.parse(savedReceipt.challengeId));
-  const proof = verifyReadinessReceipt(savedReceipt.envelope, parse(readinessChallengeSchema, challenge.binding), trust, now);
+  const proof = verifyReadinessReceipt(savedReceipt.envelope, parse(readinessChallengeSchema, challenge.binding), trust, checkedAt);
   const envelope = parse(readinessReceiptEnvelopeSchema, savedReceipt.envelope);
   check(envelope.body.reportId === input.receiptId && envelope.body.generation === state.generation &&
     readinessHash(envelope) === savedReceipt.receiptDigest);
@@ -179,8 +183,8 @@ export async function approveReadinessLaunch(tx: Prisma.TransactionClient, actor
   const id = randomUUID();
   const candidate = launchRecord({ id, manifestId: manifest.id, generation: envelope.body.generation,
     commercialApprovalId: commercial.id, receiptId: input.receiptId, actorId, reason: input.reason,
-    approvedAt: new Date(now), expiresAt: new Date(input.expiresAt) }, manifest, readinessHash(envelope));
-  check(Date.parse(candidate.expiresAt) > now && candidate.approvedAt >= commercial.approvedAt &&
+    approvedAt: new Date(checkedAt), expiresAt: new Date(input.expiresAt) }, manifest, readinessHash(envelope));
+  check(Date.parse(candidate.expiresAt) > checkedAt && candidate.approvedAt >= commercial.approvedAt &&
     candidate.expiresAt <= commercial.expiresAt && candidate.expiresAt <= envelope.body.expiresAt);
   void proof;
   const prior = await tx.$queryRaw<Row[]>`SELECT * FROM "ReadinessLaunchApproval" WHERE "manifestId" = ${manifest.id} AND "generation" = ${state.generation}`;
@@ -192,29 +196,31 @@ export async function approveReadinessLaunch(tx: Prisma.TransactionClient, actor
   }
   check(state.launchApprovalId === null);
   await tx.$executeRaw`INSERT INTO "ReadinessLaunchApproval" ("id", "manifestId", "generation", "commercialApprovalId", "receiptId", "actorId", "reason", "approvedAt", "expiresAt")
-    VALUES (${id}, ${manifest.id}, ${candidate.generation}, ${commercial.id}, ${input.receiptId}, ${actorId}, ${input.reason}, ${new Date(now)}, ${new Date(input.expiresAt)})`;
+    VALUES (${id}, ${manifest.id}, ${candidate.generation}, ${commercial.id}, ${input.receiptId}, ${actorId}, ${input.reason}, ${new Date(checkedAt)}, ${new Date(input.expiresAt)})`;
   return { id };
 }
 export async function revokeReadinessLaunch(tx: Prisma.TransactionClient, actorId: string,
-  raw: unknown, trust: VerifiedReadinessTrust, now = Date.now()) {
+  raw: unknown, trust: VerifiedReadinessTrust, now?: number) {
   const input = parse(revokeInput, raw);
   await fence(tx); await admin(tx, actorId);
+  const checkedAt = now ?? Date.now();
   const launch = await row(tx, 'ReadinessLaunchApproval', input.launchApprovalId);
   const manifest = await manifestRecord(tx, readinessIdentity.parse(launch.manifestId));
-  governedManifest(manifest, trust, now);
-  requireReadinessOperatorAuthority(trust, actorId, manifest.scope, 'REVOCATION', now);
+  governedManifest(manifest, trust, checkedAt);
+  requireReadinessOperatorAuthority(trust, actorId, manifest.scope, 'REVOCATION', checkedAt);
   const prior = await tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "ReadinessRevocation" WHERE "launchApprovalId" = ${input.launchApprovalId}`;
   if (prior.length) return { id: prior[0].id, previouslyIssuedSessionsMayRemainPayable: true };
   const id = randomUUID();
   await tx.$executeRaw`INSERT INTO "ReadinessRevocation" ("id", "launchApprovalId", "actorId", "reason", "createdAt")
-    VALUES (${id}, ${input.launchApprovalId}, ${actorId}, ${input.reason}, ${new Date(now)})`;
+    VALUES (${id}, ${input.launchApprovalId}, ${actorId}, ${input.reason}, ${new Date(checkedAt)})`;
   return { id, previouslyIssuedSessionsMayRemainPayable: true };
 }
 export async function loadScopedReadinessBundle(tx: Prisma.TransactionClient, expected: ReadinessExpectedAuthority,
-  trust: VerifiedReadinessTrust | null, now = Date.now()): Promise<ReadinessAuthorityBundle | null> {
+  trust: VerifiedReadinessTrust | null, now?: number): Promise<ReadinessAuthorityBundle | null> {
   if (!trust) return null;
   await fence(tx);
-  const state = governedScopeCheckpoint(trust, expected.scope, now);
+  const checkedAt = now ?? Date.now();
+  const state = governedScopeCheckpoint(trust, expected.scope, checkedAt);
   if (!state.launchApprovalId) return null;
   const launch = await row(tx, 'ReadinessLaunchApproval', state.launchApprovalId);
   const manifest = await manifestRecord(tx, readinessIdentity.parse(launch.manifestId));
@@ -229,6 +235,8 @@ export async function loadScopedReadinessBundle(tx: Prisma.TransactionClient, ex
   return bundle;
 }
 export async function readScopedReadiness(tx: Prisma.TransactionClient, expected: ReadinessExpectedAuthority,
-  trust: VerifiedReadinessTrust | null, now = Date.now()) {
-  return evaluateScopedReadiness(await loadScopedReadinessBundle(tx, expected, trust, now), expected, trust, now);
+  trust: VerifiedReadinessTrust | null, now?: number) {
+  const bundle = await loadScopedReadinessBundle(tx, expected, trust, now);
+  const checkedAt = now ?? Date.now();
+  return evaluateScopedReadiness(bundle, expected, trust, checkedAt);
 }

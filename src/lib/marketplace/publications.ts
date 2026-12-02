@@ -111,7 +111,7 @@ export async function registerPublicationVersion(tx: Prisma.TransactionClient, s
     sourceDigest: digest(input), approvalKind: approval.kind,
     approvedAt: approval.kind === 'IMPORTED_UNKNOWN' ? null : new Date(),
     approvedById: approval.kind === 'MANUAL' ? approval.operatorId : null,
-    approvalEvidence: approval.kind === 'AI' ? { jobId: approval.jobId, ...approval.evidence } : Prisma.DbNull,
+    approvalEvidence: approval.kind === 'AI' ? { ...approval.evidence, jobId: approval.jobId } : Prisma.DbNull,
   } });
 }
 

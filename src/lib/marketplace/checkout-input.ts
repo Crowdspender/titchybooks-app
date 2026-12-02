@@ -3,7 +3,19 @@ import { digest } from '@/lib/pricing/offer';
 import { basketSelectionSchema, normalizeBasketSelection } from './basket';
 import { MarketplacePricingError } from './pricing/money';
 
-const text = (max: number) => z.string().trim().min(1).max(max).refine(value => !/[\x00-\x1f\x7f]/.test(value), 'Control characters are not allowed.');
+const validUnicode = (value: string) => {
+  for (let i = 0; i < value.length; i++) {
+    const unit = value.charCodeAt(i);
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      const next = value.charCodeAt(++i);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
+    } else if (unit >= 0xdc00 && unit <= 0xdfff) return false;
+  }
+  return true;
+};
+const text = (max: number) => z.string().trim().min(1).max(max)
+  .refine(value => !/[\x00-\x1f\x7f]/.test(value), 'Control characters are not allowed.')
+  .refine(validUnicode, 'Text must contain valid Unicode.');
 const country = z.string().trim().toUpperCase().length(2);
 export const checkoutAddressSchema = z.object({
   name: text(200), line1: text(200), line2: text(200).nullable(), city: text(100),

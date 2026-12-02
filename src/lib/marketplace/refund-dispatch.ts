@@ -45,6 +45,9 @@ export async function issueMarketplaceRefund(refundId: string, operatorId: strin
   if (context.accountId !== original.accountId || context.livemode !== original.livemode ||
       context.accountId !== process.env.MARKETPLACE_STRIPE_ACCOUNT_ID ||
       (context.livemode ? 'live' : 'test') !== process.env.MARKETPLACE_STRIPE_MODE) throw conflict('Refund account/mode differs from the original marketplace payment.');
+  // Discovery is read-only. Do not consume the bounded create-recovery window
+  // when Stripe is unavailable before any refund request can have been sent.
+  let observed = await discoverMarketplaceProviderRefund(request);
   const staged = await client.$transaction(async tx => {
     const refund = await lockedRefund(tx, refundId, operatorId);
     const dispatch = await tx.refundDispatch.findUnique({ where: { refundId }, include: dispatchInclude });
@@ -61,7 +64,6 @@ export async function issueMarketplaceRefund(refundId: string, operatorId: strin
   const dispatch = staged.dispatch!;
   if (dispatch.receipt) return { refundId, providerRefundId: dispatch.receipt.providerRefundId, status: 'RECONCILE' as const };
   try {
-    let observed = await discoverMarketplaceProviderRefund(request);
     if (!observed) {
       if (Date.now() - dispatch.createdAt.getTime() >= REFUND_RECOVERY_WINDOW_MS) throw conflict('Refund recovery window expired. Reconcile the original request; do not create a second refund.');
       // Recheck after discovery, which can take time or race reconciliation.

@@ -25,7 +25,7 @@ type Observation = 'OPEN_OBSERVED' | 'UNPAID_SESSION_CLOSED' | 'PAYMENT_RECONCIL
 type Evidence = { observation: Observation; proofDigest: string | null };
 type ExpiryResponse = 'NOT_ATTEMPTED' | 'ACKNOWLEDGED' | 'UNKNOWN';
 type Result = Evidence & { expiryResponse: ExpiryResponse; createdAt: Date };
-type Database = Pick<PrismaClient, '$transaction' | '$queryRaw' | 'paymentAttempt'>;
+type Database = Pick<PrismaClient, '$transaction' | '$queryRaw' | '$executeRaw' | 'paymentAttempt'>;
 type ProviderScope = Readonly<{ runId: string; operatorId: string; incidentId: string; reservationId: string;
   attemptId: string; sessionId: string; accountId: string; livemode: boolean }>;
 type ReadProvider = { accountId: string; livemode: boolean; readCanonicalClosure: (attempt: PaymentAttempt) => Promise<unknown> };
@@ -58,12 +58,28 @@ async function beginRun(db: Database, operatorId: string, choice: Command, kind:
       if (prior.operatorId !== operatorId || prior.kind !== kind) throw unavailable();
       return { reservation, run: prior, repeated: true };
     }
+    if (kind === 'EXECUTE') {
+      // A crashed preflight must not permanently consume the only execution.
+      // Retire only an aging, undispatched, unfinished run; an active dispatch
+      // remains protected by the reservation-wide DISPATCH fence.
+      await tx.$executeRaw`INSERT INTO "CheckoutShutdownExpiryRunEvent"
+        ("runId", "phase", "observation", "proofDigest", "expiryResponse")
+        SELECT x."id", 'RESULT', 'PROVIDER_UNAVAILABLE', NULL, 'NOT_ATTEMPTED'
+        FROM "CheckoutShutdownExpiryRun" x WHERE x."reservationId" = ${reservation.id} AND x."kind" = 'EXECUTE'
+          AND x."createdAt" < clock_timestamp() - interval '30 seconds'
+          AND NOT EXISTS (SELECT 1 FROM "CheckoutShutdownExpiryRunEvent" e WHERE e."runId" = x."id")
+        ON CONFLICT DO NOTHING`;
+    }
     const [run] = await tx.$queryRaw<Run[]>`INSERT INTO "CheckoutShutdownExpiryRun"
       ("id", "reservationId", "operatorId", "requestKey", "kind")
       SELECT ${randomUUID()}, r."id", ${operatorId}, ${choice.requestKey}, ${kind}
       FROM "CheckoutShutdownExpiryReservation" r WHERE r."id" = ${reservation.id}
       AND "marketplace_shutdown_expiry_run_fence"(r."incidentId") AND CASE WHEN ${kind} = 'EXECUTE' THEN
-        NOT EXISTS (SELECT 1 FROM "CheckoutShutdownExpiryRun" x WHERE x."reservationId" = r."id" AND x."kind" = 'EXECUTE')
+        NOT EXISTS (SELECT 1 FROM "CheckoutShutdownExpiryRun" x JOIN "CheckoutShutdownExpiryRunEvent" e
+          ON e."runId" = x."id" AND e."phase" = 'DISPATCH' WHERE x."reservationId" = r."id")
+          AND NOT EXISTS (SELECT 1 FROM "CheckoutShutdownExpiryRun" prior WHERE prior."reservationId" = r."id"
+            AND prior."kind" = 'EXECUTE' AND NOT EXISTS (SELECT 1 FROM "CheckoutShutdownExpiryRunEvent" e
+              WHERE e."runId" = prior."id" AND e."phase" = 'RESULT'))
           AND "marketplace_shutdown_expiry_run_unchanged"(r)
       ELSE EXISTS (SELECT 1 FROM "CheckoutShutdownExpiryRun" x WHERE x."reservationId" = r."id" AND x."kind" = 'EXECUTE') END
       ON CONFLICT DO NOTHING RETURNING "id", "operatorId", "kind"`;
@@ -157,9 +173,16 @@ async function runExpiry(db: Database, operatorId: string, raw: unknown, operati
   }
 
   const observe = async (failure: 'PROVIDER_UNAVAILABLE' | 'UNKNOWN', priorIntent?: string): Promise<Evidence & { intentId?: string }> => {
-    let rawProof: unknown;
-    try { rawProof = await binding.provider.readCanonicalClosure(attempt); }
-    catch { return noEvidence(failure); }
+    let rawProof: unknown, timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      // Checking the clock only after an await does not bound a provider that
+      // never settles. Race the canonical read so the run can persist its result.
+      const remaining = PREFLIGHT_BUDGET_MS - (performance.now() - started);
+      if (remaining <= 0) return noEvidence('REVIEW_REQUIRED');
+      const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Canonical read timed out')), remaining); });
+      rawProof = await Promise.race([binding.provider.readCanonicalClosure(attempt), timeout]);
+    } catch { return noEvidence(failure); }
+    finally { if (timer !== undefined) clearTimeout(timer); }
     const proof = checkoutClosureSchema.safeParse(rawProof);
     if (!proof.success) return noEvidence('REVIEW_REQUIRED');
     const action = assessShutdownClosure(attempt.order, attempt, proof.data);

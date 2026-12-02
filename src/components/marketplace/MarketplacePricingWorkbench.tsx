@@ -198,6 +198,8 @@ export function MarketplacePricingWorkbench(
         } satisfies SimulationRequest,
       );
     } catch (error) {
+      worker.current?.terminate();
+      worker.current = null;
       setSimulating(false);
       setSimulation({
         error: error instanceof Error
@@ -264,21 +266,35 @@ export function MarketplacePricingWorkbench(
           hardLimitOverrideReason: overrideReason.trim() || null,
         };
       safeToRetry = false;
-      const response = await fetch("/api/admin/marketplace/pricing", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(
-          action === "DRAFT"
-            ? { action, data }
-            : { action, profileId: profile!.id, data },
-        ),
-      });
-      safeToRetry = [400, 401, 403, 404, 409, 413, 429].includes(
-        response.status,
-      );
-      const result = await response.json();
-      if (!response.ok) {
-        throw new Error(result.error ?? "Pricing operation failed");
+      const controller = new AbortController();
+      const deadline = setTimeout(() => controller.abort(), 30_000);
+      let result: { error?: string; profile?: { id?: string } };
+      try {
+        const response = await fetch("/api/admin/marketplace/pricing", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(
+            action === "DRAFT"
+              ? { action, data }
+              : { action, profileId: profile!.id, data },
+          ),
+          signal: controller.signal,
+        });
+        safeToRetry = [400, 401, 403, 404, 409, 413, 429].includes(
+          response.status,
+        );
+        result = await response.json();
+        if (!response.ok) {
+          throw new Error(result.error ?? "Pricing operation failed");
+        }
+      } catch (error) {
+        // Abort covers both headers and body; neither outcome proves rollback.
+        if (controller.signal.aborted) {
+          throw new Error("Pricing response timed out.");
+        }
+        throw error;
+      } finally {
+        clearTimeout(deadline);
       }
       setMessage(
         "Saved. Reloading the retained state; no marketplace release gate was changed.",
@@ -822,7 +838,7 @@ function SimulationOutput({ response }: { response: SimulationResponse }) {
         <p className="text-sm">
           {response.value
             ? `Maximum additional discount: ${
-              percent(response.value.additionalBps)
+              (response.value.additionalBps / 100).toFixed(2)
             } percentage points; total physical basket rate ${
               percent(response.value.totalBasketBps)
             }.`

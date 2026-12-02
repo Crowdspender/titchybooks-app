@@ -20,6 +20,7 @@ export async function recordCommissionPolicy(tx: Prisma.TransactionClient, opera
 export async function releaseDigitalCommission(tx: Prisma.TransactionClient, operatorId: string, orderItemId: string, policyId: string) {
   const identity = await tx.orderItem.findUniqueOrThrow({ where: { id: orderItemId } });
   await lockOrderFinances(tx, identity.orderId); await requirePublicationAdmin(tx, operatorId);
+  if (identity.format !== 'DIGITAL') throw conflict('Physical commission needs verified delivered quantities; no release is inferred from header status.');
   const previous = await tx.commissionRelease.findUnique({ where: { orderItemId } });
   if (previous) {
     if (previous.policyId !== policyId) throw conflict('The item was already released under its original policy.');
@@ -27,7 +28,7 @@ export async function releaseDigitalCommission(tx: Prisma.TransactionClient, ope
   }
   const policy = await tx.commissionPolicy.findUniqueOrThrow({ where: { id: policyId } });
   const grant = await tx.downloadEntitlement.findUnique({ where: { orderItemId } });
-  if (identity.format !== 'DIGITAL' || !grant) throw conflict('Physical commission needs verified delivered quantities; no release is inferred from header status.');
+  if (!grant) throw conflict('Physical commission needs verified delivered quantities; no release is inferred from header status.');
   const purchase = await findPurchasedEdition(grant.buyerId, grant.id, tx);
   if (!purchase || purchasedEditionView(purchase, grant.buyerId).access !== 'AVAILABLE' ||
       !purchase.settlement.order.paidAt || purchase.settlement.order.paidAt.getTime() + policy.digitalHoldDays * 86400000 > Date.now()) {

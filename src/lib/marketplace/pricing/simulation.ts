@@ -19,8 +19,12 @@ export const reviewedPricingFormatsSchema = z.array(z.enum(['DIGITAL', 'PHYSICAL
   .refine(formats => new Set(formats).size === formats.length, 'Reviewed formats must be unique.')
   .transform(formats => formats.sort());
 export type ReviewedPricingFormat = z.infer<typeof reviewedPricingFormatsSchema>[number];
-function syntheticPublication(i: number): SimulationPublication {
-  return { rootId: `simulation-title-${i + 1}`, versionId: `simulation-edition-${i + 1}`, authorId: `simulation-author-${i + 1}` };
+function syntheticPublication(i: number, reserved = new Set<string>()): SimulationPublication {
+  const base = `simulation-title-${i + 1}`;
+  let rootId = base;
+  for (let suffix = 1; reserved.has(rootId); suffix++) rootId = `${base}-${suffix}`;
+  reserved.add(rootId);
+  return { rootId, versionId: `simulation-edition-${i + 1}`, authorId: `simulation-author-${i + 1}` };
 }
 /** Supplied identities let admins simulate publication-specific costs and prices.
  * Missing identities become visibly synthetic titles using the profile defaults. */
@@ -28,7 +32,8 @@ export function presetLines(id: SimulationPresetId, publications: SimulationPubl
   z.enum(['DIGITAL', 'PHYSICAL']).parse(format);
   const preset = SIMULATION_PRESETS.find(p => p.id === id);
   if (!preset) throw new MarketplacePricingError('INVALID_BASKET', 'Unknown simulation preset.');
-  const lines = Array.from({ length: preset.titles }, (_, i) => ({ ...(publications[i] ?? syntheticPublication(i)), format,
+  const reserved = new Set(publications.map(publication => publication.rootId));
+  const lines = Array.from({ length: preset.titles }, (_, i) => ({ ...(publications[i] ?? syntheticPublication(i, reserved)), format,
     quantity: format === 'DIGITAL' ? 1 : preset.copies ?? (i % 5) + 1 }));
   if (new Set(lines.map(l => l.rootId)).size !== lines.length) throw new MarketplacePricingError('INVALID_BASKET', 'Presets require distinct publication identities.');
   return lines;
@@ -98,7 +103,13 @@ export function activationScenarios(config: unknown, context: Omit<PricingInput,
   reviewedFormats: readonly ReviewedPricingFormat[] = ['DIGITAL', 'PHYSICAL']) {
   const formats = reviewedPricingFormatsSchema.parse(reviewedFormats);
   const parsed = parsePricingConfiguration(config);
-  const scenarios: SimulationResult[] = formats.includes('PHYSICAL') ? simulatePresets(parsed, context) : [];
+  // Presets larger than the configured per-order copy limit are intentionally
+  // unsupported, not invalid pricing evidence. Keep them visible in the UI
+  // simulator, but do not make an otherwise valid low-copy profile unactivatable.
+  const scenarios: SimulationResult[] = formats.includes('PHYSICAL')
+    ? simulatePresets(parsed, context).filter((_scenario, index) =>
+      presetLines(SIMULATION_PRESETS[index].id, [], 'PHYSICAL').reduce((sum, line) => sum + line.quantity, 0) <= parsed.maxPhysicalCopies)
+    : [];
   const configurations = formats.includes('PHYSICAL') ? [{ rootId: 'simulation-default', physical: parsed.physical }, ...parsed.overrides] : [];
   for (const override of configurations) {
     if (!override.physical) continue;
@@ -119,7 +130,7 @@ export function activationScenarios(config: unknown, context: Omit<PricingInput,
       }
     }
   }
-  if (formats.includes('DIGITAL') && !formats.includes('PHYSICAL')) {
+  if (formats.includes('DIGITAL')) {
     scenarios.push(...simulatePresets(parsed, context, [], 'DIGITAL').map(s => ({ ...s, id: `${s.id}-digital` })));
   }
   for (const rootId of formats.includes('DIGITAL') ? ['simulation-default', ...parsed.overrides.filter(o => o.digital).map(o => o.rootId)] : []) {

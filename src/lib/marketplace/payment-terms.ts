@@ -6,7 +6,9 @@ const requestSchema = z.object({
   mode: z.literal('payment'), client_reference_id: z.string().min(1),
   customer_email: z.string().email().optional(), metadata,
   payment_intent_data: z.object({ metadata }).strict(),
-  billing_address_collection: z.literal('required'), allowed_payment_method_types: z.tuple([z.literal('card')]),
+  billing_address_collection: z.literal('required'),
+  allowed_payment_method_types: z.tuple([z.literal('card')]).optional(),
+  payment_method_types: z.tuple([z.literal('card')]).optional(),
   adaptive_pricing: z.object({ enabled: z.literal(false) }).strict(),
   automatic_tax: z.object({ enabled: z.literal(false) }).strict(), allow_promotion_codes: z.literal(false),
   line_items: z.tuple([z.object({ quantity: z.literal(1), price_data: z.object({
@@ -15,7 +17,8 @@ const requestSchema = z.object({
       description: z.literal('Accepted editions, quantities, tax, shipping, and personal-use PDF licenses are itemized in your order.') }).strict(),
   }).strict() }).strict()]),
   success_url: z.string().url(), cancel_url: z.string().url(),
-}).strict();
+}).strict().refine(request => (request.allowed_payment_method_types == null) !== (request.payment_method_types == null),
+  'Exactly one card payment-method declaration is required.');
 
 /** Inspect stored terms, never reconstruct them from today's prices or URLs.
  * This whitelist excludes provider-side shipping, discounts and tax additions. */
