@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
 import { deriveAiBookPhase } from "@/lib/ai/job-status";
+import { restoreCoverArt } from "@/lib/ai/covers";
 import { aiQueueSignal } from "@/lib/queue-health";
 
 export const dynamic = "force-dynamic";
@@ -68,6 +69,7 @@ export async function GET(
     stage: job.stage,
     phase,
     submissionId: job.submissionId,
+    coverArt: restoreCoverArt(stageOutput.coverArt),
     title: submission?.title ?? null,
     errorMessage: job.errorMessage,
     attempts: { used: job.failureCount, allowed: job.maxAttempts },

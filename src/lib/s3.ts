@@ -166,6 +166,10 @@ export function buildAssetUploadKey(
   return `assets/${userId}/${assetId}.${ext}`;
 }
 
+export function buildAiCoverKey(userId: string, jobId: string, slot: "front" | "back"): string {
+  return `ai-covers/${userId}/${jobId}/${slot}.png`;
+}
+
 export function buildRenderAttemptPrefix(userId: string, submissionId: string, jobId: string, attempt: number, token: string): string {
   return `renders/${userId}/${submissionId}/${jobId}/${attempt}-${token}`;
 }

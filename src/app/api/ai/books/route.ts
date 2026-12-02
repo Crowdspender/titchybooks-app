@@ -4,6 +4,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { enqueueAiBookJob, AiBookError } from "@/lib/ai/ai-book-job";
 import { deriveAiBookPhase } from "@/lib/ai/job-status";
+import { restoreCoverArt } from "@/lib/ai/covers";
 import { consumeRateLimit, tooManyRequests } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
@@ -14,6 +15,10 @@ const RECENT_LIMIT = 20;
 const bodySchema = z.object({
   concept: z.string().trim().min(1).max(2000),
   templateId: z.string().min(1).optional(),
+  covers: z.object({
+    front: z.string().trim().max(500).optional(),
+    back: z.string().trim().max(500).optional(),
+  }).optional(),
   /**
    * Idempotency key for one deliberate generation. A network retry must reuse
    * it; pressing "create" again after the result is known gets a new one.
@@ -35,6 +40,10 @@ export async function GET() {
 
   // Ownership is applied in the query, not by the caller: a list endpoint that
   // filters afterwards leaks the existence of other users' job ids.
+  const account = await prisma.user.findUnique({
+    where: { id: session.user.id },
+    select: { aiCoverPremium: true },
+  });
   const jobs = await prisma.aiBookJob.findMany({
     where: { userId: session.user.id },
     orderBy: { createdAt: "desc" },
@@ -80,6 +89,7 @@ export async function GET() {
     return {
       id: job.id,
       concept: job.concept,
+      coverArt: restoreCoverArt(stageOutput.coverArt),
       title: submission?.title ?? null,
       submissionId: job.submissionId,
       status: job.status,
@@ -97,7 +107,7 @@ export async function GET() {
     };
   });
 
-  return NextResponse.json({ jobs: result });
+  return NextResponse.json({ premiumCovers: account?.aiCoverPremium === true, jobs: result });
 }
 
 // POST /api/ai/books - start an autonomous AI book creation job
@@ -124,6 +134,17 @@ export async function POST(request: Request) {
       })
     : null;
 
+  const hasCoverDescriptions = Boolean(body.covers?.front || body.covers?.back);
+  if (!known && hasCoverDescriptions) {
+    const account = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { aiCoverPremium: true },
+    });
+    if (account?.aiCoverPremium !== true) {
+      return NextResponse.json({ error: "Premium cover images are not enabled on your account." }, { status: 403 });
+    }
+  }
+
   if (!known) {
     // Rate limit: at most one enqueue per user per spacing window.
     const rl = await consumeRateLimit(`ai-book:user:${userId}`, BOOK_JOB_SPACING);
@@ -135,6 +156,8 @@ export async function POST(request: Request) {
   try {
     const { jobId, duplicate } = await enqueueAiBookJob(userId, body.concept, body.templateId, {
       requestKey: body.requestKey,
+      coverFrontPrompt: body.covers?.front,
+      coverBackPrompt: body.covers?.back,
     });
     return NextResponse.json({ jobId, duplicate }, { status: duplicate ? 200 : 202 });
   } catch (err) {

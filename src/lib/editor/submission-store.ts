@@ -2,7 +2,7 @@ import type { Prisma, Submission } from '@prisma/client';
 import { Prisma as PrismaNamespace } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
-import { editorElementSchema, editorSceneSchema, type EditorScene } from './schema';
+import { editorElementSchema, editorSceneSchema, type EditorElement, type EditorScene } from './schema';
 import { PAGE_LABELS, type PageLabel } from '@/lib/constants';
 import { resolveSceneDesign, validateSceneDesign, isProtectedDesign } from './design';
 import { parsePinnedTemplate, type PinnedTemplate } from '@/lib/ai/template-contract';
@@ -247,6 +247,8 @@ export interface CreateInstanceOptions {
   tx?: Transaction;
   /** Frozen template scenes + manifest captured at CONCEPT time. */
   pinnedTemplate?: PinnedTemplate;
+  /** Pipeline-generated artwork added to the instance user layer. */
+  coverElements?: Partial<Record<PageLabel, Extract<EditorElement, { type: 'image' }>>>;
 }
 
 /**
@@ -284,9 +286,11 @@ export async function createInstanceWithOverrides(
     // Override keys are element ids inside elementJson (see mergedPages/savePage),
     // not TemplateElement row ids. Build elementId -> pageLabel for text slots.
     const textSlotPage = new Map<string, string>();
+    const templateElementIds = new Set<string>();
     if (pinned) {
       for (const page of pinned.pages) {
         for (const el of page.elements) {
+          templateElementIds.add(el.id);
           if (el.type === 'text') textSlotPage.set(el.id, page.pageLabel);
         }
       }
@@ -294,7 +298,10 @@ export async function createInstanceWithOverrides(
       const elements = await tx.templateElement.findMany({ where: { templateId }, orderBy: { order: 'asc' } });
       for (const row of elements) {
         const parsed = editorElementSchema.safeParse(JSON.parse(row.elementJson));
-        if (parsed.success && parsed.data.type === 'text') textSlotPage.set(parsed.data.id, row.pageLabel);
+        if (parsed.success) {
+          templateElementIds.add(parsed.data.id);
+          if (parsed.data.type === 'text') textSlotPage.set(parsed.data.id, row.pageLabel);
+        }
       }
     }
     // Validate every override references a text element on the matching page.
@@ -310,14 +317,19 @@ export async function createInstanceWithOverrides(
       const templateScene = editorSceneSchema.parse(JSON.parse(page.sceneJson));
       const pinnedPage = pinnedByPage.get(page.pageLabel as PageLabel);
       const pageOverrides = overrides[page.pageLabel] ?? {};
+      const coverElement = options.coverElements?.[page.pageLabel as PageLabel];
+      if (coverElement && templateElementIds.has(coverElement.id)) {
+        throw new SubmissionError(400, `Template element collision on ${page.pageLabel}`);
+      }
       const instanceScene = editorSceneSchema.parse({
         version: templateScene.version,
         page: pinnedPage ? { ...templateScene.page, backgroundColor: pinnedPage.backgroundColor } : templateScene.page,
-        elements: [],
+        elements: coverElement ? [coverElement] : [],
         ...(Object.keys(pageOverrides).length > 0 ? { templateTextOverrides: pageOverrides } : {}),
       });
       return { pageLabel: page.pageLabel, order: page.order, sceneJson: JSON.stringify(instanceScene) };
     });
+    await validateSceneAssets(tx, instancePages.map(page => editorSceneSchema.parse(JSON.parse(page.sceneJson))), actor);
     const submission = await tx.submission.create({
       data: {
         userId: actor.id,

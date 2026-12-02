@@ -543,6 +543,17 @@ be rewritten.
   `scripts/storage-test-acceptance.mts`: unsigned local journals and dedicated
   acceptance/recovery boundaries.
 
+## 10. Premium AI cover images
+
+Premium cover generation is a per-job opt-in gated by the administrator-controlled
+`User.aiCoverPremium` flag. It is intentionally not tied to print quantity tiers or
+marketplace download entitlements: AI jobs have no pre-payment step, while those
+models price downstream print or purchased-edition transactions. A future paid
+upgrade can grant the same flag without changing the pipeline. Cover descriptions
+are persisted on `AiBookJob`, included in request idempotency digests, generated in
+COMPOSE, and stored as ordinary owned assets. Permanent generation failures fall
+back to the default cover; transient failures use the existing job retry budget.
+
 ## Review and authorization sequence
 
 Review this clarification package and the separate preservation proposal

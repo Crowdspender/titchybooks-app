@@ -36,6 +36,11 @@ interface JobStatus {
   submissionId: string | null;
   title: string | null;
   errorMessage: string | null;
+  coverArt?: {
+    front?: string;
+    back?: string;
+    skipped?: { front?: string; back?: string };
+  } | null;
   attempts: { used: number; allowed: number };
   repairs: { used: number; allowed: number };
   createdAt: string;
@@ -97,6 +102,9 @@ export default function AiCreatePage() {
   const [templates, setTemplates] = useState<AiTemplate[]>([]);
   const [concept, setConcept] = useState("");
   const [templateId, setTemplateId] = useState("");
+  const [premiumCovers, setPremiumCovers] = useState(false);
+  const [coverFront, setCoverFront] = useState("");
+  const [coverBack, setCoverBack] = useState("");
   const [phase, setPhase] = useState<Phase>("form");
   const [submitting, setSubmitting] = useState(false);
   const [job, setJob] = useState<JobStatus | null>(null);
@@ -119,9 +127,16 @@ export default function AiCreatePage() {
     let cancelled = false;
     async function load() {
       try {
-        const res = await fetch("/api/templates/public?ai=1");
-        const data = await res.json();
+        const [templateRes, booksRes] = await Promise.all([
+          fetch("/api/templates/public?ai=1"),
+          fetch("/api/ai/books", { cache: "no-store" }),
+        ]);
+        const data = await templateRes.json();
         if (!cancelled) setTemplates(data.templates || []);
+        if (booksRes.ok) {
+          const account = await booksRes.json();
+          if (!cancelled) setPremiumCovers(account.premiumCovers === true);
+        }
       } catch {
         // Optional selector; ignore load failures.
       }
@@ -226,6 +241,9 @@ export default function AiCreatePage() {
         body: JSON.stringify({
           concept: trimmed,
           templateId: templateId || undefined,
+          ...(premiumCovers
+            ? { covers: { front: coverFront.trim(), back: coverBack.trim() } }
+            : {}),
           requestKey: requestKeyRef.current,
         }),
       });
@@ -253,6 +271,8 @@ export default function AiCreatePage() {
     setPhase("form");
     setJob(null);
     setConcept("");
+    setCoverFront("");
+    setCoverBack("");
   }
 
   function retry() {
@@ -352,6 +372,38 @@ export default function AiCreatePage() {
             </>
           )}
 
+          {premiumCovers && (
+            <>
+              <label className="block text-sm font-medium mt-4 mb-2" style={{ color: "var(--color-text)" }}>
+                Front cover image (optional)
+              </label>
+              <textarea
+                value={coverFront}
+                onChange={(event) => setCoverFront(event.target.value)}
+                rows={3}
+                maxLength={500}
+                placeholder="Describe the artwork for the front cover."
+                className="w-full rounded-md border px-3 py-2 text-sm"
+                style={{ borderColor: "var(--color-border)", background: "var(--color-bg)", color: "var(--color-text)" }}
+              />
+              <label className="block text-sm font-medium mt-4 mb-2" style={{ color: "var(--color-text)" }}>
+                Back cover image (optional)
+              </label>
+              <textarea
+                value={coverBack}
+                onChange={(event) => setCoverBack(event.target.value)}
+                rows={3}
+                maxLength={500}
+                placeholder="Describe the artwork for the back cover."
+                className="w-full rounded-md border px-3 py-2 text-sm"
+                style={{ borderColor: "var(--color-border)", background: "var(--color-bg)", color: "var(--color-text)" }}
+              />
+              <p className="mt-1 text-xs" style={{ color: "var(--color-text-subtle)" }}>
+                Premium cover art is generated from your descriptions. Leave a field blank to keep the default cover.
+              </p>
+            </>
+          )}
+
           <div className="mt-6 flex items-center gap-2">
             <button
               onClick={handleSubmit}
@@ -386,6 +438,14 @@ export default function AiCreatePage() {
           >
             {job?.phase.message ?? "Starting up..."}
           </p>
+
+          {job?.coverArt?.skipped && (
+            <p className="mt-3 rounded-md border px-3 py-2 text-xs" style={{ borderColor: "var(--color-border)", color: "var(--color-text-subtle)" }}>
+              {job.coverArt.skipped.front || job.coverArt.skipped.back
+                ? "A requested cover image could not be generated, so that cover uses the default design. Your book can still be completed."
+                : null}
+            </p>
+          )}
 
           <ol className="mt-5 space-y-3">
             {STAGES.map((stage, index) => {

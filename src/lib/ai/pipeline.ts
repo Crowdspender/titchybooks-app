@@ -29,6 +29,14 @@ import { normalizeContentPlan, parseContentPlan, parseContentRepair, type Conten
 import { condenseSectionToFrame, flowSectionOverHeight, interiorFlowPages, interiorFlowRepairTargets, interiorFlowSlotIds, interiorFlowWindow, paginatePlan, prepareAiBookLayout, type FlowWindow } from "./flow";
 import { applyPrintPalette, printSafetyIssues, selectPrintPalette } from "./print-palette";
 import { getOpenAIClient, getOpenAIModel } from "./client";
+import {
+  buildCoverElement,
+  prepareCoverAssets,
+  restoreCoverArt,
+  type CoverArtState,
+  type CoverSlot,
+  type GeneratedCoverImage,
+} from "./covers";
 import { AssetReferenceError } from "@/lib/assets/references";
 import { hasTerminalFinding, isRetryable, repairFeedback, repairableSlotIds, runQaChecklist, type QaReport } from "./qa";
 import {
@@ -122,6 +130,7 @@ interface PipelineState {
   qaTransient: number;
   submissionId: string | null;
   renderJobId: string | null;
+  coverArt: CoverArtState | null;
 }
 
 // --- Shared helpers -------------------------------------------------------
@@ -623,12 +632,54 @@ async function runComposeStage(job: ClaimedAiBookJob, state: PipelineState): Pro
     throw new AiBookTerminalError("Missing the template or content plan.");
   }
   const set = slotSetOf(state.manifest);
+  const actor: Actor = { id: job.userId, role: "USER" };
+  const existingId = state.submissionId;
+  const coverElements: Partial<Record<PageLabel, Extract<EditorElement, { type: "image" }>>> = {};
+  if (job.coverFrontPrompt || job.coverBackPrompt) {
+    state.coverArt = await prepareCoverAssets(job, state.coverArt, {
+      persistImage: async (slot: CoverSlot, image: GeneratedCoverImage) => {
+        const next: CoverArtState = { ...(state.coverArt ?? {}), [slot]: image.assetId };
+        if (next.skipped) delete next.skipped[slot];
+        await mustAdvance(job, AiBookStage.COMPOSE, { coverArt: next }, {}, async (tx) => {
+          await tx.asset.create({
+            data: {
+              id: image.assetId,
+              userId: job.userId,
+              s3Key: image.s3Key,
+              originalFilename: `ai-${slot}-cover.png`,
+              mimeType: image.mimeType,
+              width: image.width,
+              height: image.height,
+              fileSize: image.fileSize,
+            },
+          });
+        });
+        state.coverArt = next;
+      },
+      persistSkip: async (slot: CoverSlot) => {
+        const next: CoverArtState = {
+          ...(state.coverArt ?? {}),
+          skipped: { ...(state.coverArt?.skipped ?? {}), [slot]: "generation-unavailable" },
+        };
+        await mustAdvance(job, AiBookStage.COMPOSE, { coverArt: next });
+        state.coverArt = next;
+      },
+    });
+    if (!existingId) {
+      for (const slot of ["front", "back"] as const) {
+        const assetId = state.coverArt?.[slot];
+        const page = state.manifest.pages.find((entry) => entry.pageLabel === (slot === "front" ? "FRONT_COVER" : "BACK_COVER"));
+        if (assetId && page) {
+          const pageLabel = slot === "front" ? "FRONT_COVER" : "BACK_COVER";
+          coverElements[pageLabel] = buildCoverElement(slot, assetId, page.images);
+        }
+      }
+    }
+  }
   const overrides = buildOverridesByPage(state.contentPlan, set.slots);
   if (Object.keys(overrides).length === 0) {
     throw new AiBookTerminalError("The content plan produced no text to compose.");
   }
-  const actor: Actor = { id: job.userId, role: "USER" };
-  const existingId = state.submissionId;
   let pinned = state.pinned ?? undefined;
   // Recolor only when creating a new AI book. A QA rewrite retains its pin;
   // templates and already-generated submissions are never recolored in place.
@@ -653,7 +704,7 @@ async function runComposeStage(job: ClaimedAiBookJob, state: PipelineState): Pro
       state.templateId!,
       state.contentPlan!.title,
       overrides,
-      { tx, pinnedTemplate: pinned },
+      { tx, pinnedTemplate: pinned, coverElements },
     );
     return { submissionId };
   });
@@ -907,6 +958,7 @@ function initialState(job: ClaimedAiBookJob): PipelineState {
     qaTransient: Number(output.qaTransient ?? 0) || 0,
     submissionId: job.submissionId ?? (output.submissionId as string | undefined) ?? null,
     renderJobId: job.renderJobId ?? (output.renderJobId as string | undefined) ?? null,
+    coverArt: restoreCoverArt(output.coverArt),
   };
 }
 

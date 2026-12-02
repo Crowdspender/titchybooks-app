@@ -57,7 +57,12 @@ export type ClaimedAiBookJob = AiBookJob & {
   deadlineExpired: boolean;
 };
 
-function digestPayload(payload: { concept: string; templateId: string | null }): string {
+function digestPayload(payload: {
+  concept: string;
+  templateId: string | null;
+  coverFrontPrompt?: string | null;
+  coverBackPrompt?: string | null;
+}): string {
   return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
 }
 
@@ -80,12 +85,21 @@ export async function enqueueAiBookJob(
   userId: string,
   concept: string,
   templateId?: string,
-  options: { requestKey?: string } = {},
+  options: { requestKey?: string; coverFrontPrompt?: string; coverBackPrompt?: string } = {},
 ): Promise<EnqueueAiBookResult> {
   if (!isAIConfigured()) {
     throw new AiBookError(503, "AI assistant is not configured. OPENAI_API_KEY is missing.");
   }
-  const payloadDigest = digestPayload({ concept, templateId: templateId ?? null });
+  const coverFrontPrompt = options.coverFrontPrompt?.trim() || null;
+  const coverBackPrompt = options.coverBackPrompt?.trim() || null;
+  // Keep the legacy digest shape when no covers are requested so an in-flight
+  // pre-upgrade job can still be replayed with its original request key.
+  const payloadDigest = digestPayload({
+    concept,
+    templateId: templateId ?? null,
+    ...(coverFrontPrompt ? { coverFrontPrompt } : {}),
+    ...(coverBackPrompt ? { coverBackPrompt } : {}),
+  });
   const requestKey = options.requestKey?.trim() || randomUUID();
 
   try {
@@ -132,6 +146,8 @@ export async function enqueueAiBookJob(
           data: {
             userId,
             concept,
+            coverFrontPrompt,
+            coverBackPrompt,
             templateId: templateId ?? null,
             requestKey,
             payloadDigest,

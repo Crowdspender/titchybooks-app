@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
+import sharp from 'sharp';
 import {
   db,
   createUser,
@@ -33,6 +34,9 @@ const ai = vi.hoisted(() => ({
   palette: 'mist',
   prompts: [] as string[],
   responses: [] as string[],
+  imageCalls: 0,
+  imageError: null as { status: number } | null,
+  imageFailOnCall: null as number | null,
 }));
 
 const RECIPE = SEED_RECIPES[0];
@@ -115,6 +119,15 @@ vi.mock('@/lib/ai/client', () => ({
         return { results: [{ flagged: Object.values(categories).some(Boolean), categories }] };
       },
     },
+    images: {
+      generate: async () => {
+        ai.imageCalls += 1;
+        if (ai.imageError) throw ai.imageError;
+        if (ai.imageCalls === ai.imageFailOnCall) throw Object.assign(new Error('provider down'), { status: 503 });
+        const png = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: '#123456' } }).png().toBuffer();
+        return { data: [{ b64_json: png.toString('base64') }] };
+      },
+    },
   }),
 }));
 
@@ -127,10 +140,19 @@ vi.mock('@/lib/s3', async (importOriginal) => {
   return {
     ...actual,
     objectExists: async (s3Key: string) => storage.objects.has(s3Key),
+    headS3Object: async (s3Key: string) => {
+      const bytes = storage.objects.get(s3Key);
+      return bytes ? { size: bytes.length, contentType: 'image/png' } : null;
+    },
     downloadFromS3: async (s3Key: string) => {
       const bytes = storage.objects.get(s3Key);
       if (!bytes) throw new Error(`No object at ${s3Key}`);
       return bytes;
+    },
+    putS3ObjectOnce: async (s3Key: string, bytes: Buffer) => {
+      if (storage.objects.has(s3Key)) throw Object.assign(new Error('exists'), { name: 'PreconditionFailed' });
+      storage.objects.set(s3Key, Buffer.from(bytes));
+      return { versionId: null };
     },
     uploadToS3: async (s3Key: string, bytes: Buffer) => {
       storage.objects.set(s3Key, Buffer.from(bytes));
@@ -196,6 +218,7 @@ interface StageOutput {
   flowRepairTargets?: FlowRepairTarget[] | null;
   qaReport?: { passed: boolean; checks: QaCheckOut[] };
   qaSampled?: boolean;
+  coverArt?: { front?: string; back?: string; skipped?: { front?: string; back?: string } };
 }
 
 let user: { id: string; role: string };
@@ -211,6 +234,9 @@ beforeEach(async () => {
   ai.palette = 'mist';
   ai.prompts = [];
   ai.responses = [];
+  ai.imageCalls = 0;
+  ai.imageError = null;
+  ai.imageFailOnCall = null;
   storage.objects.clear();
   const created = await createUser();
   user = { id: created.id, role: created.role };
@@ -327,6 +353,9 @@ describe('autonomous AI book pipeline', () => {
     });
     const scene = JSON.parse(cover.sceneJson) as { templateTextOverrides?: Record<string, string> };
     expect(scene.templateTextOverrides).toMatchObject({ 'story-cover-title': 'A Rainy Day' });
+    expect((scene as { elements?: unknown[] }).elements).toEqual([]);
+    expect(output.coverArt).toBeUndefined();
+    expect(ai.imageCalls).toBe(0);
     const pin = parsePinnedTemplate(submission.pinnedTemplate)!;
     expect(printSafetyIssues(pin)).toEqual([]);
     expect(output.pinnedTemplate).toEqual(submission.pinnedTemplate);
@@ -342,6 +371,81 @@ describe('autonomous AI book pipeline', () => {
       expect(await composedOverride(submission.id, page.pageLabel, page.flow.id)).toBe(BODY_TEXT);
     }
     expect(await db.templateElement.findMany({ where: { templateId }, orderBy: { order: 'asc' } })).toEqual(sourceBefore);
+  });
+
+  it('places both premium covers in lower-half user layers and preserves them through a rewrite', async () => {
+    const { jobId } = await enqueueAiBookJob(user.id, 'a story about a rainy day', templateId, {
+      coverFrontPrompt: 'A lantern in the rain', coverBackPrompt: 'A calm harbor at dawn',
+    });
+    await processAiBookJob((await claimAiBookJob())!);
+    const stored = await db.aiBookJob.findUniqueOrThrow({ where: { id: jobId } });
+    expect(stored.status).toBe('COMPLETED');
+    expect(ai.imageCalls).toBe(2);
+    const output = stored.stageOutput as unknown as StageOutput;
+    expect(output.qaReport?.passed).toBe(true);
+    expect(output.qaReport?.checks.filter(check => check.id.startsWith('image-'))).toEqual([]);
+    for (const slot of ['front', 'back'] as const) {
+      const assetId = output.coverArt?.[slot];
+      expect(assetId).toBeTruthy();
+      expect(await db.asset.findUnique({ where: { id: assetId! } })).toMatchObject({
+        userId: user.id, s3Key: `ai-covers/${user.id}/${jobId}/${slot}.png`, width: 1024, height: 1024, mimeType: 'image/png',
+      });
+    }
+    const coversBefore = await db.submissionPage.findMany({ where: { submissionId: stored.submissionId! } });
+    for (const [pageLabel, slot] of [['FRONT_COVER', 'front'], ['BACK_COVER', 'back']] as const) {
+      const page = coversBefore.find(entry => entry.pageLabel === pageLabel)!;
+      const scene = JSON.parse(page.sceneJson) as { elements: Array<Record<string, unknown>> };
+      expect(scene.elements).toHaveLength(1);
+      expect(scene.elements[0]).toMatchObject({
+        type: 'image', id: `ai-cover-${slot}`, assetId: output.coverArt?.[slot],
+        x: 110, y: 540, width: 480, height: 380, visible: true, locked: false,
+      });
+    }
+    // A retry in COMPOSE rewrites text without replacing or dropping user art.
+    await db.aiBookJob.update({ where: { id: jobId }, data: { stage: 'COMPOSE', status: 'QUEUED', nextAttemptAt: new Date(0) } });
+    await processAiBookJob((await claimAiBookJob())!);
+    expect(ai.imageCalls).toBe(2);
+    const coversAfter = await db.submissionPage.findMany({ where: { submissionId: stored.submissionId! }, orderBy: { order: 'asc' } });
+    expect(coversAfter.map(page => (JSON.parse(page.sceneJson) as { elements: unknown[] }).elements))
+      .toEqual(coversBefore.slice().sort((a, b) => a.order - b.order).map(page => (JSON.parse(page.sceneJson) as { elements: unknown[] }).elements));
+  });
+
+  it('falls back to the default cover when premium image generation is permanently rejected', async () => {
+    ai.imageError = { status: 400 };
+    const { jobId } = await enqueueAiBookJob(user.id, 'a story about a rainy day', templateId, {
+      coverFrontPrompt: 'A rejected cover',
+    });
+    await processAiBookJob((await claimAiBookJob())!);
+    const stored = await db.aiBookJob.findUniqueOrThrow({ where: { id: jobId } });
+    expect(stored.status).toBe('COMPLETED');
+    const output = stored.stageOutput as unknown as StageOutput;
+    expect(output.coverArt).toEqual({ skipped: { front: 'generation-unavailable' } });
+    expect(output.qaReport?.passed).toBe(true);
+    expect(ai.imageCalls).toBe(1);
+    const cover = await db.submissionPage.findUniqueOrThrow({
+      where: { submissionId_pageLabel: { submissionId: stored.submissionId!, pageLabel: 'FRONT_COVER' } },
+    });
+    expect((JSON.parse(cover.sceneJson) as { elements: unknown[] }).elements).toEqual([]);
+  });
+
+  it('retries a transient premium cover failure without regenerating completed slots', async () => {
+    const { jobId } = await enqueueAiBookJob(user.id, 'a story about a rainy day', templateId, {
+      coverFrontPrompt: 'A lantern in the rain', coverBackPrompt: 'A calm harbor at dawn',
+    });
+    // Let CONTENT compose a valid plan, then fail only the back-cover provider call.
+    ai.imageFailOnCall = 2;
+    await makeDue(jobId);
+    await processAiBookJob((await claimAiBookJob())!);
+    const failed = await db.aiBookJob.findUniqueOrThrow({ where: { id: jobId } });
+    expect(failed.status).toBe('QUEUED');
+    expect(failed.failureCount).toBe(1);
+    expect(ai.imageCalls).toBe(2);
+    expect((failed.stageOutput as unknown as StageOutput).coverArt?.front).toBeTruthy();
+    await makeDue(jobId);
+    await processAiBookJob((await claimAiBookJob())!);
+    const completed = await db.aiBookJob.findUniqueOrThrow({ where: { id: jobId } });
+    expect(completed.status).toBe('COMPLETED');
+    expect(ai.imageCalls).toBe(3);
   });
 
   it('composes a print-safe guide from a navy template without changing its source', async () => {

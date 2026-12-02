@@ -169,7 +169,7 @@ const MODERATION_MAX_CHUNKS = 12;
  * the provider cannot answer, which must never be treated as a policy
  * rejection: an outage retries QA without rewriting safe content.
  */
-async function moderateText(texts: string[]): Promise<"ok" | "flagged" | "unavailable"> {
+export async function moderateText(texts: string[]): Promise<"ok" | "flagged" | "unavailable"> {
   if (!isAIConfigured() || texts.length === 0) return "ok";
   const chunks: string[] = [];
   let current = "";
