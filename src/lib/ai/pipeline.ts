@@ -26,7 +26,7 @@ import {
   type ValidatePlanOptions,
 } from "./composer";
 import { normalizeContentPlan, parseContentPlan, parseContentRepair, type ContentPlan, type ContentRepair } from "./content-plan";
-import { condenseTextToCharBudget, interiorFlowPages, interiorFlowRepairTargets, interiorFlowSlotIds, interiorFlowWindow, paginatePlan, prepareAiBookLayout, type FlowWindow } from "./flow";
+import { condenseSectionToFrame, flowSectionOverHeight, interiorFlowPages, interiorFlowRepairTargets, interiorFlowSlotIds, interiorFlowWindow, paginatePlan, prepareAiBookLayout, type FlowWindow } from "./flow";
 import { applyPrintPalette, printSafetyIssues, selectPrintPalette } from "./print-palette";
 import { getOpenAIClient, getOpenAIModel } from "./client";
 import { AssetReferenceError } from "@/lib/assets/references";
@@ -400,6 +400,7 @@ async function repairContent(
   base: ContentPlan,
   feedback: Array<{ slotId: string | null; pageLabel: string | null; code: string; detail: string }>,
   requestedTargets: ReadonlySet<string>,
+  jobId: string,
 ): Promise<ContentPlan> {
   const measuredTargets = feedback.some((issue) => issue.code === "flow-overflow" || issue.code === "flow-underfull")
     ? interiorFlowRepairTargets({ manifest: set.manifest, overrides: base.overrides })
@@ -409,23 +410,37 @@ async function repairContent(
   const targets = measuredTargets.length > 0
     ? new Set(measuredTargets.filter((target) => target.action !== "keep" && requestedTargets.has(target.slotId)).map((target) => target.slotId))
     : requestedTargets;
-  if (measuredTargets.length > 0 && targets.size === 0) return base;
+  if (measuredTargets.length > 0 && targets.size === 0) {
+    // Every raw section already fills its frame yet pagination still rejects:
+    // a structural mismatch the section-level repair cannot express. Log it so
+    // the stall is visible instead of silently burning the repair budget.
+    console.warn(JSON.stringify({
+      event: "ai-book-repair-stall", jobId,
+      issues: feedback.map((issue) => issue.code),
+      sections: measuredTargets.map((target) => ({ slotId: target.slotId, action: target.action, currentChars: target.currentChars })),
+    }));
+    return base;
+  }
   const targetPrompts = set.prompts.filter((slot) => targets.has(slot.id));
   if (targetPrompts.length === 0) return writeContent(concept, set);
   // Flow slots are exempt from slot character caps (pagination repacks them),
   // so the measured per-frame budget is the only length gate. Enforce it in
-  // code: models routinely return "condensed" sections still over the cap,
-  // which otherwise burns every repair attempt without converging. While text
-  // overflows, an "expand" target must not grow past its frame either.
+  // code by MEASURED HEIGHT, not characters: models routinely return
+  // "condensed" sections still over the frame, and a list-like section can fit
+  // at more characters than a prefix probe suggests by joining short
+  // paragraphs. While text overflows, an "expand" target must not grow past
+  // its frame either.
   const hasOverflow = feedback.some((issue) => issue.code === "flow-overflow");
   const condenseBudget = measuredTargets.filter(
     (target) => targets.has(target.slotId) && (target.action === "condense" || (hasOverflow && target.action === "expand")),
   );
-  const charsOf = (plan: ContentPlan, slotId: string) =>
-    (plan.overrides.find((entry) => entry.templateElementId === slotId)?.text ?? "")
-      .trim().replace(/\r\n?/g, "\n").length;
+  const slotById = new Map(set.manifestSlots.map((slot) => [slot.id, slot]));
   const overruns = (plan: ContentPlan) =>
-    condenseBudget.filter((target) => charsOf(plan, target.slotId) > target.targetMaxChars);
+    condenseBudget.filter((target) => {
+      const slot = slotById.get(target.slotId);
+      const text = plan.overrides.find((entry) => entry.templateElementId === target.slotId)?.text ?? "";
+      return slot ? flowSectionOverHeight(slot, text) : false;
+    });
   const system = bookRepairSystemPrompt();
   const user = bookRepairUserPrompt({
     concept,
@@ -459,24 +474,30 @@ async function repairContent(
     const over = overruns(merged);
     if (over.length > 0) {
       lastError = over
-        .map((target) => `"${target.slotId}" must be at most ${target.targetMaxChars} characters; your revision has ${charsOf(merged, target.slotId)}. Condense that section further while preserving its facts.`)
+        .map((target) => `"${target.slotId}" still measures over its ${Math.round(target.capacityHeight)}px body frame (about ${target.targetMaxChars} characters). Condense that section further while preserving its facts; join short list lines into flowing sentences rather than dropping items.`)
         .join(" ");
       continue;
     }
     return merged;
   }
-  // The model never met the measured budget: condense the overlong sections
-  // deterministically at sentence boundaries so the book can still be fit.
+  // The model never met the measured frame: fit the overlong sections
+  // deterministically (whole paragraphs, then paragraph joins, then a word
+  // boundary) so the book can still converge instead of exhausting repairs.
   const fallbackBase = lastSlotValid ?? base;
   const over = overruns(fallbackBase);
   if (over.length === 0) {
     throw new Error(`The AI could not repair the rejected pages: ${lastError}`);
   }
+  console.info(JSON.stringify({
+    event: "ai-book-deterministic-condense", jobId,
+    slots: over.map((target) => ({ slotId: target.slotId, capacityHeight: Math.round(target.capacityHeight), targetMaxChars: target.targetMaxChars, listLike: target.listLike ?? false })),
+  }));
   const condensed: ContentPlan = {
     ...fallbackBase,
     overrides: fallbackBase.overrides.map((entry) => {
       const target = over.find((candidate) => candidate.slotId === entry.templateElementId);
-      return target ? { ...entry, text: condenseTextToCharBudget(entry.text, target.targetMaxChars, target.targetMinChars) } : entry;
+      const slot = slotById.get(entry.templateElementId);
+      return target && slot ? { ...entry, text: condenseSectionToFrame(entry.text, slot) } : entry;
     }),
   };
   const validation = validatePlanAgainstSlots(condensed, set.slots, set.validateOptions);
@@ -504,6 +525,7 @@ async function runContentStage(job: ClaimedAiBookJob, state: PipelineState): Pro
         detail: issue.message,
       })),
       new Set(interiorFlowSlotIds(state.manifest).interior),
+      job.id,
     );
   } else {
     const repairTargets = state.qaReport ? repairableSlotIds(state.qaReport) : new Set<string>();
@@ -514,7 +536,7 @@ async function runContentStage(job: ClaimedAiBookJob, state: PipelineState): Pro
     if (interiorIds.some((id) => repairTargets.has(id))) interiorIds.forEach((id) => repairTargets.add(id));
     plan =
       state.contentPlan && state.qaReport && repairTargets.size > 0
-        ? await repairContent(job.concept, set, state.manuscriptPlan ?? state.contentPlan, repairFeedback(state.qaReport), repairTargets)
+        ? await repairContent(job.concept, set, state.manuscriptPlan ?? state.contentPlan, repairFeedback(state.qaReport), repairTargets, job.id)
         : await writeContent(job.concept, set);
   }
 
@@ -554,11 +576,29 @@ async function runContentStage(job: ClaimedAiBookJob, state: PipelineState): Pro
         )
       : { ok: false as const, issues: paginated.issues };
   if (!validation.ok) {
+    const repairTargets = interiorFlowRepairTargets({ manifest: state.manifest, overrides: plan.overrides });
+    // Convergence telemetry: which pages remain over/under full and what each
+    // raw section is asked to do next, so a stalled repair loop is diagnosable
+    // from the worker log without replaying the job.
+    console.info(JSON.stringify({
+      event: "ai-book-flow-repair",
+      jobId: job.id,
+      repairCount: job.repairCount,
+      maxRepairs: job.maxRepairs,
+      issues: validation.issues.map((issue) => ({ code: issue.code, pageLabel: issue.pageLabel })),
+      pages: paginationOutput.flowMetrics,
+      sections: repairTargets.map((target) => ({
+        slotId: target.slotId, pageLabel: target.pageLabel, action: target.action,
+        currentChars: target.currentChars, targetMinChars: target.targetMinChars, targetMaxChars: target.targetMaxChars,
+        currentHeight: Math.round(target.currentHeight), capacityHeight: Math.round(target.capacityHeight),
+        listLike: target.listLike ?? false,
+      })),
+    }));
     const outcome = await continueAiBook(job, {
       stage: AiBookStage.CONTENT,
       patch: {
         ...paginationOutput, contentPlan: plan, manuscriptPlan: plan, flowIssues: validation.issues,
-        flowRepairTargets: interiorFlowRepairTargets({ manifest: state.manifest, overrides: plan.overrides }),
+        flowRepairTargets: repairTargets,
       },
       repair: true,
     });

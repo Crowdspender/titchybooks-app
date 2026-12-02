@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { PAGE_LABELS, type PageLabel } from '@/lib/constants';
 import { measureTextBlock, type TextStyle } from '@/lib/pdf/text-layout';
 import {
+  condenseSectionToFrame,
   condenseTextToCharBudget,
+  flowSectionOverHeight,
   interiorFlowPages,
   interiorFlowRepairTargets,
   interiorFlowSlotIds,
@@ -301,7 +303,7 @@ describe('measured raw-section repairs', () => {
 
   it.each([false, true])('measures condensation bounds with actual font and spacing (guided: %s)', (guided) => {
     const manifest = { ...makeManifest({ guided, flowHeight: 300 }), fillAllInteriorPages: true as const };
-    if (guided) for (const page of interiorFlowPages(manifest)) Object.assign(page.flow.style, { paragraphGap: 12, firstLineIndent: 20 });
+    if (guided) for (const page of interiorFlowPages(manifest)) page.flow.style = { ...page.flow.style, paragraphGap: 12, firstLineIndent: 20 };
     const text = `${words(40)}\n${words(10, 2)}`;
     const overrides = bodies(manifest, Array(6).fill(text));
     const [target] = interiorFlowRepairTargets({ manifest, overrides });
@@ -810,5 +812,95 @@ describe('condenseTextToCharBudget', () => {
     expect(condensed.length).toBeLessThanOrEqual(50);
     expect(condensed.endsWith(' ')).toBe(false);
     expect(single.startsWith(condensed)).toBe(true);
+  });
+});
+
+describe('condenseSectionToFrame (discrete-unit list content)', () => {
+  // One vocabulary item per line: each paragraph costs lineStep + paragraphGap
+  // (39.2 + 14 = 53.2px), wider than the 39.2px fill window, so no whole-item
+  // count can land inside the window. This is the themed-daily-content trap.
+  const ITEMS = ['alma apple', 'körte pear', 'ház house', 'kert garden', 'víz water', 'tűz fire', 'fa tree', 'út road'];
+
+  function listManifest() {
+    const manifest = makeManifest({ guided: true, headings: true, headingHeight: 40 });
+    for (const page of interiorFlowPages(manifest)) {
+      page.flow.style = { ...page.flow.style, paragraphGap: 0.5, firstLineIndent: 0 };
+    }
+    const filled = { ...manifest, fillAllInteriorPages: true as const };
+    interiorFlowWindow(filled); // load the design fonts before measuring
+    const slot = interiorFlowPages(filled)[0].flow;
+    const style = styleOfSlot(slot);
+    const lineStep = style.fontSize * style.lineHeight;
+    const heightOf = (count: number) => measureTextBlock(ITEMS.slice(0, count).join('\n'), slot.box.width, style).height;
+    // Five items leave 46.2px free (>= one line, < one line + gap): the sixth
+    // item cannot start, and removing it undershoots the fill window.
+    const capacity = heightOf(5) + lineStep + 7;
+    for (const page of interiorFlowPages(filled)) page.flow.box.height = capacity;
+    return { manifest: filled, slot, style, lineStep, capacity, heightOf };
+  }
+
+  it('joins short paragraphs to land inside the window that whole-item steps skip', { timeout: 20000 }, () => {
+    const { slot, style, lineStep, capacity, heightOf } = listManifest();
+    const text = ITEMS.slice(0, 6).join('\n');
+    expect(heightOf(6)).toBeGreaterThan(capacity);
+    expect(heightOf(5) + lineStep).toBeLessThanOrEqual(capacity);
+    const fitted = condenseSectionToFrame(text, slot);
+    const height = measureTextBlock(fitted, slot.box.width, style).height;
+    expect(height).toBeLessThanOrEqual(capacity + 0.01);
+    expect(height + lineStep).toBeGreaterThan(capacity);
+    // Every word survives: the fit shaves paragraph gaps, not content.
+    expect(fitted.split(/\s+/).sort()).toEqual(text.split(/\s+/).sort());
+    expect(fitted.split('\n').length).toBeLessThan(6);
+  });
+
+  it('flags the over-height section and accepts the joined revision', { timeout: 20000 }, () => {
+    const { slot } = listManifest();
+    expect(flowSectionOverHeight(slot, ITEMS.slice(0, 6).join('\n'))).toBe(true);
+    expect(flowSectionOverHeight(slot, ITEMS.slice(0, 5).join('\n'))).toBe(false);
+    const fitted = condenseSectionToFrame(ITEMS.slice(0, 6).join('\n'), slot);
+    expect(flowSectionOverHeight(slot, fitted)).toBe(false);
+    expect(flowSectionOverHeight(slot, '')).toBe(false);
+  });
+
+  it('converges a themed per-page list manuscript deterministically', { timeout: 20000 }, () => {
+    const { manifest, slot } = listManifest();
+    const texts = Array(6).fill(ITEMS.slice(0, 6).join('\n'));
+    const overrides = bodies(manifest, texts).concat(headings(manifest, HEADINGS));
+    const before = paginatePlan({ manifest, overrides });
+    expect(before.issues.some((issue) => issue.code === 'flow-underfull')).toBe(true);
+    const fitted = texts.map((text) => condenseSectionToFrame(text, slot));
+    const after = paginatePlan({ manifest, overrides: bodies(manifest, fitted).concat(headings(manifest, HEADINGS)) });
+    expect(after.issues).toEqual([]);
+    expect(after.pages.every((page) => page.filled)).toBe(true);
+    expect(after.pages.map((page) => page.flowText)).toEqual(fitted);
+    expectNoOverflow(after, manifest);
+  });
+
+  it('marks list-like sections for prose rewriting but not narrative prose', { timeout: 20000 }, () => {
+    const { manifest } = listManifest();
+    const listTargets = interiorFlowRepairTargets({ manifest, overrides: bodies(manifest, Array(6).fill(ITEMS.slice(0, 6).join('\n'))) });
+    expect(listTargets.every((target) => target.listLike === true)).toBe(true);
+    const prose = prepareAiBookLayout(recipePin(1)).manifest;
+    const proseTargets = interiorFlowRepairTargets({ manifest: prose, overrides: bodies(prose, NATURAL_GUIDE_SECTIONS) });
+    expect(proseTargets.every((target) => !target.listLike)).toBe(true);
+  });
+
+  it('trims a single overlong legacy paragraph at a word boundary inside the frame', () => {
+    const manifest = makeManifest();
+    const slot = interiorFlowPages(manifest)[0].flow;
+    const source = words(20);
+    const fitted = condenseSectionToFrame(source, slot);
+    const height = measureTextBlock(fitted, slot.box.width, LEGACY_STYLE).height;
+    expect(height).toBeLessThanOrEqual(slot.box.height + 0.01);
+    expect(height + LEGACY_STYLE.fontSize * LEGACY_STYLE.lineHeight).toBeGreaterThan(slot.box.height);
+    expect(source.startsWith(fitted)).toBe(true);
+    expect(fitted.endsWith(' ')).toBe(false);
+  });
+
+  it('returns already-fitting and empty sections unchanged', () => {
+    const manifest = makeManifest();
+    const slot = interiorFlowPages(manifest)[0].flow;
+    expect(condenseSectionToFrame(fullPage(0), slot)).toBe(fullPage(0));
+    expect(condenseSectionToFrame('  ', slot)).toBe('');
   });
 });

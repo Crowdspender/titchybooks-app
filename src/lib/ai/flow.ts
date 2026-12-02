@@ -225,6 +225,13 @@ export interface FlowRepairTarget {
   targetMinChars: number;
   targetMaxChars: number;
   action: "expand" | "condense" | "keep";
+  /**
+   * Many short one-line paragraphs (vocabulary lists, steps, items). Their
+   * height advances in lineStep + paragraphGap steps, wider than the fill
+   * window, so no whole-item count can land inside it; the repair must rewrite
+   * the items as flowing prose instead of adding or removing lines.
+   */
+  listLike?: true;
 }
 
 /**
@@ -248,6 +255,9 @@ export function interiorFlowRepairTargets(input: {
     const capacityHeight = page.flow.box.height;
     const heightOf = (copy: string) => copy.trim() ? measureTextBlock(copy, page.flow.box.width, style).height : 0;
     const currentHeight = heightOf(text);
+    const paragraphs = text.split("\n").map((paragraph) => paragraph.trim()).filter(Boolean);
+    const singleLine = paragraphs.filter((paragraph) => measureTextBlock(paragraph, page.flow.box.width, style).lineCount === 1).length;
+    const listLike = paragraphs.length >= 3 && singleLine * 2 >= paragraphs.length;
     const full = currentHeight + lineStep > capacityHeight + HEIGHT_EPS;
     const action = currentHeight > capacityHeight + HEIGHT_EPS ? "condense" : text && full ? "keep" : "expand";
     let targetMinChars = text.length;
@@ -279,8 +289,22 @@ export function interiorFlowRepairTargets(input: {
       currentHeight, capacityHeight, lineStep,
       targetMinChars: Math.max(1, Math.min(5000, targetMinChars)),
       targetMaxChars: Math.max(1, Math.min(5000, targetMaxChars)), action,
+      ...(listLike ? { listLike: true as const } : {}),
     };
   });
+}
+
+/**
+ * True when a raw section's measured height exceeds its own body frame.
+ * The repair gate is height, not characters: a list-like section can fit the
+ * frame at MORE characters than a prefix probe suggests by joining short
+ * paragraphs (each join removes one paragraph gap without dropping a word).
+ * Fonts must already be loaded (interiorFlowRepairTargets does this).
+ */
+export function flowSectionOverHeight(slot: AiTemplateSlot, text: string): boolean {
+  const normalized = text.trim().replace(/\r\n?/g, "\n");
+  if (!normalized) return false;
+  return measureTextBlock(normalized, slot.box.width, styleOf(slot)).height > slot.box.height + HEIGHT_EPS;
 }
 
 interface Section {
@@ -333,6 +357,97 @@ export function condenseTextToCharBudget(text: string, maxChars: number, minChar
     if (condensed.length > maxChars || trimmed.length > condensed.length) condensed = trimmed;
   }
   return condensed;
+}
+
+/**
+ * Deterministic last-resort fit of a raw section to its MEASURED frame window
+ * (capacity - lineStep, capacity]. Unlike the character-budget condenser, this
+ * handles discrete-unit content (one vocabulary item or step per line): each
+ * paragraph costs lineStep + paragraphGap, so whole-paragraph removal steps
+ * over the window and can never land inside it. When removal undershoots, the
+ * pre-removal text is restored and adjacent paragraphs are joined with a
+ * space - every word preserved, one paragraph gap shaved per join - until the
+ * block lands inside the window. A word-boundary cut is the final fallback
+ * only when joins cannot reach it. The paginator still decides acceptance;
+ * this only guarantees the repair loop converges for structurally complex
+ * prompts instead of oscillating expand/condense until the budget runs out.
+ */
+export function condenseSectionToFrame(text: string, slot: AiTemplateSlot): string {
+  const normalized = text.trim().replace(/\r\n?/g, "\n");
+  const style = styleOf(slot);
+  const capacity = slot.box.height;
+  const lineStep = style.fontSize * style.lineHeight;
+  const gapPx = style.typographyVersion ? (style.paragraphGap ?? 0) * style.fontSize : 0;
+  const heightOf = (paragraphs: string[]) =>
+    paragraphs.length === 0 ? 0 : measureTextBlock(paragraphs.join("\n"), slot.box.width, style).height;
+  const inWindow = (height: number) => height <= capacity + HEIGHT_EPS && height + lineStep > capacity + HEIGHT_EPS;
+  let paragraphs = normalized.split("\n").map((paragraph) => paragraph.trim()).filter(Boolean);
+  if (heightOf(paragraphs) <= capacity + HEIGHT_EPS) return paragraphs.join("\n");
+
+  /** Longest word-boundary prefix of one paragraph that fits the frame. */
+  const trimToFrame = (source: string): string => {
+    let low = 0;
+    let high = source.length;
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+      if (heightOf([source.slice(0, middle)]) <= capacity + HEIGHT_EPS) low = middle;
+      else high = middle - 1;
+    }
+    const slice = source.slice(0, low);
+    const cut = slice.lastIndexOf(" ");
+    return (cut > 0 ? slice.slice(0, cut) : slice).trimEnd();
+  };
+
+  // Remove the shortest whole paragraph that clears the excess, mirroring the
+  // sentence-level condenser so the result lands as close to the cap as whole
+  // units allow. Keep the pre-removal state for the join pass below.
+  let beforeRemoval: string[] | null = null;
+  while (paragraphs.length > 1 && heightOf(paragraphs) > capacity + HEIGHT_EPS) {
+    const total = heightOf(paragraphs);
+    const excess = total - capacity;
+    let shortestSufficient: { index: number; drop: number } | null = null;
+    let largest: { index: number; drop: number } | null = null;
+    for (let index = 0; index < paragraphs.length; index++) {
+      const drop = total - heightOf(paragraphs.filter((_, i) => i !== index));
+      if (drop >= excess - HEIGHT_EPS && (!shortestSufficient || drop < shortestSufficient.drop)) shortestSufficient = { index, drop };
+      if (!largest || drop > largest.drop) largest = { index, drop };
+    }
+    const pick = shortestSufficient ?? largest;
+    if (!pick) break;
+    beforeRemoval = paragraphs;
+    paragraphs = paragraphs.filter((_, i) => i !== pick.index);
+  }
+  let height = heightOf(paragraphs);
+  if (height > capacity + HEIGHT_EPS) return trimToFrame(paragraphs[0] ?? normalized);
+  if (inWindow(height)) return paragraphs.join("\n");
+
+  // Whole-unit removal undershot the window: restore the over-cap state and
+  // shave paragraph gaps instead of words. Each join removes one gap (and
+  // possibly a wrapped line), the smallest steps available, so the block can
+  // land inside the window that whole-item steps skipped over.
+  if (beforeRemoval && gapPx > HEIGHT_EPS) {
+    let merged = [...beforeRemoval];
+    while (heightOf(merged) > capacity + HEIGHT_EPS) {
+      let best: { next: string[]; drop: number } | null = null;
+      for (let index = 0; index + 1 < merged.length; index++) {
+        const next = [...merged.slice(0, index), `${merged[index]} ${merged[index + 1]}`, ...merged.slice(index + 2)];
+        const drop = heightOf(merged) - heightOf(next);
+        if (drop > HEIGHT_EPS && (!best || drop < best.drop)) best = { next, drop };
+      }
+      if (!best) break;
+      merged = best.next;
+    }
+    const mergedHeight = heightOf(merged);
+    if (inWindow(mergedHeight)) return merged.join("\n");
+    if (mergedHeight <= capacity + HEIGHT_EPS && mergedHeight > height) {
+      paragraphs = merged;
+      height = mergedHeight;
+    }
+  }
+  // Still underfull (joins exhausted or legacy zero-gap styles): return the
+  // closest fitting text. The paginator reports the gap and the next repair
+  // expands; never pad or repeat content here.
+  return paragraphs.join("\n");
 }
 
 /** Map soft-wrapped lines back to source offsets without inventing newlines or spaces. */

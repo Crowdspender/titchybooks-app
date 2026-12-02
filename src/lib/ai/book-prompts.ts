@@ -12,7 +12,7 @@ import type { FlowRepairTarget, FlowWindow } from "./flow";
  * while this contract produces a complete, validated book plan with no user in
  * the loop. Sharing page-role constants is fine; sharing prompt text is not.
  */
-export const AUTONOMOUS_PROMPT_VERSION = "ai-book-v8-measured-repairs";
+export const AUTONOMOUS_PROMPT_VERSION = "ai-book-v9-structured-sections";
 
 export interface PromptSlot {
   id: string;
@@ -91,8 +91,10 @@ Rules:
 - Respect fixed-slot character ranges (cover, heading, closing). Interior flow-body ranges are estimates, not limits: their combined manuscript target takes precedence. Keep each body chunk nonempty and at most 5000 characters.
 - Interior body pages are one continuous narrative in reading order. The pipeline repaginates body text so every page fills completely before the story continues on the next page, so per-page body lengths are guides only: write enough finished copy to reach the book-level character target when one is given.
 - Headings are short section titles in reading order, not page breaks. The fixed heading slot is a running head; sections starting mid-page receive an inline heading. A section may continue on later pages. Keep the narrative voice and characters continuous across page boundaries.
+- If the request assigns specific content to each interior page (days, steps, lessons, themes), write exactly one section per interior page in reading order, put that page's title in its heading slot, and size each section to its own slot's line estimate below. Do not merge two requested pages into one section or spill one requested page across two pages.
+- Write list-like material (vocabulary, items, facts, examples) as flowing sentences inside full paragraphs, for example "Alma means apple, and körte means pear." Never put one item per line: every newline starts a new paragraph and spends extra vertical space, so item-per-line lists overflow the page even when they look short.
 - Write real, finished copy. Never use placeholders, TODOs, lorem ipsum, or template example text.
-- Keep the same voice and characters across pages; do not repeat a paragraph on two pages.
+- Keep the same voice and characters across pages; do not repeat a paragraph on two pages unless the request explicitly asks for a recurring short label or line.
 - Use only Latin / Latin-extended letters, digits and common punctuation. Do not emit emoji, CJK, Cyrillic, or other scripts.
 - Choose one listed palette id to suit the book's mood. These books are printed on home inkjet/laser printers: backgrounds, covers, accents, and branding must be light, low-saturation pastels, with dark legible text. Never request deep/saturated fills, heavy ink coverage, or arbitrary hex colors. The pipeline applies and validates the qualified palette.
 ${PRINT_PALETTES.map((palette) => `  - ${palette.id}: ${palette.mood}`).join("\n")}
@@ -128,6 +130,7 @@ Rules:
 - Keep the accepted voice and story progression. Never emit arbitrary colors or deep/saturated fills; all backgrounds, covers, accents, and branding use the qualified home-printer pastel palette.
 - Respect fixed-slot character ranges. Interior flow-body ranges are estimates, not limits; meet the combined revised manuscript target and keep each chunk at most 5000 characters. Use no placeholders and only Latin / Latin-extended characters. Use single newlines for real paragraph breaks, never manual line wrapping or blank-line padding.
 - If measured raw-section targets are provided, follow them before any aggregate character or gap estimate. Expand only short sections, condense overlong sections, and return already-full sections unchanged. Character targets are approximate: preserve complete sentences, facts, voice, and the ending; do not take a prefix or cut off copy to hit a number. Keep valid headings unchanged. The six balanced sections must each occupy their last usable body line without overflow. The paginator still validates all pages.
+- Write list-like material (vocabulary, items, steps) as flowing sentences inside full paragraphs, never one item per line: each newline spends a paragraph gap, so whole-line steps cannot land inside the measured fill window. When a section is flagged as a list of short lines, rewrite its items as prose keeping every item and fact.
 - "flow-underfull" means a page has measured room left, even if a heading or paragraph boundary forced a break. Without measured raw-section targets, use the following guidance: Expand or rebalance the sections BEFORE the reported gaps, not just the ending; shorten headings if needed, keeping each with its first body line. Use any stated character deficit when more copy is needed. If "flow-overflow" is also reported, rebalance into the gaps first and condense remaining excess instead of increasing total length. With overflow alone, condense without cutting facts. Interior per-slot maxima are guides, not page breaks. Never repeat a paragraph, running head, or inline heading to add length.`;
 }
 
@@ -158,10 +161,10 @@ These measure original sections, not their current paginated destinations. Rebal
 ${sections.map((section) => {
     const deltaMin = Math.max(0, section.action === "expand" ? section.targetMinChars - section.currentChars : section.currentChars - section.targetMaxChars);
     const deltaMax = Math.max(deltaMin, section.action === "expand" ? section.targetMaxChars - section.currentChars : section.currentChars - section.targetMinChars);
-    return `- ${section.pageLabel} "${section.slotId}": ${section.currentChars} characters, ${Math.round(section.currentHeight)}/${Math.round(section.capacityHeight)}px measured; ${section.action.toUpperCase()}${section.action === "keep" ? " unchanged" : ` by roughly ${deltaMin}-${deltaMax} characters; aim for ${section.targetMinChars}-${section.targetMaxChars} characters${section.action === "condense" ? `; the server rejects any revision of this section longer than ${section.targetMaxChars} characters` : ""}`}. Body height must be greater than ${Math.round(section.capacityHeight - section.lineStep)}px and at most ${Math.round(section.capacityHeight)}px (about ${Math.floor(section.capacityHeight / section.lineStep)} naturally wrapped lines).`;
+    return `- ${section.pageLabel} "${section.slotId}": ${section.currentChars} characters, ${Math.round(section.currentHeight)}/${Math.round(section.capacityHeight)}px measured; ${section.action.toUpperCase()}${section.action === "keep" ? " unchanged" : ` by roughly ${deltaMin}-${deltaMax} characters; aim for ${section.targetMinChars}-${section.targetMaxChars} characters${section.action === "condense" ? `; the server rejects any revision whose measured height exceeds this frame (about ${section.targetMaxChars} characters)` : ""}`}. Body height must be greater than ${Math.round(section.capacityHeight - section.lineStep)}px and at most ${Math.round(section.capacityHeight)}px (about ${Math.floor(section.capacityHeight / section.lineStep)} naturally wrapped lines).${section.listLike ? " This section is a list of short lines whose whole-line steps skip over the fill window: rewrite its items as flowing sentences in one or two paragraphs, keeping every item and fact, so the text can fill the frame exactly." : ""}`;
   }).join("\n")}
 Unchanged interior bodies: ${input.unchangedBodyChars ?? 0} characters preserved by the server; do not resend them.
-Combined revised body estimate: ${sections.reduce((sum, section) => sum + section.targetMinChars, input.unchangedBodyChars ?? 0)}-${sections.reduce((sum, section) => sum + section.targetMaxChars, input.unchangedBodyChars ?? 0)} characters including those unchanged bodies. This replaces the initial book-level target; the aggregate is an estimate, but each CONDENSE section's maximum is a hard server limit.
+Combined revised body estimate: ${sections.reduce((sum, section) => sum + section.targetMinChars, input.unchangedBodyChars ?? 0)}-${sections.reduce((sum, section) => sum + section.targetMaxChars, input.unchangedBodyChars ?? 0)} characters including those unchanged bodies. This replaces the initial book-level target; the aggregate is an estimate, but each CONDENSE section's frame height is a hard server limit.
 `;
   return `Book request: "${input.concept}"
 Current title: ${JSON.stringify(input.title)}

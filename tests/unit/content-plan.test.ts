@@ -83,10 +83,31 @@ describe('content plan contract', () => {
     expect(prompt).toContain('greater than 688px and at most 730px');
     expect(prompt).toContain('Combined revised body estimate: 1980-2062');
     expect(prompt).toContain('not their current paginated destinations');
-    expect(prompt).toContain('the server rejects any revision of this section longer than 710 characters');
-    expect(prompt).toContain("each CONDENSE section's maximum is a hard server limit");
+    expect(prompt).toContain('the server rejects any revision whose measured height exceeds this frame (about 710 characters)');
+    expect(prompt).toContain("each CONDENSE section's frame height is a hard server limit");
     expect(prompt).not.toContain('"outside"');
     expect(bookRepairSystemPrompt()).toContain('do not take a prefix or cut off copy');
+  });
+
+  it('teaches per-page structure and prose lists before initial generation', () => {
+    const prompt = bookPlanSystemPrompt();
+    expect(prompt).toContain('exactly one section per interior page in reading order');
+    expect(prompt).toContain('Never put one item per line');
+    expect(prompt).toContain('unless the request explicitly asks for a recurring short label or line');
+    expect(bookRepairSystemPrompt()).toContain('never one item per line');
+  });
+
+  it('asks list-like sections to rewrite items as prose so whole-line steps can hit the fill window', () => {
+    const slot: PromptSlot = { id: 'list', pageLabel: 'PAGE_2', role: 'body', purpose: 'Narrative', minChars: 40, maxChars: 704, fontFamily: 'Arial', fontSize: 28, boxWidth: 580, boxHeight: 730, lineStep: 42, flow: true };
+    const prompt = bookRepairUserPrompt({
+      concept: 'Hungarian words a day', title: 'Hungarian words a day', slots: [slot],
+      accepted: [], feedback: [{ slotId: 'list', pageLabel: 'PAGE_7', code: 'flow-overflow', detail: 'Text remains after page 7.' }],
+      sectionTargets: [
+        { slotId: 'list', pageLabel: 'PAGE_2', capacityHeight: 730, lineStep: 42, currentChars: 900, currentHeight: 924, targetMinChars: 665, targetMaxChars: 710, action: 'condense', listLike: true },
+      ],
+    });
+    expect(prompt).toContain('This section is a list of short lines whose whole-line steps skip over the fill window');
+    expect(prompt).toContain('keeping every item and fact');
   });
 
   it('does not add balanced-section directives to a fixed-slot-only repair', () => {
