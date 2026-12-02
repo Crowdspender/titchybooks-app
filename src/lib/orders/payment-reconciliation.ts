@@ -61,8 +61,8 @@ export async function importLegacyPaymentAttempt(orderId: string, context?: Prov
 /** Manual settlement must not leave a payable Checkout session behind. Close an
  * open unpaid session first; a started/completed payment must be reconciled, and
  * a held order is left for the lifecycle guard to reject without provider writes.
- * All provider I/O happens here, outside the settlement transaction.
- */
+ * Provider discovery/expiry stays outside the settlement transaction; confirmed
+ * expiry is then persisted under the order lock for the final lifecycle fence. */
 export async function closeCheckoutSessionForManualSettlement(orderId: string): Promise<void> {
   const order = await prisma.order.findUnique({ where: { id: orderId },
     select: { id: true, origin: true, status: true, paymentHold: true, stripeSessionId: true, currency: true } });
@@ -76,6 +76,18 @@ export async function closeCheckoutSessionForManualSettlement(orderId: string): 
     try { await expireCheckoutSession(session.id); }
     catch { throw new PaymentReviewRequired('The checkout session changed while closing it. Reconcile the payment before recording a manual settlement.'); }
   }
+  await prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${orderId} FOR UPDATE`;
+    const current = await tx.order.findUniqueOrThrow({ where: { id: orderId },
+      select: { status: true, paymentHold: true, stripeSessionId: true } });
+    // A replacement published while the provider call was in flight remains
+    // payable and must make the final manual-settlement fence fail.
+    if (current.stripeSessionId !== session.id || current.status !== 'PENDING_PAYMENT' || current.paymentHold) return;
+    await tx.paymentAttempt.updateMany({ where: { orderId, sessionId: session.id, status: 'OPEN' }, data: { status: 'EXPIRED' } });
+    await tx.order.update({ where: { id: orderId }, data: {
+      stripeSessionId: null, paymentState: 'FAILED', paymentRevision: { increment: 1 },
+    } });
+  });
 }
 
 /** An event is a wake-up/reference hint, not a payment balance. Compare only
@@ -222,7 +234,10 @@ export async function recordAdminReconciliation(orderId: string, operatorId: str
     // publish transaction; never overwrite a committed outcome with FAILED.
     const stored = await client.paymentEvent.findUnique({ where: { id: event.id } });
     if (!stored || stored.status === 'RECEIVED' || stored.status === 'FAILED') {
-      await client.paymentEvent.update({ where: { id: event.id }, data: { status: 'FAILED', processedAt: new Date(), outcome: 'CANONICAL_RECONCILIATION_FAILED' } });
+      // Re-evaluate the status under the row lock. An ambiguous COMMIT may have
+      // completed after the read; PROCESSED/REVIEW outcomes are terminal here.
+      await client.paymentEvent.updateMany({ where: { id: event.id, status: { in: ['RECEIVED', 'FAILED'] } },
+        data: { status: 'FAILED', processedAt: new Date(), outcome: 'CANONICAL_RECONCILIATION_FAILED' } });
     }
     throw error;
   }

@@ -88,9 +88,11 @@ export async function readCanonicalAttempt(attempt: PaymentAttempt, context: Pro
   proof.livemode = session.livemode;
   proof.currency = session.currency?.toUpperCase() ?? '';
   proof.amountMinor = session.amount_total ?? -1;
+  const adjustmentFree = session.total_details == null ||
+    (session.total_details.amount_discount === 0 && session.total_details.amount_tax === 0 &&
+      (session.total_details.amount_shipping == null || session.total_details.amount_shipping === 0));
   if (session.amount_subtotal !== session.amount_total || session.automatic_tax?.enabled || session.adaptive_pricing?.enabled ||
-      session.total_details?.amount_discount !== 0 || session.total_details?.amount_tax !== 0 ||
-      session.total_details?.amount_shipping !== 0) reasons.push('session-adjustment-mismatch');
+      !adjustmentFree) reasons.push('session-adjustment-mismatch');
   const intentId = providerId(session.payment_intent);
   if (attempt.paymentIntentId && intentId !== attempt.paymentIntentId) reasons.push('payment-reference-changed');
   proof.paymentIntentId = intentId;
@@ -154,6 +156,15 @@ export async function readCanonicalAttempt(attempt: PaymentAttempt, context: Pro
     const current = await client.charges.retrieve(charge.id);
     if ((current.amount_refunded !== refunded && current.amount_refunded !== refunded + pendingRefunded) ||
         current.amount_captured !== charge.amount_captured || current.disputed !== charge.disputed) throw new ProviderSnapshotChanged();
+  }
+  // A pending refund can become succeeded without changing amount_refunded. Read
+  // every refund once more so a status transition cannot leave stale proof.
+  for (const refund of proof.refunds) {
+    const fresh = await client.refunds.retrieve(refund.id);
+    if (fresh.id !== refund.id || providerId(fresh.charge) !== refund.chargeId ||
+        providerId(fresh.payment_intent) !== intentId || fresh.amount !== refund.amountMinor ||
+        fresh.currency.toUpperCase() !== refund.currency ||
+        (fresh.status ?? 'unknown') !== refund.status) throw new ProviderSnapshotChanged();
   }
   if (providerId(intent.latest_charge) && !chargeIds.has(providerId(intent.latest_charge)!)) reasons.push('missing-latest-charge');
   if (captured !== intent.amount_received) reasons.push('capture-total-mismatch');

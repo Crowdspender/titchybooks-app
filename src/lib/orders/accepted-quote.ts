@@ -1,4 +1,4 @@
-import { Prisma } from "@prisma/client";
+import { Prisma, type OrderOrigin } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { createOrderInputSchema } from "@/lib/pricing/schema";
 import { assertOfferPolicy, digest, OfferReviewRequired, verifyOffer } from "@/lib/pricing/offer";
@@ -14,16 +14,28 @@ export class OrderEligibilityError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 export type AcceptedOrderRequest = ReturnType<typeof createOrderInputSchema.parse>;
+type ReplayReader = { order: Pick<Prisma.TransactionClient['order'], 'findUnique' | 'findMany'> };
+function assertLegacyReplay(existing: { origin: OrderOrigin; requestDigest: string | null } | null, requestDigests: string[]) {
+  if (existing && (!isLegacyPrintOrder(existing) || !requestDigests.includes(existing.requestDigest ?? ''))) throw new OrderRequestConflict();
+}
+async function legacyCaseInsensitiveReplay(db: ReplayReader, userId: string, requestKey: string, requestDigests: string[]) {
+  const matches = await db.order.findMany({ where: { userId, requestKey: { equals: requestKey, mode: 'insensitive' } }, take: 2 });
+  if (matches.length > 1) throw new OrderRequestConflict();
+  const existing = matches[0] ?? null;
+  assertLegacyReplay(existing, requestDigests);
+  return existing;
+}
 
 export async function findOrderReplay(userId: string, request: AcceptedOrderRequest) {
   const { requestKey, ...payload } = request;
   const { offerToken, acceptTerms, ...inputs } = payload;
-  const existing = await prisma.order.findUnique({ where: { userId_requestKey: { userId, requestKey } } });
-  if (existing && (!isLegacyPrintOrder(existing) || ![
+  const requestDigests = [
     digest({ origin: LEGACY_PRINT_ORIGIN, inputs, offerToken, acceptTerms }),
     digest({ inputs, offerToken, acceptTerms }),
-  ].includes(existing.requestDigest ?? ""))) throw new OrderRequestConflict();
-  return existing;
+  ];
+  const existing = await prisma.order.findUnique({ where: { userId_requestKey: { userId, requestKey } } });
+  if (existing) { assertLegacyReplay(existing, requestDigests); return existing; }
+  return legacyCaseInsensitiveReplay(prisma, userId, requestKey, requestDigests);
 }
 
 export async function acceptOrderQuote(userId: string, request: AcceptedOrderRequest) {
@@ -35,7 +47,8 @@ export async function acceptOrderQuote(userId: string, request: AcceptedOrderReq
     // Serialize same user/key before checking expiry. A replay recovers an accepted
     // order even after its preview expires; it never issues another payment session.
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(741004, hashtext(${`${userId}:${requestKey}`}))`;
-    const existing = await tx.order.findUnique({ where: { userId_requestKey: { userId, requestKey } } });
+    const exact = await tx.order.findUnique({ where: { userId_requestKey: { userId, requestKey } } });
+    const existing = exact ?? await legacyCaseInsensitiveReplay(tx, userId, requestKey, [requestDigest, historicalDigest]);
     if (existing) {
       if (!isLegacyPrintOrder(existing) || ![requestDigest, historicalDigest].includes(existing.requestDigest ?? "")) throw new OrderRequestConflict();
       return { order: existing, created: false, title: "" };

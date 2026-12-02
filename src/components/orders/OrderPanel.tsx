@@ -139,6 +139,53 @@ export default function OrderPanel({
     const debounceTimer = useRef<number | null>(null);
     const requestId = useRef(0);
 
+    // Recovery is scoped to the current submission. A prop change must load
+    // that submission's retained request before retry or discard is offered.
+    useEffect(() => {
+        let cancelled = false;
+        pendingRequest.current = null;
+        queueMicrotask(() => {
+            if (!cancelled) setPendingReady(false);
+        });
+        try {
+            const storedRequest = window.sessionStorage.getItem(
+                pendingStorageKey,
+            );
+            if (storedRequest) {
+                const parsed = createOrderInputSchema.safeParse(
+                    JSON.parse(storedRequest),
+                );
+                if (
+                    !parsed.success ||
+                    parsed.data.submissionId !== submission.id
+                ) {
+                    throw new Error();
+                }
+                queueMicrotask(() => {
+                    if (cancelled) return;
+                    pendingRequest.current = parsed.data;
+                    setPendingReady(true);
+                    setUncertain(true);
+                });
+            } else {
+                queueMicrotask(() => {
+                    if (!cancelled) setUncertain(false);
+                });
+            }
+        } catch {
+            queueMicrotask(() => {
+                if (cancelled) return;
+                toast.error(
+                    "Order-request storage is unavailable or unreadable. Check your orders before ordering again.",
+                );
+                setUncertain(true);
+            });
+        }
+        return () => {
+            cancelled = true;
+        };
+    }, [pendingStorageKey, submission.id]);
+
     // Load public pricing meta + last-used zone once.
     useEffect(() => {
         // Read stored preferences synchronously: the persist effects below
@@ -155,34 +202,6 @@ export default function OrderPanel({
             });
         } catch {
             /* Optional preference; it must not prevent pending-request recovery. */
-        }
-        try {
-            const storedRequest = window.sessionStorage.getItem(
-                pendingStorageKey,
-            );
-            if (storedRequest) {
-                const parsed = createOrderInputSchema.safeParse(
-                    JSON.parse(storedRequest),
-                );
-                if (
-                    !parsed.success ||
-                    parsed.data.submissionId !== submission.id
-                ) {
-                    throw new Error();
-                }
-                queueMicrotask(() => {
-                    pendingRequest.current = parsed.data;
-                    setPendingReady(true);
-                    setUncertain(true);
-                });
-            }
-        } catch {
-            queueMicrotask(() => {
-                toast.error(
-                    "Order-request storage is unavailable or unreadable. Check your orders before ordering again.",
-                );
-                setUncertain(true);
-            });
         }
 
         let cancelled = false;
@@ -434,7 +453,7 @@ export default function OrderPanel({
                 if (
                     data.code === "OFFER_REVIEW_REQUIRED" ||
                     data.code === "MANUAL_QUOTE_REQUIRED" ||
-                    data.code === "REQUEST_KEY_CONFLICT" || res.status === 400
+                    res.status === 400
                 ) {
                     window.sessionStorage.removeItem(pendingStorageKey);
                     pendingRequest.current = null;

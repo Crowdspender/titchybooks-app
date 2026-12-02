@@ -50,6 +50,18 @@ export async function applyOrderLifecycle(
     return { ok: false, reason: "payment-review", status: current.status };
   }
   const settling = requested === "PAID" && current.status === "PENDING_PAYMENT";
+  if (settling && command.source === "admin" && update?.manualSettlement) {
+    // Closure and settlement are separate transactions. Under this same order
+    // lock, reject a replacement session or provider request that started in
+    // between them; an unstarted PREPARED attempt is harmless and fenced later.
+    const activeAttempt = current.stripeSessionId ? true : await tx.paymentAttempt.findFirst({
+      where: { orderId, OR: [
+        { status: { in: ['OPEN', 'PROCESSING', 'SUCCEEDED', 'REVIEW', 'AMBIGUOUS'] } },
+        { sessionId: null, requestStartedAt: { not: null }, status: { notIn: ['EXPIRED', 'FAILED'] } },
+      ] }, select: { id: true },
+    });
+    if (activeAttempt) return { ok: false, reason: "payment-review", status: current.status };
+  }
   const data: Prisma.OrderUpdateInput = {};
   if (settling) {
     data.status = "PAID";
