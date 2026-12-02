@@ -9,24 +9,33 @@
 - [render-worker.ts](file://src/workers/render-worker.ts)
 - [books route.ts](file://src/app/api/ai/books/route.ts)
 - [book status route.ts](file://src/app/api/ai/books/[id]/route.ts)
+- [cancel route.ts](file://src/app/api/ai/books/[id]/cancel/route.ts)
 - [ai-book-job.ts](file://src/lib/ai/ai-book-job.ts)
+- [job-status.ts](file://src/lib/ai/job-status.ts)
 - [pipeline.ts](file://src/lib/ai/pipeline.ts)
 - [content-plan.ts](file://src/lib/ai/content-plan.ts)
 - [composer.ts](file://src/lib/ai/composer.ts)
 - [qa.ts](file://src/lib/ai/qa.ts)
+- [book-contract.ts](file://src/lib/ai/book-contract.ts)
+- [book-prompts.ts](file://src/lib/ai/book-prompts.ts)
+- [template-readiness.ts](file://src/lib/ai/template-readiness.ts)
+- [flow.ts](file://src/lib/ai/flow.ts)
+- [render-job.ts](file://src/lib/pdf/render-job.ts)
 - [ai-create page.tsx](file://src/app/(protected)/create/ai/page.tsx)
+- [AiBookJobs.tsx](file://src/components/dashboard/AiBookJobs.tsx)
+- [drain.yml](file://.github/workflows/drain.yml)
 - [ai-book-pipeline.test.ts](file://tests/integration/ai-book-pipeline.test.ts)
+- [flow.test.ts](file://tests/unit/flow.test.ts)
 </cite>
 
 ## Update Summary
 **Changes Made**
-- Enhanced lease-fencing mechanism with Prisma transaction support for improved concurrency safety
-- Added new error classes `AiBookTerminalError` and `LeaseLostError` for better error classification
-- Implemented transaction-scoped QA approval workflow to prevent stale worker approvals
-- Added defensive programming in COMPOSE stage with lazy slot reloading
-- Expanded integration test coverage for lease loss scenarios and P2025 error mapping
-- **New**: Enhanced AI book creation UI with improved worker status tracking, distinguishing between QUEUED and PROCESSING states
-- **New**: Added stale worker detection with visual feedback when background workers are not running
+- Enhanced page-fit convergence logic with improved flow pagination and repair targeting
+- Added new deterministic text condensation capabilities via condenseTextToCharBudget function
+- Improved content moderation filtering to reduce false positives for factual content
+- Refined prompt system with better server limit communication through measured repair targets
+- Enhanced flow repair target calculation for balanced section expansion and condensation
+- Updated QA moderation to exclude non-graphic violence flags from policy rejections
 
 ## Table of Contents
 1. [Introduction](#introduction)
@@ -40,7 +49,7 @@
 9. [Conclusion](#conclusion)
 
 ## Introduction
-This document explains the AI book generation system that powers autonomous creation of small printed booklets. The system accepts a user concept, selects or validates a template, generates structured content via an LLM, composes a submission instance, renders it to PDF, and runs automated quality checks before approving the result. It is built on Next.js with Prisma for persistence, OpenAI for text generation and moderation, and background workers for long-running jobs.
+This document explains the AI book generation system that powers autonomous creation of small printed booklets. The system accepts a user concept, selects or validates a template, generates structured content via an LLM, composes a submission instance, renders it to dual artifacts (print sheets and reading-order PDFs), and runs automated quality checks before approving the result. It is built on Next.js with Prisma for persistence, OpenAI for text generation and moderation, and background workers for long-running jobs.
 
 The repository also includes a visual editor, order management, pricing configuration, asset storage, and admin features, but this document focuses specifically on the AI book pipeline and its supporting components.
 
@@ -50,83 +59,118 @@ The repository also includes a visual editor, order management, pricing configur
 ## Project Structure
 At a high level, the AI book feature spans API routes, worker processes, domain libraries, database models, and an enhanced UI:
 
-- API layer exposes endpoints to start and poll AI book jobs.
+- API layer exposes endpoints to start, poll, and cancel AI book jobs.
 - Worker processes claim and execute jobs from the database.
 - Domain libraries implement job leasing, pipeline orchestration, content planning, composition, and QA.
 - Database schema defines users, submissions, templates, orders, render jobs, and AI book jobs.
-- Enhanced UI provides real-time status tracking with worker state awareness.
+- Enhanced UI provides real-time status tracking with worker state awareness and cancellation controls.
 
 ```mermaid
 graph TB
 Client["Client App"] --> BooksAPI["POST /api/ai/books"]
 Client --> StatusAPI["GET /api/ai/books/:id"]
+Client --> CancelAPI["POST /api/ai/books/:id/cancel"]
 BooksAPI --> JobLib["ai-book-job.ts"]
 JobLib --> DB[("PostgreSQL")]
 Worker["ai-book-worker.ts"] --> Pipeline["pipeline.ts"]
 Pipeline --> JobLib
 Pipeline --> Composer["composer.ts"]
 Pipeline --> ContentPlan["content-plan.ts"]
+Pipeline --> Flow["flow.ts"]
 Pipeline --> QA["qa.ts"]
 Pipeline --> RenderJob["Render queue (external)"]
 RenderJob --> DB
 UI["AI Create UI"] --> StatusAPI
+UI --> CancelAPI
 UI --> WorkerStatus["Worker State Detection"]
+Dashboard["Dashboard UI"] --> StatusAPI
+Dashboard --> CancelAPI
 ```
 
 **Diagram sources**
 - [books route.ts:1-53](file://src/app/api/ai/books/route.ts#L1-L53)
 - [book status route.ts:1-36](file://src/app/api/ai/books/[id]/route.ts#L1-L36)
-- [ai-book-job.ts:1-186](file://src/lib/ai/ai-book-job.ts#L1-L186)
-- [pipeline.ts:1-371](file://src/lib/ai/pipeline.ts#L1-L371)
+- [cancel route.ts:1-42](file://src/app/api/ai/books/[id]/cancel/route.ts#L1-L42)
+- [ai-book-job.ts:1-519](file://src/lib/ai/ai-book-job.ts#L1-L519)
+- [pipeline.ts:1-964](file://src/lib/ai/pipeline.ts#L1-L964)
+- [flow.ts:1-562](file://src/lib/ai/flow.ts#L1-L562)
 - [ai-create page.tsx:1-386](file://src/app/(protected)/create/ai/page.tsx#L1-L386)
+- [AiBookJobs.tsx:1-243](file://src/components/dashboard/AiBookJobs.tsx#L1-L243)
 
 **Section sources**
 - [package.json:1-63](file://package.json#L1-L63)
 - [schema.prisma:1-275](file://prisma/schema.prisma#L1-L275)
 
 ## Core Components
-- Autonomous job lifecycle: enqueueing, claiming with leases, heartbeat, stage advancement, completion, and failure with retry backoff.
+- Autonomous job lifecycle: enqueueing, claiming with leases, heartbeat, stage advancement, completion, failure, and cancellation with retry backoff.
 - Multi-stage pipeline: CONCEPT, CONTENT, COMPOSE, RENDER, QA.
 - Template-aware content generation: resolves approved templates, extracts editable text slots, validates LLM output, and builds per-page overrides.
 - Automated QA: structural checks, text fit estimation, image DPI validation, and content moderation.
 - Background workers: separate processes for AI book processing and PDF rendering.
 - **Enhanced UI**: Real-time status tracking with worker state detection and stale worker warnings.
+- **New**: Owner-scoped job cancellation with two-step confirmation workflow.
+- **New**: Dual-artifact rendering supporting both print sheets (pdfS3Key) and reading-order PDFs (readingPdfS3Key).
+- **New**: Contract validation ensuring text-only generation with character support validation.
+- **New**: Prompt management system with versioned prompts and repair-focused content generation.
+- **New**: Template readiness checking for AI-ready template validation.
+- **New**: Separate failure and repair budgets with independent budget tracking.
+- **New**: Resumable per-stage output processing with stageOutput persistence.
+- **Updated**: Enhanced page-fit convergence logic with deterministic text condensation and improved flow repair targeting.
 
 Key responsibilities by file:
-- ai-book-job.ts: job model helpers, enhanced lease fencing with Prisma transactions, retries, and progress persistence.
-- pipeline.ts: orchestrates stages, integrates with LLMs, submission store, and render queue with improved error handling.
+- ai-book-job.ts: job model helpers, enhanced lease fencing with Prisma transactions, retries, progress persistence, separate failure/repair budgets, and cancellation logic.
+- job-status.ts: phase derivation with cancellation detection using AI_BOOK_CANCELLED_PREFIX.
+- pipeline.ts: orchestrates stages, integrates with LLMs, submission store, and render queue with improved error handling and dual-artifact support.
 - content-plan.ts: Zod schema and parser for LLM-generated content plans.
 - composer.ts: server-side validation and mapping of content plans into page-scoped overrides with defensive programming.
-- qa.ts: automated checklist including moderation and layout heuristics.
+- qa.ts: automated checklist including moderation and layout heuristics with improved false positive filtering.
+- book-contract.ts: shared "what counts as a finished book" contract with text-only generation validation.
+- book-prompts.ts: prompt builders for autonomous book generation with versioned prompts and repair functionality.
+- template-readiness.ts: single definition of AI-ready template validation.
+- flow.ts: deterministic page-fill pagination with enhanced convergence logic and text condensation capabilities.
+- render-job.ts: dual-artifact rendering with complete artifact set validation.
 - ai-book-worker.ts: polling loop for AI book jobs.
 - render-worker.ts: polling loop for render jobs.
 - books route.ts: authenticated endpoint to start a job with rate limiting.
 - book status route.ts: authenticated endpoint to poll job status.
+- cancel route.ts: authenticated endpoint to cancel active jobs with owner scoping.
 - ai-create page.tsx: enhanced UI with worker status tracking and stale worker detection.
+- AiBookJobs.tsx: dashboard component with two-step cancellation confirmation.
 
 **Section sources**
-- [ai-book-job.ts:1-186](file://src/lib/ai/ai-book-job.ts#L1-L186)
-- [pipeline.ts:1-371](file://src/lib/ai/pipeline.ts#L1-L371)
+- [ai-book-job.ts:1-519](file://src/lib/ai/ai-book-job.ts#L1-L519)
+- [job-status.ts:1-170](file://src/lib/ai/job-status.ts#L1-L170)
+- [pipeline.ts:1-964](file://src/lib/ai/pipeline.ts#L1-L964)
 - [content-plan.ts:1-30](file://src/lib/ai/content-plan.ts#L1-L30)
 - [composer.ts:1-68](file://src/lib/ai/composer.ts#L1-L68)
-- [qa.ts:1-181](file://src/lib/ai/qa.ts#L1-L181)
+- [qa.ts:1-589](file://src/lib/ai/qa.ts#L1-L589)
+- [book-contract.ts:1-164](file://src/lib/ai/book-contract.ts#L1-L164)
+- [book-prompts.ts:1-188](file://src/lib/ai/book-prompts.ts#L1-L188)
+- [template-readiness.ts:1-58](file://src/lib/ai/template-readiness.ts#L1-L58)
+- [flow.ts:1-562](file://src/lib/ai/flow.ts#L1-L562)
+- [render-job.ts:1-141](file://src/lib/pdf/render-job.ts#L1-L141)
 - [ai-book-worker.ts:1-34](file://src/workers/ai-book-worker.ts#L1-L34)
 - [render-worker.ts:1-33](file://src/workers/render-worker.ts#L1-L33)
 - [books route.ts:1-53](file://src/app/api/ai/books/route.ts#L1-L53)
 - [book status route.ts:1-36](file://src/app/api/ai/books/[id]/route.ts#L1-L36)
+- [cancel route.ts:1-42](file://src/app/api/ai/books/[id]/cancel/route.ts#L1-L42)
 - [ai-create page.tsx:1-386](file://src/app/(protected)/create/ai/page.tsx#L1-L386)
+- [AiBookJobs.tsx:1-243](file://src/components/dashboard/AiBookJobs.tsx#L1-L243)
 
 ## Architecture Overview
-The AI book system follows a durable queue pattern backed by PostgreSQL. Clients submit concepts; the API enqueues a job and returns a job ID. Workers poll for work, claim it with a time-bound lease, and advance through stages. Each stage persists partial results so retries resume safely. Rendering is delegated to a separate render queue and worker. The enhanced UI provides real-time feedback about job status and worker availability.
+The AI book system follows a durable queue pattern backed by PostgreSQL. Clients submit concepts; the API enqueues a job and returns a job ID. Workers poll for work, claim it with a time-bound lease, and advance through stages. Each stage persists partial results so retries resume safely. Rendering is delegated to a separate render queue that produces dual artifacts (print sheets and reading-order PDFs). The enhanced UI provides real-time feedback about job status and worker availability, plus cancellation capabilities.
 
 ```mermaid
 sequenceDiagram
 participant Client as "Client"
 participant UI as "AI Create UI"
+participant Dashboard as "Dashboard UI"
 participant API as "Books API"
+participant CancelAPI as "Cancel API"
 participant DB as "PostgreSQL"
 participant Worker as "AI Book Worker"
 participant Pipeline as "Pipeline"
+participant Flow as "Flow Pagination"
 participant Render as "Render Queue"
 Client->>UI : Submit concept
 UI->>API : POST /api/ai/books {concept, templateId?}
@@ -136,12 +180,18 @@ UI->>API : Poll GET /api/ai/books/ : id
 API-->>UI : {status, stage, submissionId}
 Note over UI : Detect QUEUED vs PROCESSING states
 UI->>UI : Stale worker detection (>45s in QUEUED)
+Dashboard->>CancelAPI : POST /api/ai/books/ : id/cancel
+CancelAPI->>DB : Atomic cancellation with lease fencing
+DB-->>CancelAPI : Cancellation outcome
+CancelAPI-->>Dashboard : {cancelled : true, status : "FAILED"}
 Worker->>DB : Claim next eligible job (lease)
 Worker->>Pipeline : processAiBookJob(job)
 Pipeline->>Pipeline : CONCEPT -> CONTENT -> COMPOSE
-Pipeline->>Render : Enqueue render job
+Pipeline->>Flow : paginatePlan with convergence logic
+Flow-->>Pipeline : Paginated content with issues
+Pipeline->>Render : Enqueue render job (dual artifacts)
 Render-->>Pipeline : Poll until COMPLETED or FAILED
-Pipeline->>Pipeline : QA
+Pipeline->>Pipeline : QA with improved moderation
 alt QA passed
 Pipeline->>DB : Mark AiBookJob COMPLETED, approve Submission
 else QA failed
@@ -152,26 +202,156 @@ end
 **Diagram sources**
 - [books route.ts:1-53](file://src/app/api/ai/books/route.ts#L1-L53)
 - [book status route.ts:1-36](file://src/app/api/ai/books/[id]/route.ts#L1-L36)
-- [ai-book-job.ts:1-186](file://src/lib/ai/ai-book-job.ts#L1-L186)
-- [pipeline.ts:1-371](file://src/lib/ai/pipeline.ts#L1-L371)
+- [cancel route.ts:1-42](file://src/app/api/ai/books/[id]/cancel/route.ts#L1-L42)
+- [ai-book-job.ts:1-519](file://src/lib/ai/ai-book-job.ts#L1-L519)
+- [pipeline.ts:1-964](file://src/lib/ai/pipeline.ts#L1-L964)
+- [flow.ts:1-562](file://src/lib/ai/flow.ts#L1-L562)
 - [ai-create page.tsx:61-105](file://src/app/(protected)/create/ai/page.tsx#L61-L105)
+- [AiBookJobs.tsx:75-93](file://src/components/dashboard/AiBookJobs.tsx#L75-L93)
 
 ## Detailed Component Analysis
 
+### Enhanced Page-Fit Convergence Logic
+**Updated** The flow pagination system now includes enhanced convergence logic for better page fitting:
+- Deterministic last-resort condensation removes shortest sentences that clear excess while preserving reading order.
+- Improved repair target calculation measures raw sections independently to guide balanced repairs.
+- Text condensation at sentence boundaries ensures the repair loop converges instead of exhausting repair budgets.
+- Word-boundary fallback when whole sentences undershoot minimum character requirements.
+- Enhanced flow repair targets provide precise min/max character ranges for each section.
+
+```mermaid
+flowchart TD
+Start(["Page Fit Check"]) --> Measure["Measure raw sections independently"]
+Measure --> Analyze{"Analyze overflow/underfull"}
+Analyze --> |Overflow| Condense["Condense overlong sections<br/>at sentence boundaries"]
+Analyze --> |Underfull| Expand["Expand short sections<br/>toward capacity"]
+Analyze --> |Balanced| Accept["Accept current layout"]
+Condense --> SentenceCheck{"Whole sentences fit?"}
+SentenceCheck --> |Yes| KeepSentences["Keep complete sentences"]
+SentenceCheck --> |No| WordFallback["Fall back to word-boundary cut"]
+KeepSentences --> Validate["Validate within fill window"]
+WordFallback --> Validate
+Expand --> TargetCalc["Calculate target min/max chars"]
+TargetCalc --> Validate
+Validate --> Result["Return repair targets"]
+```
+
+**Updated** Enhanced with deterministic condensation, improved repair targeting, and better convergence guarantees
+
+**Diagram sources**
+- [flow.ts:291-336](file://src/lib/ai/flow.ts#L291-L336)
+- [flow.ts:236-284](file://src/lib/ai/flow.ts#L236-L284)
+
+**Section sources**
+- [flow.ts:1-562](file://src/lib/ai/flow.ts#L1-L562)
+
+### New Deterministic Text Condensation Capabilities
+**New** The `condenseTextToCharBudget` function provides deterministic text condensation:
+- Removes shortest sentences that clear excess while maintaining reading order.
+- Preserves complete sentences when they land inside the fill window.
+- Falls back to word-boundary cuts when whole sentences undershoot minimum requirements.
+- Never returns empty sections and maintains proper paragraph structure.
+- Integrates with the repair loop to ensure convergence without exhausting budgets.
+
+```mermaid
+flowchart TD
+Input["Text + maxChars + minChars"] --> Normalize["Normalize whitespace"]
+Normalize --> Check{"Length <= maxChars?"}
+Check --> |Yes| ReturnOriginal["Return original text"]
+Check --> |No| SplitSentences["Split into paragraphs and sentences"]
+SplitSentences --> FindShortest["Find shortest sufficient sentence"]
+FindShortest --> Remove["Remove sentence"]
+Remove --> Recheck{"Still over budget?"}
+Recheck --> |Yes| FindShortest
+Recheck --> |No| WindowCheck{"Within min/max window?"}
+WindowCheck --> |Yes| ReturnCondensed["Return condensed text"]
+WindowCheck --> |No| WordFallback["Fall back to word-boundary cut"]
+WordFallback --> ReturnCondensed
+```
+
+**New** Added deterministic text condensation with sentence-level precision
+
+**Diagram sources**
+- [flow.ts:291-336](file://src/lib/ai/flow.ts#L291-L336)
+
+**Section sources**
+- [flow.ts:291-336](file://src/lib/ai/flow.ts#L291-L336)
+
+### Improved Content Moderation Filtering
+**Updated** Content moderation filtering has been improved to reduce false positives:
+- Non-graphic violence flags (histories of war, news-style accounts) are now excluded from policy rejections.
+- Only graphic violence and other policy categories trigger rejection.
+- Bounded chunking prevents excessive API calls while maintaining comprehensive coverage.
+- Unavailable moderation services no longer block safe content approval.
+- Factual, non-graphic violence content is now correctly classified as acceptable.
+
+```mermaid
+flowchart TD
+Input["Generated texts"] --> Chunk["Split into bounded chunks"]
+Chunk --> Moderate["Call moderation API"]
+Moderate --> Analyze{"Analyze categories"}
+Analyze --> |violence only| Accept["Accept - non-graphic violence"]
+Analyze --> |other categories| Reject["Reject - policy violation"]
+Analyze --> |error| Unavailable["Mark as unavailable"]
+Accept --> Continue["Continue processing"]
+Unavailable --> Continue
+Reject --> Flag["Flag for review"]
+```
+
+**Updated** Enhanced moderation filtering to reduce false positives for factual content
+
+**Diagram sources**
+- [qa.ts:164-211](file://src/lib/ai/qa.ts#L164-L211)
+
+**Section sources**
+- [qa.ts:1-589](file://src/lib/ai/qa.ts#L1-L589)
+
+### Refined Prompt System for Server Limit Communication
+**Updated** The prompt system now provides better server limit communication:
+- Measured raw-section targets take precedence over aggregate estimates.
+- Precise character ranges guide the AI toward balanced section lengths.
+- Clear distinction between soft limits (estimates) and hard limits (server constraints).
+- Improved guidance for expanding short sections and condensing overlong ones.
+- Better communication of page-fit requirements and natural line wrapping expectations.
+
+```mermaid
+flowchart TD
+Prompt["Initial prompt"] --> Estimate["Provide aggregate estimate"]
+Estimate --> Measurement["Measure actual section capacities"]
+Measurement --> Targets["Generate precise repair targets"]
+Targets --> Guidance["Provide detailed guidance"]
+Guidance --> Repair["AI performs targeted repair"]
+Repair --> Validation["Validate against server limits"]
+Validation --> |Pass| Accept["Accept revised content"]
+Validation --> |Fail| Refine["Refine targets and retry"]
+```
+
+**Updated** Enhanced prompt system with measured repair targets and clearer server limit communication
+
+**Diagram sources**
+- [book-prompts.ts:154-182](file://src/lib/ai/book-prompts.ts#L154-L182)
+- [flow.ts:236-284](file://src/lib/ai/flow.ts#L236-L284)
+
+**Section sources**
+- [book-prompts.ts:1-188](file://src/lib/ai/book-prompts.ts#L1-L188)
+- [flow.ts:236-284](file://src/lib/ai/flow.ts#L236-L284)
+
 ### Enhanced Lease Management and Error Handling
 The job lifecycle ensures safe concurrent execution across multiple workers with enhanced lease fencing:
-- Enqueueing validates AI configuration and active job limits.
+- Enqueueing validates AI configuration and active job limits with separate failure and repair budgets.
 - Claiming uses a database-level lock and sets a lease expiration with improved transaction support.
 - Heartbeats extend the lease while work proceeds.
 - Stage advancement merges partial outputs to support resumption with transaction-scoped operations.
 - Completion clears lease state and can perform side effects atomically within fenced transactions.
 - Failure schedules retries with exponential backoff or marks terminal failures.
-- **New**: `AiBookTerminalError` class for non-retryable failures and `LeaseLostError` for lease conflicts.
+- **Updated**: `AiBookTerminalError` class for non-retryable failures and `LeaseLostError` for lease conflicts.
+- **New**: Separate failure budget (maxAttempts) and repair budget (maxRepairs) with independent tracking.
+- **New**: Cancellation support with atomic lease release and status transition to FAILED.
 
 ```mermaid
 flowchart TD
 Start(["Start"]) --> CheckConfig["Check AI configuration<br/>and active job limit"]
-CheckConfig --> |OK| Enqueue["Create AiBookJob (QUEUED)"]
+CheckConfig --> |OK| Enqueue["Create AiBookJob (QUEUED)<br/>with separate budgets"]
 CheckConfig --> |Missing config| Error503["Return 503"]
 Enqueue --> Claim["Claim job with lease"]
 Claim --> |No job| Wait["Poll sleep"]
@@ -182,47 +362,53 @@ Lost --> |Yes| Stop["Stop quietly with LeaseLostError"]
 Lost --> |No| Advance["Advance stage with transaction fence"]
 Advance --> Complete{"Stage complete?"}
 Complete --> |No| Process
-Complete --> |Yes| Finalize["Complete or Fail with terminal error handling"]
+Complete --> |Yes| Finalize["Complete or Fail with terminal error handling<br/>and separate budget tracking"]
+Finalize --> CancelCheck{"Cancellation requested?"}
+CancelCheck --> |Yes| Cancel["Atomic cancellation with lease release"]
+CancelCheck --> |No| Done["Job completed"]
 ```
 
-**Updated** Enhanced with Prisma transaction support and improved error classification
+**Updated** Enhanced with Prisma transaction support, improved error classification, separate failure/repair budgets, and atomic cancellation support
 
 **Diagram sources**
-- [ai-book-job.ts:33-186](file://src/lib/ai/ai-book-job.ts#L33-L186)
-- [pipeline.ts:317-371](file://src/lib/ai/pipeline.ts#L317-L371)
+- [ai-book-job.ts:33-519](file://src/lib/ai/ai-book-job.ts#L33-L519)
+- [pipeline.ts:317-964](file://src/lib/ai/pipeline.ts#L317-L964)
 
 **Section sources**
-- [ai-book-job.ts:1-186](file://src/lib/ai/ai-book-job.ts#L1-L186)
+- [ai-book-job.ts:1-519](file://src/lib/ai/ai-book-job.ts#L1-L519)
 
 ### Improved Pipeline Orchestration with Defensive Programming
 The pipeline executes five stages in order with enhanced error handling and defensive programming:
-- CONCEPT: resolve template (user-specified or AI-selected).
-- CONTENT: generate validated content plan for template text slots.
+- CONCEPT: resolve template (user-specified or AI-selected) with template readiness checking.
+- CONTENT: generate validated content plan for template text slots with prompt versioning.
 - COMPOSE: create or update a submission instance with per-page overrides and lazy slot reloading.
-- RENDER: enqueue PDF rendering and wait for completion.
-- QA: run automated checks; approve if passing, otherwise retry or fail.
+- RENDER: enqueue PDF rendering with dual-artifact support and wait for completion.
+- QA: run automated checks; approve if passing, otherwise retry or fail with separate budgets.
 
 ```mermaid
 flowchart TD
-S0["CONCEPT"] --> S1["CONTENT"]
+S0["CONCEPT (template readiness check)"] --> S1["CONTENT (prompt versioning)"]
 S1 --> S2["COMPOSE (defensive programming)"]
-S2 --> S3["RENDER"]
+S2 --> S3["RENDER (dual artifacts)"]
 S3 --> S4["QA (transaction-scoped approval)"]
 S4 --> Pass{"Passed?"}
 Pass --> |Yes| Approve["Approve submission in fenced transaction"]
-Pass --> |No| Retryable{"Retryable?"}
-Retryable --> |Yes| S1
-Retryable --> |No| Fail["Mark FAILED with terminal error"]
+Pass --> |No| BudgetCheck{"Separate failure/repair budgets?"}
+BudgetCheck --> |Repair available| S1
+BudgetCheck --> |Failure budget exhausted| Fail["Mark FAILED with terminal error"]
+Fail --> CancelCheck{"Cancellation pending?"}
+CancelCheck --> |Yes| Cancel["Set cancelled status"]
+CancelCheck --> |No| Terminal["Terminal failure"]
 ```
 
-**Updated** Added defensive programming in COMPOSE stage and transaction-scoped QA approval
+**Updated** Added defensive programming in COMPOSE stage, transaction-scoped QA approval, template readiness checking, dual-artifact rendering support, and cancellation integration
 
 **Diagram sources**
 - [pipeline.ts:50-56](file://src/lib/ai/pipeline.ts#L50-L56)
-- [pipeline.ts:179-301](file://src/lib/ai/pipeline.ts#L179-L301)
+- [pipeline.ts:179-964](file://src/lib/ai/pipeline.ts#L179-L964)
 
 **Section sources**
-- [pipeline.ts:1-371](file://src/lib/ai/pipeline.ts#L1-L371)
+- [pipeline.ts:1-964](file://src/lib/ai/pipeline.ts#L1-L964)
 
 ### Enhanced UI with Worker Status Tracking
 The AI book creation UI now provides enhanced status tracking with worker state awareness:
@@ -258,16 +444,85 @@ Failed --> |No| CheckStatus
 **Section sources**
 - [ai-create page.tsx:1-386](file://src/app/(protected)/create/ai/page.tsx#L1-L386)
 
+### Owner-Scoped Job Cancellation System
+**New** Comprehensive cancellation system with owner scoping and two-step confirmation:
+- REST API endpoint POST /api/ai/books/:id/cancel with authentication and authorization.
+- Owner-scoped access control allowing users to cancel their own jobs.
+- Administrator override capability for cross-owner cancellation.
+- Two-step confirmation workflow in dashboard UI preventing accidental cancellations.
+- Atomic database operations ensuring lease release and status transition are consistent.
+- Integration with existing lease fencing to abort in-flight worker operations.
+
+```mermaid
+flowchart TD
+UserAction["User clicks Cancel"] --> ConfirmStep["Two-step confirmation<br/>(arm then confirm)"]
+ConfirmStep --> APIRequest["POST /api/ai/books/:id/cancel"]
+APIRequest --> AuthCheck{"Authentication & Authorization"}
+AuthCheck --> |Owner| OwnerCheck{"Is job owner?"}
+AuthCheck --> |Admin| AdminCheck{"Is administrator?"}
+OwnerCheck --> |Yes| ActiveCheck{"Job still active?"}
+AdminCheck --> |Yes| ActiveCheck
+ActiveCheck --> |Yes| AtomicUpdate["Atomic update:<br/>status=FAILED, claimToken=null,<br/>leaseExpiresAt=null"]
+ActiveCheck --> |No| NotActive["Return 409 not-active"]
+AtomicUpdate --> Success["Return 200 with cancelled=true"]
+Success --> WorkerAbort["Worker detects lease loss<br/>and aborts current stage"]
+```
+
+**New** Added owner-scoped cancellation with two-step confirmation and atomic database operations
+
+**Diagram sources**
+- [cancel route.ts:1-42](file://src/app/api/ai/books/[id]/cancel/route.ts#L1-L42)
+- [ai-book-job.ts:478-519](file://src/lib/ai/ai-book-job.ts#L478-L519)
+- [AiBookJobs.tsx:75-93](file://src/components/dashboard/AiBookJobs.tsx#L75-L93)
+
+**Section sources**
+- [cancel route.ts:1-42](file://src/app/api/ai/books/[id]/cancel/route.ts#L1-L42)
+- [ai-book-job.ts:478-519](file://src/lib/ai/ai-book-job.ts#L478-L519)
+- [AiBookJobs.tsx:75-93](file://src/components/dashboard/AiBookJobs.tsx#L75-L93)
+
+### Enhanced Dashboard UI with Cancellation Controls
+**New** Dashboard component with two-step cancellation workflow:
+- Displays active and recent AI generation jobs with status badges.
+- Provides two-step cancellation: first click arms the cancellation, second confirms.
+- Handles busy states during cancellation requests with loading indicators.
+- Integrates with refresh cycle to show updated job status after cancellation.
+- Shows appropriate actions based on job phase (terminal vs active).
+- Supports both cancellation and continuation workflows.
+
+```mermaid
+flowchart TD
+LoadJobs["Load jobs from API"] --> DisplayJobs["Display jobs with status badges"]
+DisplayJobs --> UserAction{"User action"}
+UserAction --> |Click Cancel| ArmCancel["Arm cancellation<br/>set confirmId"]
+ArmCancel --> ShowConfirm["Show confirmation buttons"]
+ShowConfirm --> |Confirm| CallAPI["Call cancel API"]
+ShowConfirm --> |Keep| ClearConfirm["Clear confirmation"]
+CallAPI --> HandleResponse{"Response status"}
+HandleResponse --> |200 or 409| Refresh["Refresh job list"]
+HandleResponse --> |Error| KeepArmed["Keep armed for retry"]
+Refresh --> LoadJobs
+```
+
+**New** Added two-step cancellation confirmation workflow in dashboard
+
+**Diagram sources**
+- [AiBookJobs.tsx:75-93](file://src/components/dashboard/AiBookJobs.tsx#L75-L93)
+- [AiBookJobs.tsx:157-187](file://src/components/dashboard/AiBookJobs.tsx#L157-L187)
+
+**Section sources**
+- [AiBookJobs.tsx:1-243](file://src/components/dashboard/AiBookJobs.tsx#L1-L243)
+
 ### Template Resolution and Text Slot Discovery
 Template resolution supports:
-- User-provided template ID validated against approved templates.
+- User-provided template ID validated against approved templates with readiness checking.
 - Automatic selection when no template is provided, based on available approved templates and their editable text slots.
 - Extraction of text-only elements from template elements to inform content generation.
+- **New**: Template readiness evaluation ensuring AI-ready templates cannot be rejected at generation time.
 
 ```mermaid
 flowchart TD
 Input["Concept + optional templateId"] --> Provided{"templateId provided?"}
-Provided --> |Yes| Validate["Validate template exists and is APPROVED"]
+Provided --> |Yes| Validate["Validate template exists and is APPROVED<br/>with readiness check"]
 Provided --> |No| List["List approved templates"]
 Validate --> Slots["Load text slots"]
 List --> Select["Select best template via LLM or default"]
@@ -275,11 +530,15 @@ Select --> Slots
 Slots --> Output["Slots list for CONTENT stage"]
 ```
 
+**Updated** Added template readiness checking for AI-ready template validation
+
 **Diagram sources**
 - [pipeline.ts:88-134](file://src/lib/ai/pipeline.ts#L88-L134)
+- [template-readiness.ts:1-58](file://src/lib/ai/template-readiness.ts#L1-L58)
 
 **Section sources**
 - [pipeline.ts:88-134](file://src/lib/ai/pipeline.ts#L88-L134)
+- [template-readiness.ts:1-58](file://src/lib/ai/template-readiness.ts#L1-L58)
 
 ### Content Plan Schema and Validation
 The content plan contract ensures the LLM produces a title and a set of overrides keyed by known template element IDs. Server-side validation rejects unknown or duplicate IDs and groups overrides by page label for composition.
@@ -337,18 +596,20 @@ Note over Pipeline : Lazy slot reloading added for resilience
 - [pipeline.ts:192-215](file://src/lib/ai/pipeline.ts#L192-L215)
 - [composer.ts:48-68](file://src/lib/ai/composer.ts#L48-L68)
 
-### Rendering Integration and Retry Strategy
-Rendering is delegated to a separate queue. The pipeline enqueues a render job and polls until completion. If low-resolution assets are detected, it retries once with a force flag and records that detail. A timeout triggers a retryable failure.
+### Dual-Artifact Rendering Integration and Retry Strategy
+Rendering is delegated to a separate queue that produces dual artifacts. The pipeline enqueues a render job and polls until completion. **Updated** to support both print sheets (pdfS3Key) and reading-order PDFs (readingPdfS3Key) with complete artifact set validation.
 
 ```mermaid
 flowchart TD
-Start(["Render stage"]) --> Enqueue["Enqueue render job"]
+Start(["Render stage"]) --> Enqueue["Enqueue render job (dual artifacts)"]
 Enqueue --> ForceCheck{"Low-res assets?"}
 ForceCheck --> |Yes| Reenqueue["Re-enqueue with force"]
 ForceCheck --> |No| Wait["Poll render job"]
 Reenqueue --> Wait
 Wait --> Completed{"Render completed?"}
-Completed --> |Yes| QA["Proceed to QA"]
+Completed --> |Yes| ArtifactCheck{"Both artifacts present?"}
+ArtifactCheck --> |Yes| QA["Proceed to QA"]
+ArtifactCheck --> |No| Terminal["Terminal error - incomplete artifacts"]
 Completed --> |No| Failed{"Render failed?"}
 Failed --> |Yes| Terminal["Terminal error"]
 Failed --> |No| Timeout{"Timed out?"}
@@ -356,27 +617,31 @@ Timeout --> |Yes| Retryable["Retryable error"]
 Timeout --> |No| Wait
 ```
 
+**Updated** Enhanced with dual-artifact rendering support and complete artifact set validation
+
 **Diagram sources**
 - [pipeline.ts:227-270](file://src/lib/ai/pipeline.ts#L227-L270)
+- [render-job.ts:66-92](file://src/lib/pdf/render-job.ts#L66-L92)
 
 **Section sources**
 - [pipeline.ts:227-270](file://src/lib/ai/pipeline.ts#L227-L270)
+- [render-job.ts:1-141](file://src/lib/pdf/render-job.ts#L1-L141)
 
 ### Transaction-Scoped QA Approval Workflow
 The QA stage performs several checks with **updated** transaction-scoped approval workflow:
 - Title length within limits.
-- PDF artifact presence in storage.
+- PDF artifact presence in storage (both print sheets and reading-order PDFs).
 - Page completeness and schema validity.
 - Non-empty text elements.
 - Estimated text fit within boxes.
 - Image DPI thresholds.
-- Content moderation using LLM moderation API.
+- Content moderation using LLM moderation API with improved false positive filtering.
 
-**Updated** QA approval now runs within a fenced transaction to prevent stale worker approvals
+**Updated** QA approval now runs within a fenced transaction to prevent stale worker approvals and validates dual artifacts
 
 ```mermaid
 flowchart TD
-Start(["QA entry"]) --> Checks["Run all checks"]
+Start(["QA entry"]) --> Checks["Run all checks<br/>(dual artifact validation)"]
 Checks --> Results{"All passed?"}
 Results --> |Yes| Approve["Approve submission in fenced transaction"]
 Results --> |No| Severity{"Any retryable check?"}
@@ -386,21 +651,81 @@ Severity --> |No| ManualReview["Leave for manual review"]
 
 **Diagram sources**
 - [qa.ts:22-25](file://src/lib/ai/qa.ts#L22-L25)
-- [qa.ts:86-181](file://src/lib/ai/qa.ts#L86-L181)
+- [qa.ts:86-589](file://src/lib/ai/qa.ts#L86-L589)
 - [pipeline.ts:272-301](file://src/lib/ai/pipeline.ts#L272-L301)
 
 **Section sources**
-- [qa.ts:1-181](file://src/lib/ai/qa.ts#L1-L181)
+- [qa.ts:1-589](file://src/lib/ai/qa.ts#L1-L589)
+
+### Contract Validation and Prompt Management
+**New** Contract validation ensures text-only generation capabilities with character support validation:
+- Supported character ranges for Latin basic, Latin-1 supplement, and Latin Extended-A.
+- Placeholder text detection and rejection.
+- Branding region protection on back cover.
+- Box geometry validation within safe margins.
+- **New** Prompt management system with versioned prompts and repair-focused content generation:
+  - AUTONOMOUS_PROMPT_VERSION for prompt versioning.
+  - bookPlanSystemPrompt and bookPlanUserPrompt for initial content generation.
+  - bookRepairSystemPrompt and bookRepairUserPrompt for targeted repairs.
+  - PromptSlot interface for structured slot descriptions.
+
+```mermaid
+flowchart TD
+Contract["Book Contract Validation"] --> CharCheck["Character Support Validation"]
+CharCheck --> PlaceholderCheck["Placeholder Text Detection"]
+PlaceholderCheck --> BrandingCheck["Branding Region Protection"]
+BrandingCheck --> GeometryCheck["Box Geometry Validation"]
+GeometryCheck --> PromptMgmt["Prompt Management"]
+PromptMgmt --> VersionCheck["Prompt Version Control"]
+VersionCheck --> RepairPrompts["Repair-Focused Prompts"]
+```
+
+**New** Added contract validation and prompt management system
+
+**Diagram sources**
+- [book-contract.ts:1-164](file://src/lib/ai/book-contract.ts#L1-L164)
+- [book-prompts.ts:1-188](file://src/lib/ai/book-prompts.ts#L1-L188)
+
+**Section sources**
+- [book-contract.ts:1-164](file://src/lib/ai/book-contract.ts#L1-L164)
+- [book-prompts.ts:1-188](file://src/lib/ai/book-prompts.ts#L1-L188)
+
+### Enhanced Job Status Handling for Cancellations
+**New** Dedicated cancellation status handling with AI_BOOK_CANCELLED_PREFIX:
+- Cancellations are represented as terminal FAILED rows with specific error message prefix.
+- Phase derivation recognizes cancellations as deliberate stops, not infrastructure faults.
+- Cancellations are marked as retryable, allowing users to start new generations.
+- Distinct user-facing messages differentiate between user-initiated and administrator-initiated cancellations.
+- Integration with existing status API and dashboard display systems.
+
+```mermaid
+flowchart TD
+StatusCheck{"Status = FAILED?"} --> |Yes| PrefixCheck{"errorMessage starts with<br/>AI_BOOK_CANCELLED_PREFIX?"}
+PrefixCheck --> |Yes| CancelledPhase["Phase: 'failed'<br/>Label: 'Cancelled'<br/>Message: cancellation reason<br/>retryable: true"]
+PrefixCheck --> |No| OtherFailures["Other failure handling"]
+StatusCheck --> |No| NormalFlow["Normal status flow"]
+```
+
+**New** Added cancellation-specific status handling with dedicated phase and messaging
+
+**Diagram sources**
+- [job-status.ts:46-74](file://src/lib/ai/job-status.ts#L46-L74)
+
+**Section sources**
+- [job-status.ts:1-170](file://src/lib/ai/job-status.ts#L1-L170)
 
 ### API Endpoints
-- POST /api/ai/books: authenticates the user, applies per-user rate limiting, validates input, and enqueues an AI book job. Returns 202 with jobId.
+- POST /api/ai/books: authenticates the user, applies per-user rate limiting, validates input, and enqueues an AI book job with separate failure and repair budgets. Returns 202 with jobId.
 - GET /api/ai/books/:id: authenticates the user, verifies ownership or admin role, and returns current job status, stage, submissionId, error message, and QA report.
+- **New**: POST /api/ai/books/:id/cancel: authenticates the user, verifies ownership or admin role, and cancels active jobs with atomic database operations. Returns appropriate status codes for different outcomes.
 
 ```mermaid
 sequenceDiagram
 participant Client as "Client"
 participant UI as "AI Create UI"
+participant Dashboard as "Dashboard UI"
 participant API as "Books API"
+participant CancelAPI as "Cancel API"
 participant Auth as "Auth"
 participant JobLib as "ai-book-job.ts"
 Client->>UI : Submit concept
@@ -409,8 +734,14 @@ API->>Auth : Verify session
 Auth-->>API : Session
 API->>API : Rate limit check
 API->>JobLib : enqueueAiBookJob(userId, concept, templateId?)
-JobLib-->>API : jobId
+JobLib-->>API : jobId (with separate budgets)
 API-->>UI : 202 {jobId}
+Dashboard->>CancelAPI : POST /api/ai/books/ : id/cancel
+CancelAPI->>Auth : Verify session
+Auth-->>CancelAPI : Session
+CancelAPI->>JobLib : cancelAiBookJob(id, {userId, isAdmin})
+JobLib-->>CancelAPI : cancellation outcome
+CancelAPI-->>Dashboard : {id, cancelled : true, status : "FAILED"}
 UI->>API : GET /api/ai/books/ : id (polling)
 API->>Auth : Verify session
 Auth-->>API : Session
@@ -418,21 +749,23 @@ API-->>UI : {status, stage, submissionId, errorMessage, qaReport}
 Note over UI : Track QUEUED vs PROCESSING states
 ```
 
-**Updated** Enhanced UI integration with worker status tracking
+**Updated** Enhanced UI integration with worker status tracking, separate budget tracking, and new cancellation endpoint
 
 **Diagram sources**
 - [books route.ts:1-53](file://src/app/api/ai/books/route.ts#L1-L53)
 - [book status route.ts:1-36](file://src/app/api/ai/books/[id]/route.ts#L1-L36)
+- [cancel route.ts:1-42](file://src/app/api/ai/books/[id]/cancel/route.ts#L1-L42)
 - [ai-book-job.ts:42-60](file://src/lib/ai/ai-book-job.ts#L42-L60)
 - [ai-create page.tsx:61-105](file://src/app/(protected)/create/ai/page.tsx#L61-L105)
 
 **Section sources**
 - [books route.ts:1-53](file://src/app/api/ai/books/route.ts#L1-L53)
 - [book status route.ts:1-36](file://src/app/api/ai/books/[id]/route.ts#L1-L36)
+- [cancel route.ts:1-42](file://src/app/api/ai/books/[id]/cancel/route.ts#L1-L42)
 
 ### Background Workers
 - ai-book-worker.ts: polls for AI book jobs, claims them, logs events, and invokes the pipeline. Handles graceful shutdown and reconnects on errors.
-- render-worker.ts: polls for render jobs, claims them, processes them, and handles graceful shutdown.
+- render-worker.ts: polls for render jobs, claims them, processes them, and handles graceful shutdown with dual-artifact support.
 
 ```mermaid
 flowchart TD
@@ -454,34 +787,84 @@ Log --> Poll
 - [ai-book-worker.ts:1-34](file://src/workers/ai-book-worker.ts#L1-L34)
 - [render-worker.ts:1-33](file://src/workers/render-worker.ts#L1-L33)
 
+### Hardened CI/CD Drain Workflows
+**New** Enhanced CI/CD drain workflows with improved error handling and monitoring:
+- Strict HTTP status code validation requiring exact 200 responses.
+- Enhanced error reporting for Vercel SSO protection (302) and credential mismatches (401).
+- Bounded execution times with 5-minute timeouts for drain operations.
+- Concurrent job isolation with non-cancelable concurrency groups.
+- Health check integration with queue status monitoring.
+- Scheduled execution every 5 minutes with manual dispatch capability.
+
+```mermaid
+flowchart TD
+Schedule["GitHub Actions Schedule<br/>(every 5 minutes)"] --> Concurrency["Concurrency Group<br/>(non-cancelable)"]
+Concurrency --> AIDrain["Drain AI Book Queue<br/>(POST /api/ai/drain)"]
+AIDrain --> AICheck{"HTTP 200?"}
+AICheck --> |Yes| RenderDrain["Drain Render Queue<br/>(POST /api/render/drain)"]
+AICheck --> |No| AIFail["Fail with detailed error<br/>(302 = SSO, 401 = credentials)"]
+RenderDrain --> RenderCheck{"HTTP 200?"}
+RenderCheck --> |Yes| HealthCheck["Queue Health Check<br/>(GET /api/queue/health)"]
+RenderCheck --> |No| RenderFail["Fail with detailed error"]
+HealthCheck --> HealthStatus{"HTTP 200?"}
+HealthStatus --> |Yes| Success["Workflow Success"]
+HealthStatus --> |No| HealthFail["Fail with health status<br/>(503 = stale scheduler)"]
+```
+
+**New** Added hardened CI/CD drain workflows with enhanced error handling and monitoring
+
+**Diagram sources**
+- [drain.yml:1-79](file://.github/workflows/drain.yml#L1-L79)
+
+**Section sources**
+- [drain.yml:1-79](file://.github/workflows/drain.yml#L1-L79)
+
 ## Dependency Analysis
-The AI book system has clear boundaries between API, workers, and domain logic with enhanced error handling and UI integration:
+The AI book system has clear boundaries between API, workers, and domain logic with enhanced error handling, UI integration, and cancellation support:
 
 ```mermaid
 graph LR
 BooksAPI["books route.ts"] --> JobLib["ai-book-job.ts"]
 StatusAPI["book status route.ts"] --> DBModel["Prisma models"]
+CancelAPI["cancel route.ts"] --> JobLib
 Worker["ai-book-worker.ts"] --> Pipeline["pipeline.ts"]
 Pipeline --> JobLib
 Pipeline --> Composer["composer.ts"]
 Pipeline --> ContentPlan["content-plan.ts"]
+Pipeline --> Flow["flow.ts"]
 Pipeline --> QA["qa.ts"]
+Pipeline --> Contract["book-contract.ts"]
+Pipeline --> Prompts["book-prompts.ts"]
+Pipeline --> Readiness["template-readiness.ts"]
+Pipeline --> RenderJob["render-job.ts"]
 UI["ai-create page.tsx"] --> StatusAPI
 UI --> WorkerDetection["Worker State Detection"]
+Dashboard["AiBookJobs.tsx"] --> StatusAPI
+Dashboard --> CancelAPI
+JobStatus["job-status.ts"] --> UI
+JobStatus --> Dashboard
 DBModel["schema.prisma"] --> All["All components"]
 ```
 
-**Updated** Added UI dependency for worker state detection
+**Updated** Added dependencies for cancellation system, job status handling, dashboard UI, CI/CD workflows, and enhanced flow pagination
 
 **Diagram sources**
 - [books route.ts:1-53](file://src/app/api/ai/books/route.ts#L1-L53)
 - [book status route.ts:1-36](file://src/app/api/ai/books/[id]/route.ts#L1-L36)
+- [cancel route.ts:1-42](file://src/app/api/ai/books/[id]/cancel/route.ts#L1-L42)
 - [ai-book-worker.ts:1-34](file://src/workers/ai-book-worker.ts#L1-L34)
-- [pipeline.ts:1-371](file://src/lib/ai/pipeline.ts#L1-L371)
+- [pipeline.ts:1-964](file://src/lib/ai/pipeline.ts#L1-L964)
+- [flow.ts:1-562](file://src/lib/ai/flow.ts#L1-L562)
 - [composer.ts:1-68](file://src/lib/ai/composer.ts#L1-L68)
 - [content-plan.ts:1-30](file://src/lib/ai/content-plan.ts#L1-L30)
-- [qa.ts:1-181](file://src/lib/ai/qa.ts#L1-L181)
+- [qa.ts:1-589](file://src/lib/ai/qa.ts#L1-L589)
+- [book-contract.ts:1-164](file://src/lib/ai/book-contract.ts#L1-L164)
+- [book-prompts.ts:1-188](file://src/lib/ai/book-prompts.ts#L1-L188)
+- [template-readiness.ts:1-58](file://src/lib/ai/template-readiness.ts#L1-L58)
+- [render-job.ts:1-141](file://src/lib/pdf/render-job.ts#L1-L141)
 - [ai-create page.tsx:1-386](file://src/app/(protected)/create/ai/page.tsx#L1-L386)
+- [AiBookJobs.tsx:1-243](file://src/components/dashboard/AiBookJobs.tsx#L1-L243)
+- [job-status.ts:1-170](file://src/lib/ai/job-status.ts#L1-L170)
 - [schema.prisma:1-275](file://prisma/schema.prisma#L1-L275)
 
 **Section sources**
@@ -496,6 +879,15 @@ DBModel["schema.prisma"] --> All["All components"]
 - Rate limiting: Simple in-memory per-user throttling reduces bursty requests to the API.
 - **Enhanced**: Transaction-scoped operations improve consistency and reduce race conditions.
 - **New**: UI polling optimization with 3-second intervals and stale worker detection prevents excessive API calls.
+- **New**: Separate failure and repair budgets optimize resource allocation for different types of failures.
+- **New**: Dual-artifact rendering with complete artifact set validation ensures consistent output quality.
+- **New**: Resumable per-stage output processing minimizes redundant work during retries.
+- **New**: Atomic cancellation operations prevent race conditions between cancellation and job completion.
+- **New**: Two-step confirmation workflow reduces accidental cancellations and improves user experience.
+- **New**: Hardened CI/CD workflows with bounded execution times and comprehensive error handling.
+- **Updated**: Enhanced page-fit convergence logic reduces unnecessary repairs through deterministic condensation.
+- **Updated**: Improved content moderation filtering reduces false positives and unnecessary rejections.
+- **Updated**: Refined prompt system with measured repair targets improves AI accuracy and reduces iteration cycles.
 
 ## Troubleshooting Guide
 Common issues and diagnostics:
@@ -504,8 +896,18 @@ Common issues and diagnostics:
 - Lease lost: Pipeline stops without modifying state when another worker takes over; check logs for lease-lost events.
 - Rendering timeouts: Pipeline treats render timeouts as retryable; verify render worker health and queue backlog.
 - QA failures: Review the QA report attached to the job; retryable failures regenerate content, while terminal failures require manual review.
-- **New**: P2025 errors during completion indicate missing submissions and should be treated as terminal failures.
+- **Updated**: P2025 errors during completion indicate missing submissions and should be treated as terminal failures.
 - **New**: Stale worker detection shows "waiting for worker..." when jobs remain in QUEUED state for >45 seconds, indicating background worker may not be running.
+- **New**: Incomplete dual artifacts (missing pdfS3Key or readingPdfS3Key) result in terminal failures during render publication.
+- **New**: Contract validation failures indicate unsupported characters or placeholder text in generated content.
+- **New**: Template readiness failures indicate templates that are not AI-ready despite being published.
+- **New**: Cancellation failures return 409 status when jobs have already completed; check job status before attempting cancellation.
+- **New**: Permission denied errors (403) occur when users attempt to cancel other users' jobs without administrator privileges.
+- **New**: CI/CD drain failures with HTTP 302 indicate Vercel SSO protection; ensure PROD_URL is correctly configured.
+- **New**: CI/CD drain failures with HTTP 401 indicate CRON_SECRET mismatch; verify environment variables are properly set.
+- **Updated**: Page-fit convergence issues may require adjusting repair targets or checking flow measurement accuracy.
+- **Updated**: Content moderation false positives should be reviewed in moderation logs and may indicate need for policy adjustments.
+- **Updated**: Prompt system issues may require checking measured repair targets and server limit communication.
 
 Operational tips:
 - Monitor worker logs for claimed and finished events.
@@ -513,16 +915,30 @@ Operational tips:
 - Ensure environment variables for polling intervals and lease durations are valid.
 - **Updated**: Watch for `LeaseLostError` exceptions which indicate concurrent access conflicts.
 - **New**: Check UI for stale worker warnings - if jobs stay in QUEUED state, ensure the AI worker process is running.
+- **New**: Monitor separate failure and repair budgets to understand retry patterns and resource usage.
+- **New**: Verify both artifacts (print sheets and reading-order PDFs) are present in completed renders.
+- **New**: Use the two-step cancellation workflow to prevent accidental job terminations.
+- **New**: Monitor CI/CD drain workflow logs for detailed error information when troubleshooting queue processing issues.
+- **Updated**: Monitor flow convergence metrics to identify pages that consistently require condensation or expansion.
+- **Updated**: Review moderation flagging patterns to distinguish between genuine policy violations and false positives.
+- **Updated**: Check prompt version effectiveness and measured repair target accuracy for optimal AI performance.
 
 **Section sources**
-- [ai-book-job.ts:27-186](file://src/lib/ai/ai-book-job.ts#L27-L186)
-- [pipeline.ts:357-371](file://src/lib/ai/pipeline.ts#L357-L371)
+- [ai-book-job.ts:27-519](file://src/lib/ai/ai-book-job.ts#L27-L519)
+- [pipeline.ts:357-964](file://src/lib/ai/pipeline.ts#L357-L964)
 - [qa.ts:22-25](file://src/lib/ai/qa.ts#L22-L25)
 - [ai-book-worker.ts:18-33](file://src/workers/ai-book-worker.ts#L18-L33)
 - [render-worker.ts:17-32](file://src/workers/render-worker.ts#L17-L32)
 - [ai-create page.tsx:68-76](file://src/app/(protected)/create/ai/page.tsx#L68-L76)
+- [cancel route.ts:29-41](file://src/app/api/ai/books/[id]/cancel/route.ts#L29-L41)
+- [drain.yml:32-78](file://.github/workflows/drain.yml#L32-L78)
+- [flow.ts:291-336](file://src/lib/ai/flow.ts#L291-L336)
+- [qa.ts:164-211](file://src/lib/ai/qa.ts#L164-L211)
+- [book-prompts.ts:154-182](file://src/lib/ai/book-prompts.ts#L154-L182)
 
 ## Conclusion
 The AI book generation system combines robust job leasing with enhanced transaction support, staged orchestration, template-aware content generation, and automated QA to deliver reliable, scalable booklet creation. Its separation of concerns—API, workers, and domain libraries—supports maintainability and observability. With careful tuning of lease durations, polling intervals, and retry policies, the system can handle variable workloads while preserving correctness and safety.
 
-**Updated** Recent enhancements include improved lease fencing with Prisma transactions, better error classification with dedicated error classes, transaction-scoped QA approval, defensive programming patterns, comprehensive integration test coverage for edge cases like lease loss and missing submissions, and an enhanced UI with worker status tracking that distinguishes between QUEUED and PROCESSING states with stale worker detection capabilities.
+**Updated** Recent enhancements include improved lease fencing with Prisma transactions, better error classification with dedicated error classes, transaction-scoped QA approval, defensive programming patterns, comprehensive integration test coverage for edge cases like lease loss and missing submissions, and an enhanced UI with worker status tracking that distinguishes between QUEUED and PROCESSING states with stale worker detection capabilities. Additionally, the system now supports dual-artifact rendering (print sheets and reading-order PDFs), comprehensive contract validation for text-only generation, prompt management with versioned prompts, template readiness checking, separate failure and repair budgets, resumable per-stage output processing for improved reliability and performance, and a comprehensive owner-scoped job cancellation system with two-step confirmation workflow, atomic database operations, and hardened CI/CD drain workflows with enhanced error handling and monitoring.
+
+**Updated** The latest improvements include enhanced page-fit convergence logic with deterministic text condensation capabilities via the `condenseTextToCharBudget` function, improved content moderation filtering that reduces false positives for factual content by excluding non-graphic violence flags, and a refined prompt system that provides better server limit communication through measured repair targets. These enhancements significantly improve the reliability and efficiency of the AI book generation pipeline while maintaining backward compatibility and preserving the system's core architectural principles.

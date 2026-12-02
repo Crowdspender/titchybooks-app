@@ -18,18 +18,28 @@
 - [LayerPanel.tsx](file://src/components/editor/LayerPanel.tsx)
 - [PropertiesPanel.tsx](file://src/components/editor/PropertiesPanel.tsx)
 - [AiChatPanel.tsx](file://src/components/editor/AiChatPanel.tsx)
+- [MarketplaceCheckout.tsx](file://src/components/marketplace/MarketplaceCheckout.tsx)
+- [ListingEditor.tsx](file://src/components/marketplace/ListingEditor.tsx)
+- [MarketplacePricingWorkbench.tsx](file://src/components/marketplace/MarketplacePricingWorkbench.tsx)
+- [OrderFinancePanel.tsx](file://src/components/marketplace/OrderFinancePanel.tsx)
+- [AdminFinanceDesk.tsx](file://src/components/marketplace/AdminFinanceDesk.tsx)
+- [AdminProductionDesk.tsx](file://src/components/marketplace/AdminProductionDesk.tsx)
+- [AuthorEarningsLedger.tsx](file://src/components/marketplace/AuthorEarningsLedger.tsx)
+- [FinanceAction.tsx](file://src/components/marketplace/FinanceAction.tsx)
+- [MarketplaceBasket.tsx](file://src/components/marketplace/MarketplaceBasket.tsx)
+- [PurchasesShelf.tsx](file://src/components/marketplace/PurchasesShelf.tsx)
 - [constants.ts](file://src/lib/constants.ts)
 - [package.json](file://package.json)
 </cite>
 
 ## Update Summary
 **Changes Made**
-- Added comprehensive documentation for the new sophisticated editor component ecosystem
-- Documented EditorWorkspace, EditorCanvas, LayerPanel, PropertiesPanel, and AiChatPanel components
-- Added detailed coverage of the AI chat integration system
-- Expanded component architecture to include advanced editor capabilities
-- Updated dependency analysis to include editor-specific libraries
-- Enhanced UI component documentation with editor-specific props and behaviors
+- Added comprehensive documentation for new marketplace UI components including checkout, listing management, pricing workbench, and financial administration
+- Documented OrderFinancePanel, AdminFinanceDesk, AdminProductionDesk, AuthorEarningsLedger, FinanceAction, MarketplaceBasket, and PurchasesShelf components
+- Enhanced editor component documentation with guided text editing and booklet preview capabilities
+- Updated architecture diagrams to reflect the complete marketplace ecosystem
+- Added detailed coverage of financial operations, production workflows, and author earnings tracking
+- Expanded component composition patterns to include marketplace-specific integration scenarios
 
 ## Table of Contents
 1. [Introduction](#introduction)
@@ -37,22 +47,25 @@
 3. [Core Components](#core-components)
 4. [Architecture Overview](#architecture-overview)
 5. [Detailed Component Analysis](#detailed-component-analysis)
-6. [Editor Component Ecosystem](#editor-component-ecosystem)
-7. [AI Integration System](#ai-integration-system)
-8. [Dependency Analysis](#dependency-analysis)
-9. [Performance Considerations](#performance-considerations)
-10. [Troubleshooting Guide](#troubleshooting-guide)
-11. [Conclusion](#conclusion)
-12. [Appendices](#appendices)
+6. [Marketplace Component Ecosystem](#marketplace-component-ecosystem)
+7. [Financial Administration System](#financial-administration-system)
+8. [Production Management System](#production-management-system)
+9. [Editor Component Ecosystem](#editor-component-ecosystem)
+10. [AI Integration System](#ai-integration-system)
+11. [Dependency Analysis](#dependency-analysis)
+12. [Performance Considerations](#performance-considerations)
+13. [Troubleshooting Guide](#troubleshooting-guide)
+14. [Conclusion](#conclusion)
+15. [Appendices](#appendices)
 
 ## Introduction
-This document describes the React component library used in Titchybook Creator. It focuses on layout components (header navigation, provider wrappers, and page structure), authentication components (login and registration forms, plus authentication state management), upload components (image uploader, upload grid, and validation displays), submission management components (listing, status display, and administrative controls), **editor components** (workspace, canvas, panels, and AI integration), and UI component documentation with props, events, styling options, and customization guidelines. It also provides usage examples, integration patterns, accessibility considerations, component composition, reusability, performance optimization, testing strategies, and development guidelines.
+This document describes the React component library used in Titchybook Creator. It focuses on layout components (header navigation, provider wrappers, and page structure), authentication components (login and registration forms, plus authentication state management), upload components (image uploader, upload grid, and validation displays), submission management components (listing, status display, and administrative controls), **marketplace components** (checkout, listing management, pricing workbench, financial administration, and production management), **editor components** (workspace, canvas, panels, AI integration, guided text editing, and booklet preview), and UI component documentation with props, events, styling options, and customization guidelines. It also provides usage examples, integration patterns, accessibility considerations, component composition, reusability, performance optimization, testing strategies, and development guidelines.
 
 ## Project Structure
 The application is a Next.js app with a clear separation of concerns:
 - App shell and providers are wired in the root layout.
 - Layout components provide global navigation and session-aware UI.
-- Feature-specific components live under dedicated folders (auth, create, submissions, admin, editor).
+- Feature-specific components live under dedicated folders (auth, create, submissions, admin, editor, marketplace).
 - Shared constants and types are centralized for reuse across components.
 
 ```mermaid
@@ -70,6 +83,7 @@ CP["Create Page<br/>(.../(protected)/create/page.tsx)"]
 DP["Dashboard Page<br/>(.../(protected)/dashboard/page.tsx)"]
 AP["Admin Page<br/>(.../(admin)/admin/page.tsx)"]
 EP["Editor Page<br/>(.../(protected)/create/page.tsx)"]
+MP["Marketplace Pages<br/>(.../shop, .../basket, .../checkout)"]
 end
 subgraph "Components"
 AU["Auth Forms<br/>(LoginForm, RegisterForm)"]
@@ -83,6 +97,16 @@ EC["Editor Canvas<br/>(EditorCanvas)"]
 LP["Layer Panel<br/>(LayerPanel)"]
 PP["Properties Panel<br/>(PropertiesPanel)"]
 ACP["AI Chat Panel<br/>(AiChatPanel)"]
+MC["Marketplace Checkout<br/>(MarketplaceCheckout)"]
+LE["Listing Editor<br/>(ListingEditor)"]
+MPW["Pricing Workbench<br/>(MarketplacePricingWorkbench)"]
+OFP["Order Finance Panel<br/>(OrderFinancePanel)"]
+AFD["Admin Finance Desk<br/>(AdminFinanceDesk)"]
+APD["Admin Production Desk<br/>(AdminProductionDesk)"]
+AEL["Author Earnings Ledger<br/>(AuthorEarningsLedger)"]
+FA["Finance Action<br/>(FinanceAction)"]
+MB["Marketplace Basket<br/>(MarketplaceBasket)"]
+PS["Purchases Shelf<br/>(PurchasesShelf)"]
 end
 L --> P --> H
 L --> HP
@@ -92,6 +116,7 @@ L --> CP
 L --> DP
 L --> AP
 L --> EP
+L --> MP
 CP --> IU
 IU --> IU2
 DP --> SL
@@ -102,6 +127,16 @@ EW --> EC
 EW --> LP
 EW --> PP
 EW --> ACP
+MP --> MC
+MP --> MB
+MP --> PS
+AP --> AFD
+AFD --> OFP
+AFD --> AEL
+AFD --> FA
+AP --> APD
+AP --> MPW
+MP --> LE
 ```
 
 **Diagram sources**
@@ -118,6 +153,16 @@ EW --> ACP
 - [LayerPanel.tsx:30-40](file://src/components/editor/LayerPanel.tsx#L30-L40)
 - [PropertiesPanel.tsx:41-53](file://src/components/editor/PropertiesPanel.tsx#L41-L53)
 - [AiChatPanel.tsx:31-36](file://src/components/editor/AiChatPanel.tsx#L31-L36)
+- [MarketplaceCheckout.tsx:58-64](file://src/components/marketplace/MarketplaceCheckout.tsx#L58-L64)
+- [ListingEditor.tsx:24-37](file://src/components/marketplace/ListingEditor.tsx#L24-L37)
+- [MarketplacePricingWorkbench.tsx:101-108](file://src/components/marketplace/MarketplacePricingWorkbench.tsx#L101-L108)
+- [OrderFinancePanel.tsx:21-26](file://src/components/marketplace/OrderFinancePanel.tsx#L21-L26)
+- [AdminFinanceDesk.tsx:14-24](file://src/components/marketplace/AdminFinanceDesk.tsx#L14-L24)
+- [AdminProductionDesk.tsx:35-40](file://src/components/marketplace/AdminProductionDesk.tsx#L35-L40)
+- [AuthorEarningsLedger.tsx:27-33](file://src/components/marketplace/AuthorEarningsLedger.tsx#L27-L33)
+- [FinanceAction.tsx:15-33](file://src/components/marketplace/FinanceAction.tsx#L15-L33)
+- [MarketplaceBasket.tsx:155-158](file://src/components/marketplace/MarketplaceBasket.tsx#L155-L158)
+- [PurchasesShelf.tsx:19-21](file://src/components/marketplace/PurchasesShelf.tsx#L19-L21)
 
 **Section sources**
 - [layout.tsx:23-41](file://src/app/layout.tsx#L23-L41)
@@ -156,7 +201,8 @@ The component architecture follows a layered pattern:
 - Authentication state is managed by NextAuth and exposed via hooks.
 - Upload components coordinate with serverless APIs to obtain pre-signed URLs and upload images directly to S3.
 - Submission components fetch and display user submissions; admin components manage submissions.
-- **Editor components provide a sophisticated canvas-based editing experience with real-time collaboration, AI assistance, and template system integration.**
+- **Marketplace components provide a complete commercial ecosystem including checkout, listing management, pricing workbench, financial administration, and production management.**
+- **Editor components provide a sophisticated canvas-based editing experience with real-time collaboration, AI assistance, template system integration, guided text editing, and booklet preview capabilities.**
 
 ```mermaid
 sequenceDiagram
@@ -169,10 +215,15 @@ participant GG as "UploadGrid"
 participant EW as "EditorWorkspace"
 participant EC as "EditorCanvas"
 participant ACP as "AiChatPanel"
+participant MC as "MarketplaceCheckout"
+participant MB as "MarketplaceBasket"
+participant PS as "PurchasesShelf"
+participant AFD as "AdminFinanceDesk"
+participant APD as "AdminProductionDesk"
 participant SL as "SubmissionList"
 participant SB as "StatusBadge"
 participant AD as "AdminDashboard"
-U->>H : Navigate to Login/Register/Dashboard/Create/Admin
+U->>H : Navigate to Login/Register/Dashboard/Create/Admin/Shop
 U->>LG : Submit credentials
 LG-->>U : Redirect to Dashboard or show error
 U->>RG : Submit registration
@@ -189,6 +240,12 @@ EC->>ACP : AI assistance for text generation
 ACP-->>EC : Apply AI suggestions to canvas
 EW-->>SL : Save and submit when ready
 SL-->>SB : Render status badges
+U->>MB : Browse shop and add to basket
+MB->>MC : Proceed to checkout
+MC-->>PS : Complete purchase and view downloads
+U->>AFD : Admin access finance desk
+AFD->>APD : Access production desk
+APD-->>U : Manage physical fulfillment
 U->>AD : Admin reviews pending submissions
 AD-->>U : Approve/Reject with feedback
 ```
@@ -202,6 +259,11 @@ AD-->>U : Approve/Reject with feedback
 - [EditorWorkspace.tsx:265-325](file://src/components/editor/EditorWorkspace.tsx#L265-L325)
 - [EditorCanvas.tsx:33-44](file://src/components/editor/EditorCanvas.tsx#L33-L44)
 - [AiChatPanel.tsx:31-36](file://src/components/editor/AiChatPanel.tsx#L31-L36)
+- [MarketplaceCheckout.tsx:58-64](file://src/components/marketplace/MarketplaceCheckout.tsx#L58-L64)
+- [MarketplaceBasket.tsx:155-158](file://src/components/marketplace/MarketplaceBasket.tsx#L155-L158)
+- [PurchasesShelf.tsx:19-21](file://src/components/marketplace/PurchasesShelf.tsx#L19-L21)
+- [AdminFinanceDesk.tsx:14-24](file://src/components/marketplace/AdminFinanceDesk.tsx#L14-L24)
+- [AdminProductionDesk.tsx:35-40](file://src/components/marketplace/AdminProductionDesk.tsx#L35-L40)
 - [SubmissionList.tsx:15-118](file://src/components/submissions/SubmissionList.tsx#L15-L118)
 - [StatusBadge.tsx:1-17](file://src/components/submissions/StatusBadge.tsx#L1-L17)
 - [AdminDashboard.tsx:21-167](file://src/components/admin/AdminDashboard.tsx#L21-L167)
@@ -428,6 +490,13 @@ AD-->>U : Approve/Reject with feedback
   - Use StatusBadge for status indicators.
 - Admin:
   - Render AdminDashboard for reviewing submissions.
+- **Marketplace:**
+  - **Render MarketplaceBasket for shopping cart functionality.**
+  - **Use MarketplaceCheckout for order processing and payment flow.**
+  - **Integrate ListingEditor for managing book listings and publication status.**
+  - **Access AdminFinanceDesk for financial operations and reconciliation.**
+  - **Utilize AdminProductionDesk for physical fulfillment management.**
+  - **Display AuthorEarningsLedger for author commission tracking.**
 - **Editor:**
   - **Render EditorWorkspace as the main editor interface.**
   - **Use EditorCanvas for the interactive drawing surface.**
@@ -440,12 +509,14 @@ AD-->>U : Approve/Reject with feedback
 - Maintain sufficient color contrast for status badges.
 - Use semantic HTML (buttons, links, tables).
 - Add ARIA attributes if extending components (e.g., aria-describedby for validation messages).
+- **For marketplace components, ensure financial operations have proper confirmation dialogs and audit trails.**
 - **For editor components, ensure canvas elements are keyboard accessible and screen reader friendly.**
 
 ### Component Composition and Reusability
 - Centralize shared constants (page labels, statuses) for type-safe composition.
 - Keep components small and focused; pass data and callbacks via props.
 - Encapsulate side effects (fetch, uploads) in components to improve testability.
+- **Use composition patterns for complex marketplace workflows combining checkout, basket, and financial operations.**
 - **Use composition patterns for complex editor workflows combining multiple specialized panels.**
 
 ### Performance Optimization
@@ -454,7 +525,330 @@ AD-->>U : Approve/Reject with feedback
 - Lazy-load heavy assets or components when appropriate.
 - Optimize network requests: batch submissions, cache pre-signed URLs, and abort on unmount.
 - Minimize layout thrashing by avoiding synchronous reads of computed styles.
+- **For marketplace components, implement efficient basket state management and quote caching.**
 - **For editor components, implement debounced saving and efficient canvas rendering.**
+
+## Marketplace Component Ecosystem
+
+### MarketplaceCheckout
+**Updated** Major addition of sophisticated marketplace checkout component
+
+The MarketplaceCheckout serves as the primary checkout interface for marketplace purchases, handling quote management, payment authorization, and order recovery.
+
+- Purpose: Main checkout interface for marketplace purchases with quote validation and order recovery.
+- Props:
+  - buyerId: string (authenticated buyer identifier)
+  - enabled: boolean (checkout availability flag)
+  - availability?: Record<"DIGITAL" | "PHYSICAL", boolean> (format availability configuration)
+- State Management:
+  - Basket synchronization with external store
+  - Quote preview and validation
+  - Recovery state for interrupted checkouts
+  - Address and billing information
+  - Consent management for terms acceptance
+  - Busy and error state handling
+- Features:
+  - Real-time basket synchronization
+  - Itemized quote generation and validation
+  - Quote expiry monitoring
+  - Order recovery for interrupted checkouts
+  - Format availability checking (digital vs physical)
+  - UK billing declaration and address collection
+  - Pricing code support for discounts
+  - Secure quote acceptance with request keys
+- Integration:
+  - Connects with basket storage for selection persistence
+  - Integrates with quote API for pricing calculations
+  - Coordinates with checkout API for order creation
+  - Manages recovery state for fault tolerance
+
+**Section sources**
+- [MarketplaceCheckout.tsx:58-64](file://src/components/marketplace/MarketplaceCheckout.tsx#L58-L64)
+- [MarketplaceCheckout.tsx:65-91](file://src/components/marketplace/MarketplaceCheckout.tsx#L65-L91)
+- [MarketplaceCheckout.tsx:127-165](file://src/components/marketplace/MarketplaceCheckout.tsx#L127-L165)
+- [MarketplaceCheckout.tsx:167-224](file://src/components/marketplace/MarketplaceCheckout.tsx#L167-L224)
+
+### ListingEditor
+**Updated** Added comprehensive listing management component
+
+The ListingEditor provides complete control over marketplace book listings, including creation, editing, and publication workflow management.
+
+- Purpose: Full-featured listing editor for marketplace book publications.
+- Props:
+  - initial: ListingFields (initial field values)
+  - listing: ListingState | null (existing listing data)
+  - editions: Edition[] (available editions)
+  - categories: Category[] (available categories)
+  - policy: Policy | null (rights policy)
+  - enabled: boolean (editing availability)
+- State Management:
+  - Field editing with dirty state tracking
+  - Slug management for new listings
+  - Policy acceptance tracking
+  - Busy and reload state management
+  - Message and error handling
+- Features:
+  - Edition selection and metadata editing
+  - Public title and description management
+  - Category and tag assignment
+  - Physical/digital format toggles
+  - Cover and preview image selection
+  - Draft saving and revision management
+  - Policy acceptance workflow
+  - Publication status display
+  - Withdrawal and revision capabilities
+- Integration:
+  - Connects with listing API for CRUD operations
+  - Integrates with submission API for revised editions
+  - Manages policy acceptance for publication
+  - Provides navigation to related pages
+
+**Section sources**
+- [ListingEditor.tsx:24-37](file://src/components/marketplace/ListingEditor.tsx#L24-L37)
+- [ListingEditor.tsx:56-130](file://src/components/marketplace/ListingEditor.tsx#L56-L130)
+- [ListingEditor.tsx:131-381](file://src/components/marketplace/ListingEditor.tsx#L131-L381)
+
+### MarketplacePricingWorkbench
+**Updated** Added comprehensive pricing management component
+
+The MarketplacePricingWorkbench provides advanced pricing configuration, simulation, and management capabilities for marketplace economics.
+
+- Purpose: Advanced pricing configuration and simulation tool for marketplace economics.
+- Props:
+  - profile: PricingWorkbenchProfile | null (current pricing profile)
+  - versions: PricingWorkbenchVersion[] (published versions)
+  - scenarios: SavedPricingScenario[] (saved scenarios)
+  - evaluatedAt: string (evaluation timestamp)
+- State Management:
+  - Draft configuration editing
+  - Simulation worker management
+  - Scenario creation and management
+  - Version selection and activation
+  - Postcode testing for physical shipping
+  - Warning acknowledgment and manual override
+- Features:
+  - JSON-based configuration editing
+  - Real-time pricing simulation
+  - Preset scenario testing
+  - Immutable version management
+  - Profile publishing and activation
+  - Economic analysis and profitability calculation
+  - Tax and commission configuration
+  - Shipping service management
+  - Override rule definition
+- Integration:
+  - Uses Web Worker for intensive calculations
+  - Connects with pricing API for profile management
+  - Integrates with simulation engine for economic modeling
+  - Manages worker lifecycle for performance
+
+**Section sources**
+- [MarketplacePricingWorkbench.tsx:101-108](file://src/components/marketplace/MarketplacePricingWorkbench.tsx#L101-L108)
+- [MarketplacePricingWorkbench.tsx:160-208](file://src/components/marketplace/MarketplacePricingWorkbench.tsx#L160-L208)
+- [MarketplacePricingWorkbench.tsx:209-305](file://src/components/marketplace/MarketplacePricingWorkbench.tsx#L209-L305)
+- [MarketplacePricingWorkbench.tsx:306-738](file://src/components/marketplace/MarketplacePricingWorkbench.tsx#L306-L738)
+
+### MarketplaceBasket
+**Updated** Added comprehensive basket management component
+
+The MarketplaceBasket provides shopping cart functionality with real-time availability checking and format selection.
+
+- Purpose: Shopping basket with real-time availability checking and format selection.
+- Props: None (uses internal state management).
+- State Management:
+  - Basket synchronization with external store
+  - Availability lookup results
+  - Error and retry state management
+  - Feedback message handling
+- Features:
+  - Real-time basket state synchronization
+  - Book availability checking
+  - Format selection (physical/digital)
+  - Quantity management for physical copies
+  - Price display and currency formatting
+  - Error handling and retry mechanisms
+  - Navigation to shop and checkout
+- Integration:
+  - Connects with basket storage for persistence
+  - Integrates with shop API for availability checking
+  - Provides AddToBasket component for product pages
+
+**Section sources**
+- [MarketplaceBasket.tsx:155-158](file://src/components/marketplace/MarketplaceBasket.tsx#L155-L158)
+- [MarketplaceBasket.tsx:160-197](file://src/components/marketplace/MarketplaceBasket.tsx#L160-L197)
+- [MarketplaceBasket.tsx:198-447](file://src/components/marketplace/MarketplaceBasket.tsx#L198-L447)
+
+### PurchasesShelf
+**Updated** Added comprehensive purchases management component
+
+The PurchasesShelf provides digital purchase management with download capabilities and license information.
+
+- Purpose: Digital purchase shelf with download management and license display.
+- Props:
+  - items: PurchasedEditionView[] (purchased editions)
+  - page: number (pagination)
+  - hasNext: boolean (pagination flag)
+  - unavailable?: boolean (data availability flag)
+- Features:
+  - Purchase history display
+  - Download links for print/fold and reading PDFs
+  - License information display
+  - Access status indication (available, revoked, held)
+  - Pagination navigation
+  - Error handling and retry mechanisms
+- Integration:
+  - Connects with purchases API for download endpoints
+  - Provides navigation to order details
+  - Handles different access states appropriately
+
+**Section sources**
+- [PurchasesShelf.tsx:19-21](file://src/components/marketplace/PurchasesShelf.tsx#L19-L21)
+- [PurchasesShelf.tsx:22-202](file://src/components/marketplace/PurchasesShelf.tsx#L22-L202)
+
+## Financial Administration System
+
+### AdminFinanceDesk
+**Updated** Added comprehensive financial administration component
+
+The AdminFinanceDesk serves as the central hub for financial operations, providing access to order finance, author earnings, and financial records.
+
+- Purpose: Central financial administration hub for marketplace operations.
+- Props:
+  - overview: AdminFinanceOverview (financial overview data)
+  - order?: AdminOrderFinance | null (selected order)
+  - author?: AuthorData | null (selected author)
+  - loadError?: string | null (load error message)
+- Features:
+  - Order finance review interface
+  - Author earnings management
+  - Checkout cancellation register
+  - Refund register management
+  - Manual payout register
+  - Hold policy management
+  - Navigation between financial sections
+- Integration:
+  - Embeds OrderFinancePanel for detailed order analysis
+  - Integrates with AuthorEarningsLedger for author data
+  - Uses FinanceAction for financial operations
+  - Provides navigation to related administrative sections
+
+**Section sources**
+- [AdminFinanceDesk.tsx:14-24](file://src/components/marketplace/AdminFinanceDesk.tsx#L14-L24)
+- [AdminFinanceDesk.tsx:25-421](file://src/components/marketplace/AdminFinanceDesk.tsx#L25-L421)
+
+### OrderFinancePanel
+**Updated** Added comprehensive order finance panel
+
+The OrderFinancePanel provides detailed financial analysis and operations for individual orders, including refunds, cancellations, and commission releases.
+
+- Purpose: Detailed financial operations panel for individual marketplace orders.
+- Props:
+  - order: AdminOrderFinance (order financial data)
+  - policies: AdminFinanceOverview["policies"] (hold policies)
+- Features:
+  - Order financial summary display
+  - Cancellation intent management
+  - Refund reservation and issuance
+  - External refund accounting
+  - Dispute loss recording
+  - Digital commission release
+  - Physical commission release
+  - Provider reconciliation
+- Integration:
+  - Uses FinanceAction for all financial operations
+  - Integrates with order finance API
+  - Provides navigation to order administration
+
+**Section sources**
+- [OrderFinancePanel.tsx:21-26](file://src/components/marketplace/OrderFinancePanel.tsx#L21-L26)
+- [OrderFinancePanel.tsx:67-800](file://src/components/marketplace/OrderFinancePanel.tsx#L67-L800)
+
+### AuthorEarningsLedger
+**Updated** Added comprehensive author earnings component
+
+The AuthorEarningsLedger provides author-facing earnings tracking with commission entries and payout history.
+
+- Purpose: Author earnings ledger with commission tracking and payout history.
+- Props:
+  - data: AuthorEarnings | null (earnings data)
+  - page?: number (pagination)
+  - unavailable?: boolean (data availability)
+- Features:
+  - Earnings figures display (earned, pending, available, reserved, paid)
+  - Commission entries listing
+  - Payout history tracking
+  - Sales statistics display
+  - Pagination navigation
+  - Error handling for unavailable data
+- Integration:
+  - Provides EarningsFigures subcomponent for data visualization
+  - Integrates with author earnings API
+  - Provides navigation to dashboard and listings
+
+**Section sources**
+- [AuthorEarningsLedger.tsx:27-33](file://src/components/marketplace/AuthorEarningsLedger.tsx#L27-L33)
+- [AuthorEarningsLedger.tsx:34-226](file://src/components/marketplace/AuthorEarningsLedger.tsx#L34-L226)
+
+### FinanceAction
+**Updated** Added comprehensive financial action component
+
+The FinanceAction provides reusable financial operation forms with confirmation, recovery, and replay capabilities.
+
+- Purpose: Reusable financial operation form with confirmation and recovery capabilities.
+- Props:
+  - title: string (operation title)
+  - description: string (operation description)
+  - fields?: Field[] (form fields configuration)
+  - build: (form: FormData) => Record<string, unknown> (action builder)
+  - disabled?: boolean (disabled state)
+  - replayable?: boolean (recovery capability)
+  - recoveryTerm?: string (recovery terminology)
+- Features:
+  - Dynamic form field generation
+  - Confirmation checkbox requirement
+  - Request freezing for recovery
+  - Replay capability for failed operations
+  - Status message handling
+  - Original request display for recovery
+- Integration:
+  - Connects with finance API for operations
+  - Provides recovery mechanism for ambiguous responses
+  - Supports various financial operation types
+
+**Section sources**
+- [FinanceAction.tsx:15-33](file://src/components/marketplace/FinanceAction.tsx#L15-L33)
+- [FinanceAction.tsx:43-116](file://src/components/marketplace/FinanceAction.tsx#L43-L116)
+- [FinanceAction.tsx:117-251](file://src/components/marketplace/FinanceAction.tsx#L117-L251)
+
+## Production Management System
+
+### AdminProductionDesk
+**Updated** Added comprehensive production management component
+
+The AdminProductionDesk provides operator-focused production management for physical fulfillment, including job oversight and evidence recording.
+
+- Purpose: Operator evidence desk for physical production management without automated printing.
+- Props:
+  - initialJobId?: string (pre-selected job)
+  - initialItemId?: string (pre-selected item)
+- Features:
+  - Fulfillment job register display
+  - Job selection and inspection
+  - Manifest viewing for requirements
+  - Production item management
+  - Evidence recording for production stages
+  - Lease management for production windows
+  - Progress tracking (produced, shipped, delivered)
+- Integration:
+  - Connects with production API for job data
+  - Integrates with production leases for reservations
+  - Provides navigation to finance desk
+  - Uses ProductionReviewPanels for detailed operations
+
+**Section sources**
+- [AdminProductionDesk.tsx:35-40](file://src/components/marketplace/AdminProductionDesk.tsx#L35-L40)
+- [AdminProductionDesk.tsx:41-238](file://src/components/marketplace/AdminProductionDesk.tsx#L41-L238)
+- [AdminProductionDesk.tsx:240-838](file://src/components/marketplace/AdminProductionDesk.tsx#L240-L838)
 
 ## Editor Component Ecosystem
 
@@ -721,6 +1115,16 @@ EC["EditorCanvas"]
 LP["LayerPanel"]
 PP["PropertiesPanel"]
 ACP["AiChatPanel"]
+MC["MarketplaceCheckout"]
+LE["ListingEditor"]
+MPW["PricingWorkbench"]
+OFP["OrderFinancePanel"]
+AFD["AdminFinanceDesk"]
+APD["AdminProductionDesk"]
+AEL["AuthorEarningsLedger"]
+FA["FinanceAction"]
+MB["MarketplaceBasket"]
+PS["PurchasesShelf"]
 end
 subgraph "Libraries"
 NA["next-auth"]
@@ -758,6 +1162,16 @@ GG --> SN
 SL --> SN
 AD --> SN
 ACP --> SN
+MC --> AWS
+LE --> PRIS
+MPW --> PRIS
+OFP --> PRIS
+AFD --> PRIS
+APD --> PRIS
+AEL --> PRIS
+FA --> PRIS
+MB --> PRIS
+PS --> PRIS
 ```
 
 **Diagram sources**
@@ -773,6 +1187,16 @@ ACP --> SN
 - [LayerPanel.tsx:3](file://src/components/editor/LayerPanel.tsx#L3)
 - [PropertiesPanel.tsx:3](file://src/components/editor/PropertiesPanel.tsx#L3)
 - [AiChatPanel.tsx:3](file://src/components/editor/AiChatPanel.tsx#L3)
+- [MarketplaceCheckout.tsx:12-34](file://src/components/marketplace/MarketplaceCheckout.tsx#L12-L34)
+- [ListingEditor.tsx:1-4](file://src/components/marketplace/ListingEditor.tsx#L1-L4)
+- [MarketplacePricingWorkbench.tsx:1-16](file://src/components/marketplace/MarketplacePricingWorkbench.tsx#L1-L16)
+- [OrderFinancePanel.tsx:1-8](file://src/components/marketplace/OrderFinancePanel.tsx#L1-L8)
+- [AdminFinanceDesk.tsx:1-11](file://src/components/marketplace/AdminFinanceDesk.tsx#L1-L11)
+- [AdminProductionDesk.tsx:1-16](file://src/components/marketplace/AdminProductionDesk.tsx#L1-L16)
+- [AuthorEarningsLedger.tsx:1-3](file://src/components/marketplace/AuthorEarningsLedger.tsx#L1-L3)
+- [FinanceAction.tsx:1-3](file://src/components/marketplace/FinanceAction.tsx#L1-L3)
+- [MarketplaceBasket.tsx:1-18](file://src/components/marketplace/MarketplaceBasket.tsx#L1-L18)
+- [PurchasesShelf.tsx:1-2](file://src/components/marketplace/PurchasesShelf.tsx#L1-L2)
 
 **Section sources**
 - [package.json:11-25](file://package.json#L11-L25)
@@ -783,11 +1207,14 @@ ACP --> SN
 - Lazy-load heavy assets or components when appropriate.
 - Optimize network requests: batch submissions, cache pre-signed URLs, and abort on unmount.
 - Minimize layout thrashing by avoiding synchronous reads of computed styles.
+- **For marketplace components, implement efficient basket state management and quote caching.**
 - **For editor components, implement debounced saving (700ms for titles, 800ms for scenes) to reduce API calls.**
 - **Use dynamic imports for EditorCanvas to improve initial page load performance.**
 - **Implement efficient canvas rendering with proper element sorting and z-index management.**
 - **Cache generated thumbnails and asset previews to avoid recomputation.**
 - **Optimize AI response streaming with proper abort controllers to prevent memory leaks.**
+- **Use Web Workers for intensive pricing calculations in the pricing workbench.**
+- **Implement efficient pagination for large financial and production datasets.**
 
 ## Troubleshooting Guide
 - Authentication failures:
@@ -801,6 +1228,22 @@ ACP --> SN
   - AdminDashboard uses a refresh key to refetch; ensure PATCH actions update state and that the API responds correctly.
 - Toast feedback:
   - Sonner is globally configured; verify toasts appear on success/failure paths.
+- **Marketplace checkout issues:**
+  - **MarketplaceCheckout shows basket errors; check basket storage and availability API.**
+  - **Quote preview fails; verify quotes API and basket validation.**
+  - **Order recovery not working; check recovery storage and request key handling.**
+- **Listing editor problems:**
+  - **ListingEditor shows save errors; verify listing API and policy requirements.**
+  - **Policy acceptance not working; check policy availability and digest validation.**
+- **Pricing workbench issues:**
+  - **Pricing simulations fail; verify worker initialization and configuration parsing.**
+  - **Profile operations fail; check profile permissions and version conflicts.**
+- **Financial administration problems:**
+  - **FinanceAction shows operation errors; verify finance API and request key handling.**
+  - **Order finance panel not loading; check order permissions and data availability.**
+- **Production management issues:**
+  - **AdminProductionDesk shows job errors; verify production permissions and job existence.**
+  - **Evidence recording fails; check lease validity and progress state.**
 - **Editor workspace issues:**
   - **EditorWorkspace shows loading states; check /api/submissions endpoints and template loading.**
   - **Canvas rendering problems: ensure react-konva and konva are properly imported and initialized.**
@@ -820,9 +1263,15 @@ ACP --> SN
 - [EditorWorkspace.tsx:398-457](file://src/components/editor/EditorWorkspace.tsx#L398-L457)
 - [EditorCanvas.tsx:48-67](file://src/components/editor/EditorCanvas.tsx#L48-L67)
 - [AiChatPanel.tsx:108-121](file://src/components/editor/AiChatPanel.tsx#L108-L121)
+- [MarketplaceCheckout.tsx:127-165](file://src/components/marketplace/MarketplaceCheckout.tsx#L127-L165)
+- [ListingEditor.tsx:56-130](file://src/components/marketplace/ListingEditor.tsx#L56-L130)
+- [MarketplacePricingWorkbench.tsx:160-208](file://src/components/marketplace/MarketplacePricingWorkbench.tsx#L160-L208)
+- [OrderFinancePanel.tsx:67-800](file://src/components/marketplace/OrderFinancePanel.tsx#L67-L800)
+- [AdminFinanceDesk.tsx:25-421](file://src/components/marketplace/AdminFinanceDesk.tsx#L25-L421)
+- [AdminProductionDesk.tsx:41-238](file://src/components/marketplace/AdminProductionDesk.tsx#L41-L238)
 
 ## Conclusion
-The component library is structured around a clean separation of concerns: layout and providers at the root, feature components for authentication, uploads, submissions, administration, and **a sophisticated editor ecosystem**. The new editor components provide a comprehensive canvas-based editing experience with real-time collaboration, AI assistance, template integration, and advanced element manipulation. Components are designed to be reusable, accessible, and testable, with clear integration patterns and performance-conscious behavior. Extending the library involves adding new components that follow these patterns and leveraging existing providers, utilities, and the new editor infrastructure.
+The component library is structured around a clean separation of concerns: layout and providers at the root, feature components for authentication, uploads, submissions, administration, **a comprehensive marketplace ecosystem**, and **a sophisticated editor ecosystem**. The new marketplace components provide complete commercial functionality including checkout, listing management, pricing workbench, financial administration, and production management. The enhanced editor components provide a comprehensive canvas-based editing experience with real-time collaboration, AI assistance, template integration, advanced element manipulation, guided text editing, and booklet preview capabilities. Components are designed to be reusable, accessible, and testable, with clear integration patterns and performance-conscious behavior. Extending the library involves adding new components that follow these patterns and leveraging existing providers, utilities, and the expanded marketplace and editor infrastructure.
 
 ## Appendices
 
@@ -839,6 +1288,51 @@ The component library is structured around a clean separation of concerns: layou
 - SubmissionList: none.
 - StatusBadge: status: string.
 - AdminDashboard: none.
+- **MarketplaceCheckout:**
+  - - buyerId: string
+  - - enabled: boolean
+  - - availability?: Record<"DIGITAL" | "PHYSICAL", boolean>
+- **ListingEditor:**
+  - - initial: ListingFields
+  - - listing: ListingState | null
+  - - editions: Edition[]
+  - - categories: Category[]
+  - - policy: Policy | null
+  - - enabled: boolean
+- **MarketplacePricingWorkbench:**
+  - - profile: PricingWorkbenchProfile | null
+  - - versions: PricingWorkbenchVersion[]
+  - - scenarios: SavedPricingScenario[]
+  - - evaluatedAt: string
+- **OrderFinancePanel:**
+  - - order: AdminOrderFinance
+  - - policies: AdminFinanceOverview["policies"]
+- **AdminFinanceDesk:**
+  - - overview: AdminFinanceOverview
+  - - order?: AdminOrderFinance | null
+  - - author?: AuthorData | null
+  - - loadError?: string | null
+- **AdminProductionDesk:**
+  - - initialJobId?: string
+  - - initialItemId?: string
+- **AuthorEarningsLedger:**
+  - - data: AuthorEarnings | null
+  - - page?: number
+  - - unavailable?: boolean
+- **FinanceAction:**
+  - - title: string
+  - - description: string
+  - - fields?: Field[]
+  - - build: (form: FormData) => Record<string, unknown>
+  - - disabled?: boolean
+  - - replayable?: boolean
+  - - recoveryTerm?: string
+- **MarketplaceBasket:** none.
+- **PurchasesShelf:**
+  - - items: PurchasedEditionView[]
+  - - page: number
+  - - hasNext: boolean
+  - - unavailable?: boolean
 - **EditorWorkspace:**
   - - submissionId?: string
   - - forceNew?: boolean

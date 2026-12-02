@@ -4,6 +4,10 @@
 **Referenced Files in This Document**
 - [persistence.ts](file://src/lib/editor/persistence.ts)
 - [EditorWorkspace.tsx](file://src/components/editor/EditorWorkspace.tsx)
+- [EditorCanvas.tsx](file://src/components/editor/EditorCanvas.tsx)
+- [PageFilmstrip.tsx](file://src/components/editor/PageFilmstrip.tsx)
+- [BookletPreview.tsx](file://src/components/editor/BookletPreview.tsx)
+- [GuidedCanvasText.tsx](file://src/components/editor/GuidedCanvasText.tsx)
 - [submission-store.ts](file://src/lib/editor/submission-store.ts)
 - [route.ts (submissions)](file://src/app/api/submissions/route.ts)
 - [route.ts (submission by id)](file://src/app/api/submissions/[id]/route.ts)
@@ -21,11 +25,13 @@
 
 ## Update Summary
 **Changes Made**
-- Enhanced error handling section with improved Prisma error logging and diagnostic capabilities
+- Updated editor architecture to reflect substantial rebuild as page-by-page workspace with swipe navigation, filmstrip view, and booklet preview capabilities
+- Enhanced text editing documentation with inline canvas text editing allowing users to double-click text boxes for direct editing with proper undo/redo handling and template override support
+- Added new components: PageFilmstrip for horizontal page navigation, BookletPreview for whole-book overview, GuidedCanvasText for typography rendering
+- Updated persistence layer to support inline draft text editing with separate commit workflow
+- Enhanced EditorCanvas with swipe gesture navigation between pages and comprehensive text editing capabilities
+- Improved error handling section with enhanced Prisma error logging and diagnostic capabilities
 - Updated submission store error response functionality with intelligent error detection
-- Added detailed troubleshooting guidance for database-related issues
-- Enhanced error reporting with code extraction and metadata logging
-- **Updated**: Improved editor history management in title input handling with separated focus-based history entry creation
 
 ## Table of Contents
 1. [Introduction](#introduction)
@@ -39,18 +45,22 @@
 9. [Conclusion](#conclusion)
 
 ## Introduction
-This document explains how the editor persists drafts and recovers unsaved changes across reloads, tabs, and network failures. It covers the client-side persistence layer, server-side revision control, background rendering jobs, and UI recovery flows that keep user work safe and consistent. The system now includes enhanced error handling with improved Prisma error logging and diagnostic capabilities for better database issue diagnosis, along with optimized history management for improved user experience.
+This document explains how the editor persists drafts and recovers unsaved changes across reloads, tabs, and network failures. The system has undergone a substantial rebuild featuring a page-by-page workspace with swipe navigation, filmstrip view, and booklet preview capabilities. It covers the client-side persistence layer, server-side revision control, background rendering jobs, UI recovery flows that keep user work safe and consistent, and enhanced text editing with inline canvas text editing allowing users to double-click text boxes for direct editing with proper undo/redo handling and template override support.
 
 ## Project Structure
-The editor persistence system spans three layers:
-- Client persistence and recovery: local storage-backed draft state with optimistic updates and coalesced saves.
+The editor persistence system spans three layers with enhanced UI components:
+- Client persistence and recovery: local storage-backed draft state with optimistic updates, coalesced saves, and inline text editing support.
 - Server-side submission store: validated, versioned writes to Submission and SubmissionPage records with enhanced error handling.
 - Background rendering pipeline: durable job queue for export and status polling.
+- **New**: Page-by-page workspace with swipe navigation, filmstrip view, and booklet preview capabilities.
 
 ```mermaid
 graph TB
 subgraph "Client"
 EW["EditorWorkspace.tsx"]
+EC["EditorCanvas.tsx<br/>Inline Text Editing"]
+PF["PageFilmstrip.tsx<br/>Swipe Navigation"]
+BP["BookletPreview.tsx<br/>Whole Book View"]
 DP["DraftPersistence<br/>persistence.ts"]
 LS["localStorage"]
 HM["History Management<br/>history.ts"]
@@ -71,6 +81,9 @@ subgraph "Background"
 WKR["render-worker.ts"]
 RJOB["render-job.ts"]
 end
+EW --> EC
+EW --> PF
+EW --> BP
 EW --> DP
 EW --> HM
 DP --> LS
@@ -89,8 +102,11 @@ WKR --> RJOB
 ```
 
 **Diagram sources**
-- [EditorWorkspace.tsx:432-771](file://src/components/editor/EditorWorkspace.tsx#L432-L771)
-- [persistence.ts:11-122](file://src/lib/editor/persistence.ts#L11-L122)
+- [EditorWorkspace.tsx:316-800](file://src/components/editor/EditorWorkspace.tsx#L316-L800)
+- [EditorCanvas.tsx:1031-1484](file://src/components/editor/EditorCanvas.tsx#L1031-L1484)
+- [PageFilmstrip.tsx:23-133](file://src/components/editor/PageFilmstrip.tsx#L23-L133)
+- [BookletPreview.tsx:31-238](file://src/components/editor/BookletPreview.tsx#L31-L238)
+- [persistence.ts:19-139](file://src/lib/editor/persistence.ts#L19-L139)
 - [history.ts:1-10](file://src/lib/editor/history.ts#L1-L10)
 - [route.ts (submissions):52-148](file://src/app/api/submissions/route.ts#L52-L148)
 - [route.ts (submission by id):18-160](file://src/app/api/submissions/[id]/route.ts#L18-L160)
@@ -100,8 +116,11 @@ WKR --> RJOB
 - [render-worker.ts:1-32](file://src/workers/render-worker.ts#L1-L32)
 
 **Section sources**
-- [EditorWorkspace.tsx:432-771](file://src/components/editor/EditorWorkspace.tsx#L432-L771)
-- [persistence.ts:11-122](file://src/lib/editor/persistence.ts#L11-L122)
+- [EditorWorkspace.tsx:316-800](file://src/components/editor/EditorWorkspace.tsx#L316-L800)
+- [EditorCanvas.tsx:1031-1484](file://src/components/editor/EditorCanvas.tsx#L1031-L1484)
+- [PageFilmstrip.tsx:23-133](file://src/components/editor/PageFilmstrip.tsx#L23-L133)
+- [BookletPreview.tsx:31-238](file://src/components/editor/BookletPreview.tsx#L31-L238)
+- [persistence.ts:19-139](file://src/lib/editor/persistence.ts#L19-L139)
 - [history.ts:1-10](file://src/lib/editor/history.ts#L1-L10)
 - [route.ts (submissions):52-148](file://src/app/api/submissions/route.ts#L52-L148)
 - [route.ts (submission by id):18-160](file://src/app/api/submissions/[id]/route.ts#L18-L160)
@@ -111,70 +130,80 @@ WKR --> RJOB
 - [render-worker.ts:1-32](file://src/workers/render-worker.ts#L1-L32)
 
 ## Core Components
-- DraftPersistence: Tracks per-part edits (title and each page), persists unsaved parts to localStorage, and coalesces concurrent saves with revision tracking.
-- EditorWorkspace: Orchestrates loading a submission, merging template elements, wiring autosave, handling beforeunload, and offering recovery prompts with optimized history management.
-- History Management: Provides undo/redo functionality with efficient snapshot management and focused history entry creation to reduce unnecessary entries.
-- Submission Store: Validates scenes, enforces editability and revisions, safely updates Submission and SubmissionPage rows with enhanced error handling and Prisma error diagnostics.
+- DraftPersistence: Tracks per-part edits (title and each page), persists unsaved parts to localStorage, and coalesces concurrent saves with revision tracking. Now supports inline text editing with separate commit workflow.
+- EditorWorkspace: Orchestrates loading a submission, merging template elements, wiring autosave, handling beforeunload, and offering recovery prompts. Manages the new page-by-page workspace with swipe navigation.
+- EditorCanvas: Provides interactive canvas with inline text editing, swipe gestures for page navigation, image cropping, and element manipulation. Supports both guided typography and standard text editing.
+- PageFilmstrip: Horizontal strip of all eight booklet pages with thumbnails, element counts, and swipe-enabled navigation.
+- BookletPreview: Whole-book overview dialog showing all eight pages in reading order with click-to-jump functionality.
+- History Management: Provides undo/redo functionality with efficient snapshot management.
+- Submission Store: Validates scenes, enforces editability and revisions, safely updates Submission and SubmissionPage rows with enhanced error handling.
 - Render Pipeline: Enqueues render jobs, claims them in workers, publishes results, and exposes status endpoints for UI polling.
 
 **Section sources**
-- [persistence.ts:11-122](file://src/lib/editor/persistence.ts#L11-L122)
-- [EditorWorkspace.tsx:432-771](file://src/components/editor/EditorWorkspace.tsx#L432-L771)
+- [persistence.ts:19-139](file://src/lib/editor/persistence.ts#L19-L139)
+- [EditorWorkspace.tsx:316-800](file://src/components/editor/EditorWorkspace.tsx#L316-L800)
+- [EditorCanvas.tsx:1031-1484](file://src/components/editor/EditorCanvas.tsx#L1031-L1484)
+- [PageFilmstrip.tsx:23-133](file://src/components/editor/PageFilmstrip.tsx#L23-L133)
+- [BookletPreview.tsx:31-238](file://src/components/editor/BookletPreview.tsx#L31-L238)
 - [history.ts:1-10](file://src/lib/editor/history.ts#L1-L10)
 - [submission-store.ts:25-147](file://src/lib/editor/submission-store.ts#L25-L147)
 - [render-job.ts:21-86](file://src/lib/pdf/render-job.ts#L21-L86)
 
 ## Architecture Overview
-The editor uses optimistic client state with robust recovery:
+The editor uses optimistic client state with robust recovery and enhanced UI interactions:
 - Edits update local state immediately and are debounced into flush calls.
 - Each part carries a revision; the server rejects stale writes and returns the current revision so the client can reconcile.
 - Unsaved edits survive tab crashes via localStorage recovery entries scoped by user and submission.
 - On reload, the editor offers to restore local recovery data if present.
 - Rendering is decoupled into durable jobs with retry and lease fencing.
-- **Enhanced**: Optimized history management separates focus events from typing events to reduce unnecessary history entries while maintaining proper undo/redo functionality.
-- **Enhanced**: Error handling provides detailed Prisma error diagnostics for better database issue resolution.
+- **New**: Swipe gesture navigation allows users to navigate between pages using touch gestures on the canvas.
+- **New**: Inline text editing enables users to double-click text boxes for direct editing with proper undo/redo handling.
+- **New**: Template override support allows selective text editing while keeping visual properties locked.
 
 ```mermaid
 sequenceDiagram
 participant U as "User"
 participant EW as "EditorWorkspace"
-participant HM as "History Manager"
-participant DP as "DraftPersistence"
-participant API as "Submissions API"
-participant ES as "Enhanced Error Handler"
-participant DB as "Database"
-participant WK as "Render Worker"
-U->>EW : Focus title input
-EW->>HM : pushHistory()
-HM-->>EW : history updated
-U->>EW : Type in title (onChange)
-EW->>EW : setTitle(value) - no history entry
-U->>EW : Edit page scene
-EW->>HM : pushHistory()
-HM-->>EW : history updated
-EW->>DP : set(part, value)
+EC as "EditorCanvas"
+PF as "PageFilmstrip"
+BP as "BookletPreview"
+HM as "History Manager"
+DP as "DraftPersistence"
+API as "Submissions API"
+WK as "Render Worker"
+U->>EC : Double-click text box
+EC->>EC : Enter inline editing mode
+U->>EC : Type text (draft updates)
+EC->>DP : setInlineDraft(elementId, text)
+U->>EC : Ctrl+Enter or blur
+EC->>DP : set(elementId, committedText)
 DP-->>EW : notify saving/saved/error
+U->>EC : Swipe left/right
+EC->>EW : onSwipeLeft()/onSwipeRight()
+EW->>PF : Update active page
+U->>BP : Open booklet preview
+BP->>EW : Jump to specific page
+EW->>HM : pushHistory()
+HM-->>EW : history updated
+EW->>DP : set(title, pages) periodically
 EW->>DP : flushAll() after debounce
-DP->>API : PUT/PATCH with revision
-API->>ES : Process with enhanced error handling
-ES->>DB : lock + validate + update with revision bump
-DB-->>ES : new revision or Prisma error
-ES-->>API : success or detailed error info
-API-->>DP : success
+DP->>API : PATCH/PUT with revision
+API-->>DP : new revision
 DP-->>EW : saved state
 U->>EW : Submit for render
 EW->>API : enqueue render
-API->>DB : create RenderJob, set status PROCESSING
-WK->>DB : claim job (lease)
+API->>WK : create RenderJob
 WK->>WK : process render
-WK->>DB : publish artifacts, mark COMPLETED
+WK->>API : publish artifacts
 ```
 
 **Diagram sources**
-- [EditorWorkspace.tsx:773-836](file://src/components/editor/EditorWorkspace.tsx#L773-L836)
-- [EditorWorkspace.tsx:1715-1724](file://src/components/editor/EditorWorkspace.tsx#L1715-L1724)
+- [EditorWorkspace.tsx:316-800](file://src/components/editor/EditorWorkspace.tsx#L316-L800)
+- [EditorCanvas.tsx:1031-1484](file://src/components/editor/EditorCanvas.tsx#L1031-L1484)
+- [PageFilmstrip.tsx:23-133](file://src/components/editor/PageFilmstrip.tsx#L23-L133)
+- [BookletPreview.tsx:31-238](file://src/components/editor/BookletPreview.tsx#L31-L238)
+- [persistence.ts:19-139](file://src/lib/editor/persistence.ts#L19-L139)
 - [history.ts:1-10](file://src/lib/editor/history.ts#L1-L10)
-- [persistence.ts:80-109](file://src/lib/editor/persistence.ts#L80-L109)
 - [route.ts (page save/load):31-42](file://src/app/api/submissions/[id]/pages/[pageLabel]/route.ts#L31-L42)
 - [submission-store.ts:14-30](file://src/lib/editor/submission-store.ts#L14-L30)
 - [submission-store.ts:101-147](file://src/lib/editor/submission-store.ts#L101-L147)
@@ -183,11 +212,12 @@ WK->>DB : publish artifacts, mark COMPLETED
 
 ## Detailed Component Analysis
 
-### DraftPersistence: Local Recovery and Save Coalescing
+### DraftPersistence: Local Recovery, Save Coalescing, and Inline Text Editing
 - Maintains per-part state (title and each page label) with value, saved checkpoint, and revision.
 - Persists dirty parts to localStorage under a scoped key; validates recovery payloads on load.
 - Coalesces concurrent flushes per part; only the latest value is sent when multiple edits occur during one request flight.
-- Emits save states (idle, saving, saved, error) and warns once if localStorage is unavailable.
+- Emits save states (idle, saving, saved, error, conflict) and warns once if localStorage is unavailable.
+- **Enhanced**: Supports inline text editing with `setInlineDraft()` method that tracks uncommitted text separately from persisted values, ensuring inline edits never reach the server until explicitly committed.
 
 ```mermaid
 flowchart TD
@@ -203,65 +233,169 @@ Flight --> |No| Send["transport(part, value, revision)"]
 Send --> Update["update saved and revision"]
 Update --> Notify
 Notify --> End
+InlineStart(["setInlineDraft(part, value)"]) --> InlineCheck{"inline exists?"}
+InlineCheck --> |No| CreateInline["create inline draft"]
+InlineCheck --> |Yes| UpdateInline["update inline draft"]
+CreateInline --> InlineNotify["notify()"]
+UpdateInline --> InlineNotify
+InlineNotify --> InlinePersist["write inline to localStorage"]
 ```
 
 **Diagram sources**
-- [persistence.ts:26-109](file://src/lib/editor/persistence.ts#L26-L109)
+- [persistence.ts:19-139](file://src/lib/editor/persistence.ts#L19-L139)
 
 **Section sources**
-- [persistence.ts:11-122](file://src/lib/editor/persistence.ts#L11-L122)
+- [persistence.ts:19-139](file://src/lib/editor/persistence.ts#L19-L139)
 - [persistence.test.ts:108-136](file://tests/unit/persistence.test.ts#L108-L136)
 
-### EditorWorkspace: Autosave, Recovery, Lifecycle, and Optimized History Management
+### EditorWorkspace: Autosave, Recovery, Lifecycle, and Page-by-Page Workspace Management
 - Creates or loads a submission, seeds DraftPersistence with server-provided revisions, and wires transport functions to PATCH/PUT endpoints.
 - Detects and offers to restore local recovery data on load; clears it if discarded.
 - Debounces autosave for title and pages; prevents navigation when dirty; reconnects on online events.
 - Manages history, template merging, asset loading, and active draft pointer for "Continue editing".
-- **Enhanced**: Title input now uses separate focus and change handlers - `onFocus` triggers history entry creation while `onChange` only updates the title state without creating history entries, reducing unnecessary history entries during active typing sessions.
+- **New**: Manages the page-by-page workspace with active page tracking, swipe gesture coordination, and integration with PageFilmstrip and BookletPreview components.
+- **New**: Coordinates inline text editing workflow through EditorCanvas callbacks for draft and commit operations.
 
 ```mermaid
 sequenceDiagram
 participant EW as "EditorWorkspace"
-participant HM as "History Manager"
-participant DP as "DraftPersistence"
-participant LS as "localStorage"
-participant API as "Submissions API"
+EC as "EditorCanvas"
+PF as "PageFilmstrip"
+BP as "BookletPreview"
+HM as "History Manager"
+DP as "DraftPersistence"
+API as "Submissions API"
 EW->>API : GET /api/submissions/ : id
 API-->>EW : submission + pages
 EW->>DP : construct with seed {title, pages}
-EW->>LS : read recovery
-alt recovery found
-EW->>DP : restore(recovery)
-EW->>EW : merge recovered title/pages
-else no recovery
-EW->>DP : clearRecovery()
-end
-Note over EW,HM : Optimized History Management
-EW->>HM : onFocus() -> pushHistory()
-EW->>EW : onChange() -> setTitle() only
-EW->>DP : set(title, pages) periodically
+EW->>EC : render with scene + callbacks
+EC->>EW : onTextCommit(elementId, text)
+EW->>DP : set(pageLabel, sceneJson)
 EW->>DP : flushAll() after debounce
 DP->>API : PATCH/PUT with revision
 API-->>DP : new revision
 DP-->>EW : saved state
+EW->>PF : update active page
+EW->>BP : generate previews
 ```
 
 **Diagram sources**
-- [EditorWorkspace.tsx:493-661](file://src/components/editor/EditorWorkspace.tsx#L493-L661)
-- [EditorWorkspace.tsx:773-836](file://src/components/editor/EditorWorkspace.tsx#L773-L836)
-- [EditorWorkspace.tsx:1715-1724](file://src/components/editor/EditorWorkspace.tsx#L1715-L1724)
-- [history.ts:1-10](file://src/lib/editor/history.ts#L1-L10)
+- [EditorWorkspace.tsx:316-800](file://src/components/editor/EditorWorkspace.tsx#L316-L800)
+- [EditorCanvas.tsx:1031-1484](file://src/components/editor/EditorCanvas.tsx#L1031-L1484)
+- [PageFilmstrip.tsx:23-133](file://src/components/editor/PageFilmstrip.tsx#L23-L133)
+- [BookletPreview.tsx:31-238](file://src/components/editor/BookletPreview.tsx#L31-L238)
 - [persistence.ts:35-79](file://src/lib/editor/persistence.ts#L35-L79)
 
 **Section sources**
-- [EditorWorkspace.tsx:432-771](file://src/components/editor/EditorWorkspace.tsx#L432-L771)
-- [EditorWorkspace.tsx:773-836](file://src/components/editor/EditorWorkspace.tsx#L773-L836)
-- [EditorWorkspace.tsx:1715-1724](file://src/components/editor/EditorWorkspace.tsx#L1715-L1724)
+- [EditorWorkspace.tsx:316-800](file://src/components/editor/EditorWorkspace.tsx#L316-L800)
+- [EditorCanvas.tsx:1031-1484](file://src/components/editor/EditorCanvas.tsx#L1031-L1484)
+- [PageFilmstrip.tsx:23-133](file://src/components/editor/PageFilmstrip.tsx#L23-L133)
+- [BookletPreview.tsx:31-238](file://src/components/editor/BookletPreview.tsx#L31-L238)
 - [ContinueEditingButton.tsx:1-68](file://src/components/dashboard/ContinueEditingButton.tsx#L1-L68)
+
+### EditorCanvas: Interactive Canvas with Inline Text Editing and Swipe Navigation
+- Provides Konva-based canvas rendering for images, text, and shape elements with drag, resize, and transform capabilities.
+- **New**: Implements swipe gesture recognition for page navigation with configurable thresholds for distance, drift, and duration.
+- **New**: Supports inline text editing through overlay textarea that matches text element positioning, font, and rotation.
+- **New**: Handles template element rendering with selective text editing capabilities while keeping visual properties locked.
+- **New**: Integrates with guided typography system through GuidedCanvasText component for path-rendered text.
+- **New**: Provides image cropping interface with visual feedback and constraint enforcement.
+
+```mermaid
+classDiagram
+class EditorCanvas {
++scene : EditorScene
++assets : CanvasAsset[]
++selectedElementId : string
++onSelectElement()
++onSceneChange()
++onSwipeLeft()
++onSwipeRight()
++onTextCommit()
++onTextDraft()
+}
+class CanvasTextEditor {
++element : TextElement
++scale : number
++onCommit()
++onCancel()
++onDraft()
+}
+class SwipeGesture {
++handleTouchStart()
++handleTouchMove()
++handleTouchEnd()
+}
+class TemplateLayerElement {
++element : EditorElement
++isTextEditable : boolean
++isSelected : boolean
++isEditing : boolean
+}
+EditorCanvas --> CanvasTextEditor : manages
+EditorCanvas --> SwipeGesture : implements
+EditorCanvas --> TemplateLayerElement : renders
+```
+
+**Diagram sources**
+- [EditorCanvas.tsx:1031-1484](file://src/components/editor/EditorCanvas.tsx#L1031-L1484)
+- [EditorCanvas.tsx:944-1029](file://src/components/editor/EditorCanvas.tsx#L944-L1029)
+- [EditorCanvas.tsx:740-903](file://src/components/editor/EditorCanvas.tsx#L740-L903)
+
+**Section sources**
+- [EditorCanvas.tsx:1031-1484](file://src/components/editor/EditorCanvas.tsx#L1031-L1484)
+- [EditorCanvas.tsx:944-1029](file://src/components/editor/EditorCanvas.tsx#L944-L1029)
+- [EditorCanvas.tsx:740-903](file://src/components/editor/EditorCanvas.tsx#L740-L903)
+- [GuidedCanvasText.tsx:13-162](file://src/components/editor/GuidedCanvasText.tsx#L13-L162)
+
+### PageFilmstrip: Horizontal Page Navigation with Thumbnails
+- Displays all eight booklet pages in reading order as a horizontal scrollable strip.
+- Shows thumbnail previews, element counts, and page labels for each page.
+- Implements smooth scrolling to keep the active page tile centered in view.
+- Provides accessible button interface with aria-labels and current page indication.
+- Supports disabled state for read-only scenarios.
+
+```mermaid
+flowchart TD
+PF["PageFilmstrip"] --> Scroll["Horizontal Scroll Container"]
+Scroll --> Tiles["Page Tiles (8 total)"]
+Tiles --> Thumbnail["Thumbnail Preview"]
+Tiles --> Label["Page Label + Number"]
+Tiles --> Count["Element Count"]
+Tiles --> ActiveState["Active State Styling"]
+```
+
+**Diagram sources**
+- [PageFilmstrip.tsx:23-133](file://src/components/editor/PageFilmstrip.tsx#L23-L133)
+
+**Section sources**
+- [PageFilmstrip.tsx:23-133](file://src/components/editor/PageFilmstrip.tsx#L23-L133)
+
+### BookletPreview: Whole-Book Overview Dialog
+- Renders all eight pages in a modal dialog with grid layout for desktop and responsive layout for mobile.
+- Uses the same design-resolved scenes as the main editor for consistent preview rendering.
+- Provides click-to-jump functionality that closes the preview and navigates to the selected page.
+- Implements proper focus management, keyboard navigation, and accessibility features.
+- Generates thumbnails using the same rendering pipeline as the editor for accurate previews.
+
+```mermaid
+flowchart TD
+BP["BookletPreview"] --> Modal["Modal Dialog"]
+Modal --> Grid["Grid Layout (2x4 or 4x2)"]
+Grid --> Pages["8 Page Previews"]
+Pages --> ClickHandler["Click to Navigate"]
+Pages --> ErrorDisplay["Error Display"]
+Pages --> LoadingState["Loading State"]
+```
+
+**Diagram sources**
+- [BookletPreview.tsx:31-238](file://src/components/editor/BookletPreview.tsx#L31-L238)
+
+**Section sources**
+- [BookletPreview.tsx:31-238](file://src/components/editor/BookletPreview.tsx#L31-L238)
 
 ### History Management: Efficient Undo/Redo System
 - Provides undo/redo functionality using past/present/future stack pattern.
-- **Enhanced**: Optimized history entry creation separates focus events from typing events to reduce unnecessary history entries during active user interaction.
 - Supports keyboard shortcuts (Ctrl+Z/Ctrl+Shift+Z) for undo/redo operations.
 - Maintains maximum history depth to prevent memory bloat.
 
@@ -281,8 +415,7 @@ class HistoryManager {
 class EditorWorkspace {
 +title : string
 +pagesByLabel : Record~PageLabel, PageRecord~
-+onFocus()
-+onChange()
++activePageLabel : PageLabel
 }
 HistoryManager --> HistoryState : manages
 EditorWorkspace --> HistoryManager : uses for undo/redo
@@ -290,13 +423,11 @@ EditorWorkspace --> HistoryManager : uses for undo/redo
 
 **Diagram sources**
 - [history.ts:1-10](file://src/lib/editor/history.ts#L1-L10)
-- [EditorWorkspace.tsx:856-878](file://src/components/editor/EditorWorkspace.tsx#L856-L878)
-- [EditorWorkspace.tsx:1715-1724](file://src/components/editor/EditorWorkspace.tsx#L1715-L1724)
+- [EditorWorkspace.tsx:354-360](file://src/components/editor/EditorWorkspace.tsx#L354-L360)
 
 **Section sources**
 - [history.ts:1-10](file://src/lib/editor/history.ts#L1-L10)
-- [EditorWorkspace.tsx:856-878](file://src/components/editor/EditorWorkspace.tsx#L856-L878)
-- [EditorWorkspace.tsx:1715-1724](file://src/components/editor/EditorWorkspace.tsx#L1715-L1724)
+- [EditorWorkspace.tsx:354-360](file://src/components/editor/EditorWorkspace.tsx#L354-L360)
 
 ### Server Submission Store: Validation, Locking, Revisions, and Enhanced Error Handling
 - Enforces editability (draft or template mode) and revision checks to prevent lost updates.
@@ -390,8 +521,10 @@ API-->>UI : updated status
 
 ## Dependency Analysis
 - EditorWorkspace depends on DraftPersistence for autosave and recovery, History Management for undo/redo functionality, and on submissions APIs for lifecycle and content.
+- EditorCanvas depends on Konva for canvas rendering, GuidedCanvasText for typography, and provides swipe gesture and inline text editing capabilities.
+- PageFilmstrip and BookletPreview provide complementary navigation and preview functionality.
 - DraftPersistence depends on browser Storage and the transport function that calls PATCH/PUT endpoints.
-- History Management provides efficient snapshot management with optimized entry creation patterns.
+- History Management provides efficient snapshot management.
 - Submission APIs depend on Prisma models and the submission store for locking, validation, and enhanced error handling.
 - Render pipeline depends on database queues and worker processes for reliable export.
 
@@ -399,6 +532,10 @@ API-->>UI : updated status
 graph LR
 EW["EditorWorkspace.tsx"] --> DP["DraftPersistence"]
 EW --> HM["History Management"]
+EW --> EC["EditorCanvas"]
+EW --> PF["PageFilmstrip"]
+EW --> BP["BookletPreview"]
+EC --> GCT["GuidedCanvasText"]
 DP --> API_PUT["PUT /:id/pages/:label"]
 DP --> API_PATCH["PATCH /:id"]
 API_PUT --> SS["submission-store.ts"]
@@ -411,9 +548,11 @@ UI["RenderProgress.tsx"] --> RQ
 ```
 
 **Diagram sources**
-- [EditorWorkspace.tsx:432-771](file://src/components/editor/EditorWorkspace.tsx#L432-L771)
-- [EditorWorkspace.tsx:1715-1724](file://src/components/editor/EditorWorkspace.tsx#L1715-L1724)
-- [persistence.ts:11-122](file://src/lib/editor/persistence.ts#L11-L122)
+- [EditorWorkspace.tsx:316-800](file://src/components/editor/EditorWorkspace.tsx#L316-L800)
+- [EditorCanvas.tsx:1031-1484](file://src/components/editor/EditorCanvas.tsx#L1031-L1484)
+- [PageFilmstrip.tsx:23-133](file://src/components/editor/PageFilmstrip.tsx#L23-L133)
+- [BookletPreview.tsx:31-238](file://src/components/editor/BookletPreview.tsx#L31-L238)
+- [persistence.ts:19-139](file://src/lib/editor/persistence.ts#L19-L139)
 - [history.ts:1-10](file://src/lib/editor/history.ts#L1-L10)
 - [submission-store.ts:25-147](file://src/lib/editor/submission-store.ts#L25-L147)
 - [submission-store.ts:14-30](file://src/lib/editor/submission-store.ts#L14-L30)
@@ -422,9 +561,11 @@ UI["RenderProgress.tsx"] --> RQ
 - [RenderProgress.tsx:1-30](file://src/components/submissions/RenderProgress.tsx#L1-L30)
 
 **Section sources**
-- [EditorWorkspace.tsx:432-771](file://src/components/editor/EditorWorkspace.tsx#L432-L771)
-- [EditorWorkspace.tsx:1715-1724](file://src/components/editor/EditorWorkspace.tsx#L1715-L1724)
-- [persistence.ts:11-122](file://src/lib/editor/persistence.ts#L11-L122)
+- [EditorWorkspace.tsx:316-800](file://src/components/editor/EditorWorkspace.tsx#L316-L800)
+- [EditorCanvas.tsx:1031-1484](file://src/components/editor/EditorCanvas.tsx#L1031-L1484)
+- [PageFilmstrip.tsx:23-133](file://src/components/editor/PageFilmstrip.tsx#L23-L133)
+- [BookletPreview.tsx:31-238](file://src/components/editor/BookletPreview.tsx#L31-L238)
+- [persistence.ts:19-139](file://src/lib/editor/persistence.ts#L19-L139)
 - [history.ts:1-10](file://src/lib/editor/history.ts#L1-L10)
 - [submission-store.ts:25-147](file://src/lib/editor/submission-store.ts#L25-L147)
 - [submission-store.ts:14-30](file://src/lib/editor/submission-store.ts#L14-L30)
@@ -437,7 +578,9 @@ UI["RenderProgress.tsx"] --> RQ
 - Debounced autosave balances responsiveness with bandwidth usage.
 - Revision-based concurrency control prevents lost updates without heavy locking at the client.
 - Durable render jobs with leases ensure long-running exports are resilient to worker restarts.
-- **Enhanced**: Optimized history management reduces unnecessary history entries during active typing sessions, improving performance and user experience.
+- **New**: Swipe gesture recognition uses optimized touch event handling with configurable thresholds to prevent accidental navigation.
+- **New**: Inline text editing uses overlay textarea approach that minimizes re-renders and maintains performance during typing.
+- **New**: Thumbnail generation for filmstrip and booklet preview uses memoization and lazy loading for optimal performance.
 - **Enhanced**: Error handling minimizes performance impact while providing comprehensive diagnostic information.
 
 [No sources needed since this section provides general guidance]
@@ -447,19 +590,17 @@ UI["RenderProgress.tsx"] --> RQ
 - Stale revision conflicts: If another tab saved a newer version, the server returns a conflict; the client preserves local edits and prompts reload to reconcile.
 - Network offline: Autosave will not complete; reconnection triggers flushAll to push pending changes.
 - Render failures: Polling shows job attempts and next attempt time; users can retry safely after failure.
+- **New**: Swipe navigation issues: Check that touch events are properly handled and that the stage background is being used for gesture detection rather than element interactions.
+- **New**: Inline text editing problems: Verify that text elements are not locked and that the overlay textarea is properly positioned and styled.
 - **Enhanced**: Database errors now provide detailed Prisma error codes and metadata in server logs for faster diagnosis of connection issues, constraint violations, and other database problems.
-- **Enhanced**: History management improvements reduce unnecessary undo/redo entries during active typing, making the undo/redo experience more intuitive and performant.
 
-**Updated** Enhanced troubleshooting capabilities now include detailed Prisma error diagnostics with error code extraction and metadata logging for improved database issue resolution, along with optimized history management for better user experience.
+**Updated** Enhanced troubleshooting capabilities now include detailed Prisma error diagnostics with error code extraction and metadata logging for improved database issue resolution, along with new guidance for the rebuilt editor interface including swipe navigation and inline text editing.
 
 **Section sources**
-- [persistence.ts:32-34](file://src/lib/editor/persistence.ts#L32-L34)
-- [persistence.ts:67-79](file://src/lib/editor/persistence.ts#L67-L79)
-- [EditorWorkspace.tsx:817-828](file://src/components/editor/EditorWorkspace.tsx#L817-L828)
-- [EditorWorkspace.tsx:1715-1724](file://src/components/editor/EditorWorkspace.tsx#L1715-L1724)
-- [submission-store.ts:40-44](file://src/lib/editor/submission-store.ts#L40-L44)
-- [submission-store.ts:14-30](file://src/lib/editor/submission-store.ts#L14-L30)
+- [persistence.ts:56-105](file://src/lib/editor/persistence.ts#L56-L105)
+- [EditorCanvas.tsx:1106-1144](file://src/components/editor/EditorCanvas.tsx#L1106-L1144)
+- [EditorCanvas.tsx:944-1029](file://src/components/editor/EditorCanvas.tsx#L944-L1029)
 - [RenderProgress.tsx:1-30](file://src/components/submissions/RenderProgress.tsx#L1-L30)
 
 ## Conclusion
-The editor's persistence and recovery system combines optimistic local state, robust localStorage recovery, strict server-side revision control, and a durable render pipeline with enhanced error handling and optimized history management. Together, these mechanisms protect user work across reloads, network issues, and concurrent edits while enabling reliable export workflows, providing comprehensive database error diagnostics for improved operational visibility, and delivering a smoother user experience through efficient history management that reduces unnecessary undo/redo entries during active typing sessions.
+The editor's persistence and recovery system combines optimistic local state, robust localStorage recovery, strict server-side revision control, and a durable render pipeline with enhanced error handling. The substantial rebuild introduces a modern page-by-page workspace with swipe navigation, filmstrip view, and booklet preview capabilities. Enhanced text editing with inline canvas text editing allows users to double-click text boxes for direct editing with proper undo/redo handling and template override support. Together, these mechanisms protect user work across reloads, network issues, and concurrent edits while enabling reliable export workflows, providing comprehensive database error diagnostics for improved operational visibility, and delivering a superior user experience through intuitive navigation and editing interfaces.

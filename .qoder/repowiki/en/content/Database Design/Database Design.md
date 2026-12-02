@@ -3,22 +3,25 @@
 <cite>
 **Referenced Files in This Document**
 - [schema.prisma](file://prisma/schema.prisma)
-- [migration.sql](file://prisma/migrations/20260929090000_add_ai_book_jobs/migration.sql)
-- [ai-book-worker.ts](file://src/workers/ai-book-worker.ts)
-- [ai-book-job.ts](file://src/lib/ai/ai-book-job.ts)
-- [pipeline.ts](file://src/lib/ai/pipeline.ts)
-- [route.ts](file://src/app/api/ai/books/route.ts)
-- [route.ts](file://src/app/api/ai/books/[id]/route.ts)
+- [20261122120000_marketplace_compatibility_foundation/migration.sql](file://prisma/migrations/20261122120000_marketplace_compatibility_foundation/migration.sql)
+- [20261125120000_commercial_listing_registry/migration.sql](file://prisma/migrations/20261125120000_commercial_listing_registry/migration.sql)
+- [20261129120000_marketplace_checkout_quotes/migration.sql](file://prisma/migrations/20261129120000_marketplace_checkout_quotes/migration.sql)
+- [20261130120000_marketplace_sealed_order_items/migration.sql](file://prisma/migrations/20261130120000_marketplace_sealed_order_items/migration.sql)
+- [20261201120000_marketplace_atomic_settlement/migration.sql](file://prisma/migrations/20261201120000_marketplace_atomic_settlement/migration.sql)
+- [20261202120000_purchased_download_audits/migration.sql](file://prisma/migrations/20261202120000_purchased_download_audits/migration.sql)
+- [20261215120000_production_lease_reservations/migration.sql](file://prisma/migrations/20261215120000_production_lease_reservations/migration.sql)
 </cite>
 
 ## Update Summary
 **Changes Made**
-- Enhanced Submission model with aiGenerated and qaSampled fields for AI pipeline tracking
-- Added new AiBookJob table for autonomous AI book creation lifecycle management
-- Implemented lease/heartbeat/fencing mechanisms for distributed job processing
-- Integrated AI book worker system with stage-based pipeline processing
-- Added API endpoints for AI book job creation and status polling
-- Updated database schema with comprehensive indexing for job queue operations
+- Replaced string-based status columns with native Postgres enums for type-safe state machines across User, Submission, Order, Payment, and marketplace models
+- Introduced MarketplaceListing, Category, RightsPolicy, ListingReview, and PublicationPublicMedia for commercial listing governance
+- Added CheckoutQuote as an immutable buyer-facing price preview tied to PricingProfileVersion and MarketplaceControl revision
+- Split Order into a sealed header plus OrderItem rows that capture exact product, pricing, artifact, and commission snapshots
+- Created MarketplaceSettlement, DownloadEntitlement, FulfillmentJob, FulfillmentItem, and CommissionEntry for atomic post-payment accounting
+- Added PurchasedDownloadRequest and PurchasedDownloadEvent append-only audit trails for digital delivery observations
+- Introduced ProductionClaim, ProductionLeaseEvent, ProductionExecutionEvent, ReprintAuthorization, ReprintClaim, ReprintLeaseEvent, ReprintExecutionEvent, and ReprintClosure for production and replacement workflows
+- Added extensive PostgreSQL triggers, constraints, and append-only enforcement to protect marketplace, finance, and production data integrity
 
 ## Table of Contents
 1. [Introduction](#introduction)
@@ -33,172 +36,157 @@
 10. [Appendices](#appendices)
 
 ## Introduction
-This document describes the comprehensive database design for Titchybook Creator, now enhanced with autonomous AI book creation capabilities. The schema includes the original editor ecosystem plus new AI pipeline components that enable end-to-end automated booklet generation with quality assurance workflows. Key additions include:
-- Enhanced Submission model with aiGenerated and qaSampled flags for AI pipeline tracking
-- New AiBookJob table implementing distributed job processing with lease/heartbeat/fencing
-- Stage-based pipeline architecture (CONCEPT → CONTENT → COMPOSE → RENDER → QA)
-- Robust error handling with retry mechanisms and terminal failure states
-- Comprehensive indexing strategy optimized for concurrent job processing
-- Integration with existing template system and rendering infrastructure
+This document describes the Titchybook Creator database design after a major restructuring that moved state-machine columns from plain strings to native Postgres enums and added a comprehensive marketplace, checkout, settlement, fulfillment, and production system. The schema now supports:
+- Type-safe enum-driven states for users, submissions, orders, payments, AI jobs, render jobs, listings, pricing profiles, readiness policies, and marketplace controls
+- A commercial listing registry with rights acceptance, listing review, public media, and publication safety
+- Immutable checkout quotes that validate products, artifacts, pricing lines, and marketplace control revisions
+- Sealed order headers with separate OrderItem rows preserving original product and pricing evidence
+- Atomic marketplace settlement records linking orders, entitlements, fulfillment, and commission accruals
+- Append-only download, production, reprint, refund, dispute, cancellation, payout, and readiness audit trails
+- Strong referential integrity enforced by foreign keys, unique constraints, check constraints, and PostgreSQL triggers
 
 ## Project Structure
-The database schema has evolved to support both traditional manual creation and autonomous AI-generated books through a sophisticated job processing system.
+The database is defined in Prisma and materialized through a long sequence of additive migrations. Recent migrations introduce enums, commerce tables, financial records, and append-only event tables while preserving legacy print behavior behind explicit origin and barrier constraints.
 
 ```mermaid
 graph TB
-subgraph "Prisma Layer"
-PRISMA_SCHEMA["prisma/schema.prisma"]
-AI_MIG["20260929090000_add_ai_book_jobs/migration.sql"]
-INIT_MIG["20260316171130_init/migration.sql"]
-EDITOR_MIG["20260424120000_editor_foundation/migration.sql"]
-ORDERS_MIG["20260430000000_orders/migration.sql"]
-TEMPLATE_MIG["20260501123018_add_template_system/migration.sql"]
-end
-subgraph "AI Processing Layer"
-AI_WORKER["src/workers/ai-book-worker.ts"]
-JOB_MANAGER["src/lib/ai/ai-book-job.ts"]
-PIPELINE["src/lib/ai/pipeline.ts"]
-API_ROUTES["src/app/api/ai/books/*"]
-end
-subgraph "Application Layer"
-SUB_API["src/app/api/submissions/*"]
-ORDER_API["src/app/api/orders/*"]
-ADMIN_API["src/app/api/admin/*"]
-PDF_GEN["src/lib/pdf/generate.ts"]
-S3["src/lib/s3.ts"]
-end
-PRISMA_SCHEMA --> AI_MIG
-PRISMA_SCHEMA --> INIT_MIG
-PRISMA_SCHEMA --> EDITOR_MIG
-PRISMA_SCHEMA --> ORDERS_MIG
-PRISMA_SCHEMA --> TEMPLATE_MIG
-AI_WORKER --> JOB_MANAGER
-JOB_MANAGER --> PIPELINE
-API_ROUTES --> JOB_MANAGER
-JOB_MANAGER --> SUB_API
-SUB_API --> S3
-ORDER_API --> PDF_GEN
+SCHEMA["prisma/schema.prisma"] --> ENUMS["Native Postgres enums"]
+SCHEMA --> CORE["User, Submission, Asset, TemplateElement, PricingConfig, VaultEntry"]
+SCHEMA --> AI["AiBookJob, RenderJob, QueueDrainRun, RateLimitBucket, PaymentAlert"]
+SCHEMA --> MARKETPLACE["MarketplaceListing, Category, RightsPolicy, ListingReview, PublicationPublicMedia"]
+SCHEMA --> CHECKOUT["CheckoutQuote, PricingProfile, PricingProfileVersion, PricingScopeEvent, PricingSimulationScenario"]
+SCHEMA --> ORDERS["Order, OrderItem, FulfillmentJob, FulfillmentItem"]
+SCHEMA --> SETTLEMENT["MarketplaceSettlement, DownloadEntitlement, CommissionEntry"]
+SCHEMA --> AUDIT["PurchasedDownloadRequest, PurchasedDownloadEvent, ProductionClaim, ProductionLeaseEvent, ProductionExecutionEvent"]
+SCHEMA --> REPRINT["ReprintAuthorization, ReprintClaim, ReprintLeaseEvent, ReprintExecutionEvent, ReprintClosure"]
+SCHEMA --> READINESS["ReadinessPolicyVersion, ReadinessPolicyManifest, ReadinessVerificationChallenge, ReadinessTechnicalReceipt, ReadinessCommercialApproval, ReadinessLaunchApproval, ReadinessRevocation"]
+MIGRATION["Recent migration SQL files"] --> DB["PostgreSQL"]
+SCHEMA --> DB
 ```
 
 **Diagram sources**
-- [schema.prisma:1-275](file://prisma/schema.prisma#L1-L275)
-- [migration.sql:1-47](file://prisma/migrations/20260929090000_add_ai_book_jobs/migration.sql#L1-L47)
-- [ai-book-worker.ts:1-34](file://src/workers/ai-book-worker.ts#L1-L34)
-- [ai-book-job.ts:1-173](file://src/lib/ai/ai-book-job.ts#L1-L173)
-- [pipeline.ts:1-365](file://src/lib/ai/pipeline.ts#L1-L365)
-- [route.ts:1-53](file://src/app/api/ai/books/route.ts#L1-L53)
+- [schema.prisma:10-184](file://prisma/schema.prisma#L10-L184)
+- [schema.prisma:186-2196](file://prisma/schema.prisma#L186-L2196)
+- [20261122120000_marketplace_compatibility_foundation/migration.sql:1-81](file://prisma/migrations/20261122120000_marketplace_compatibility_foundation/migration.sql#L1-L81)
+- [20261125120000_commercial_listing_registry/migration.sql:1-223](file://prisma/migrations/20261125120000_commercial_listing_registry/migration.sql#L1-L223)
+- [20261129120000_marketplace_checkout_quotes/migration.sql:1-158](file://prisma/migrations/20261129120000_marketplace_checkout_quotes/migration.sql#L1-L158)
+- [20261130120000_marketplace_sealed_order_items/migration.sql:1-206](file://prisma/migrations/20261130120000_marketplace_sealed_order_items/migration.sql#L1-L206)
+- [20261201120000_marketplace_atomic_settlement/migration.sql:1-263](file://prisma/migrations/20261201120000_marketplace_atomic_settlement/migration.sql#L1-L263)
+- [20261202120000_purchased_download_audits/migration.sql:1-82](file://prisma/migrations/20261202120000_purchased_download_audits/migration.sql#L1-L82)
+- [20261215120000_production_lease_reservations/migration.sql:1-165](file://prisma/migrations/20261215120000_production_lease_reservations/migration.sql#L1-L165)
 
 ## Core Components
-This section documents the enhanced model set supporting both manual and AI-driven booklet creation workflows.
+The schema now centers on several layered domains: identity and creation, AI pipeline processing, commercial listings and pricing, checkout and sealed orders, settlement and fulfillment, and append-only audit trails for purchases, production, and readiness.
 
-### Enhanced Submission Model
-**Updated** - Now includes AI pipeline tracking fields
-
-- Purpose: Represents booklet creation requests with multiple creation modes including AI-generated content
-- Key fields:
-  - id: String, primary key, cuid()
-  - userId: String, foreign key to User
-  - mode: String, default "LEGACY_UPLOAD"; supports "EDITOR", "TEMPLATE"
-  - title: String?, optional project title
-  - status: String, default "PENDING"; includes "DRAFT", "PROCESSING", "APPROVED", "REJECTED", "FAILED"
-  - pdfS3Key: String?, nullable S3 key for generated PDF
-  - previewS3Key: String?, nullable S3 key for preview
-  - rejectionReason: String?, nullable reason when rejected
-  - editorVersion: Int, default 1, tracks editor compatibility
-  - revision: Int, default 0, version counter for submissions
-  - submittedAt: DateTime?, timestamp when submitted
-  - **aiGenerated**: Boolean, default false, marks AI-created submissions
-  - **qaSampled**: Boolean, default false, flags submissions for admin spot-check after auto-approval
-  - templateId: String?, self-reference to parent template (set on instances)
-  - templateVersion: Int?, snapshot of template version when instance created
-  - isTemplate: Boolean, default false, true for template submissions
-  - version: Int, default 1, template version counter (incremented on publish)
-  - publishedAt: DateTime?, when template was published
-  - createdAt/updatedAt: Timestamps
-- Relationships:
-  - Belongs to User (one-to-many)
-  - One-to-many with SubmissionImage via submissionId
-  - One-to-many with SubmissionPage via submissionId
-  - One-to-many with Order via submissionId
-  - One-to-many with TemplateElement via templateId (relation "TemplateElements")
-  - One-to-many with Submission via templateId (relation "TemplateInstances")
-  - One-to-one with Template via templateId (relation "TemplateInstances")
-  - One-to-many with AiBookJob via submissionId
-- Indexes:
-  - Index on userId for efficient user-scoped queries
-  - Index on isTemplate for template filtering
-  - Index on templateId for template relationships
+### Native Postgres Enums
+State-machine values are declared as Postgres enums so invalid or misspelled states cannot be silently persisted. Key enums include:
+- UserRole: USER, ADMIN
+- ReadinessScope: DIGITAL_SALES, PHYSICAL_SALES, PRODUCTION
+- ReadinessPolicyKind: COMMERCE_CORE, CONTENT_RIGHTS, PRIVACY, SHARED_ECONOMICS, DIGITAL_TERMS, DIGITAL_ECONOMICS, DIGITAL_FINANCE, PHYSICAL_ECONOMICS, SHIPPING, PHYSICAL_DELIVERY, PHYSICAL_FINANCE, PRODUCTION_SERVICE, RETENTION_MASTERS, RETENTION_DIGITAL_COPIES, RETENTION_EDITIONS, RETENTION_PURCHASE_FINANCE, RETENTION_RIGHTS_CONSENT, RETENTION_PHYSICAL_FULFILLMENT
+- SubmissionMode: LEGACY_UPLOAD, EDITOR, TEMPLATE
+- SubmissionStatus: DRAFT, PENDING, APPROVED, REJECTED, PROCESSING, FAILED
+- PublicationApprovalKind: MANUAL, AI, IMPORTED_UNKNOWN
+- PublicationArtifactKind: PRINT, READING, COVER, PREVIEW
+- MarketplaceListingStatus: DRAFT, PENDING_REVIEW, ACTIVE, REJECTED, WITHDRAWN, DISABLED
+- ListingReviewDecision: APPROVE, REJECT, DISABLE, RETURN_TO_DRAFT
+- PublicMediaKind: COVER, PREVIEW
+- PricingProfileKind: STANDARD, AUTOMATIC, CODE
+- PricingProfileAction: DRAFT, PUBLISH, ACTIVATE, DEACTIVATE
+- OrderOrigin: LEGACY_PRINT, MARKETPLACE
+- OrderItemFormat: PHYSICAL, DIGITAL
+- OrderStatus: PENDING_PAYMENT, PAID, IN_PRODUCTION, SHIPPED, DELIVERED, CANCELLED
+- OrderPaymentState: UNPAID, PROCESSING, PAID, MANUAL_PAID, PARTIALLY_REFUNDED, REFUNDED, DISPUTED, DISPUTE_LOST, REVIEW, FAILED
+- PaymentAttemptStatus: PREPARED, AMBIGUOUS, OPEN, PROCESSING, SUCCEEDED, FAILED, EXPIRED, REVIEW
+- PaymentEventStatus: RECEIVED, PROCESSED, REVIEW, UNMATCHED, IGNORED, FAILED
+- VaultEntryStatus: STORED, WITHDRAWN, CANCELLED
+- AiBookJobStatus: QUEUED, PROCESSING, COMPLETED, FAILED
+- AiBookStage: CONCEPT, CONTENT, COMPOSE, RENDER, QA
+- RenderJobStatus: QUEUED, PROCESSING, COMPLETED, FAILED
 
 **Section sources**
-- [schema.prisma:33-73](file://prisma/schema.prisma#L33-L73)
-- [migration.sql:1-3](file://prisma/migrations/20260929090000_add_ai_book_jobs/migration.sql#L1-L3)
+- [schema.prisma:10-184](file://prisma/schema.prisma#L10-L184)
 
-### AiBookJob Model (New)
-- Purpose: Manages autonomous AI book creation jobs with distributed processing capabilities
-- Key fields:
-  - id: String, primary key, cuid()
-  - userId: String, foreign key to User
-  - concept: String, user prompt (max 2000 chars enforced in API)
-  - templateId: String?, optional user-chosen template; otherwise AI-selected
-  - submissionId: String?, set once COMPOSE succeeds
-  - renderJobId: String?, set once RENDER is enqueued
-  - status: String, default "QUEUED"; supports "PROCESSING", "COMPLETED", "FAILED"
-  - stage: String, default "CONCEPT"; supports "CONTENT", "COMPOSE", "RENDER", "QA"
-  - stageOutput: Json?, persists per-stage output { contentPlan?, templateId?, qaReport? }
-  - attempts: Int, default 0, tracks retry attempts
-  - maxAttempts: Int, default 3, maximum retry attempts before failure
-  - nextAttemptAt: DateTime, default now(), scheduled retry time
-  - leaseExpiresAt: DateTime?, lease expiration for distributed processing
-  - claimToken: String?, unique token for job ownership
-  - errorMessage: String?, error details for failed jobs
-  - startedAt: DateTime?, when job processing began
-  - completedAt: DateTime?, when job finished successfully
-  - createdAt/updatedAt: Timestamps
-- Relationships:
-  - Belongs to User (one-to-many)
-  - Belongs to Submission (one-to-many, nullable until COMPOSE stage)
-- Indexes:
-  - Index on userId for user-specific job queries
-  - Index on submissionId for submission-related job tracking
-  - Composite index on (status, nextAttemptAt) for job scheduling
-  - Composite index on (status, leaseExpiresAt) for lease recovery
+### User Model
+- Purpose: Identity, authentication, roles, and relationships to assets, submissions, orders, marketplace entities, finance records, and readiness policy events
+- Key fields: id, email (unique), passwordHash, name, role (UserRole), passwordResetToken, passwordResetExpires, createdAt, updatedAt
+- Relationships: assets, submissions, orders, checkoutQuotes, authoredOrderItems, downloadEntitlements, downloadRequests, productionDownloadRequests, productionClaims, productionLeaseEvents, productionExecutionEvents, reprintAuthorizations, reprintClaims, reprintLeaseEvents, reprintExecutionEvents, reprintClosures, commissionEntries, marketplaceSettlements, aiBookJobs, marketplaceApprovals, marketplaceControlEvents, readinessPolicies, readinessManifests, readinessChallenges, readinessCommercialApprovals, readinessLaunchApprovals, readinessRevocations, authoredVersions, approvedVersions, publicationQualifications, marketplaceListings, rightsPolicies, rightsAcceptances, listingReviews, publicMedia, publicationSafetyEvents, pricingProfileVersions, pricingProfileEvents, pricingScopeEvents, pricingSimulationScenarios, marketplaceRefunds, marketplaceDisputeLosses, marketplaceCancellations, checkoutCancellationRequests, checkoutShutdownIncidents, checkoutShutdownExpiryReservations, checkoutShutdownExpiryRuns, checkoutShutdownResumptionRequests, checkoutCancellationObservations, checkoutCancellationResolutions, refundResolutions, refundDispatches, refundReceipts, refundDispatchObservations, commissionPolicies, commissionReleases, authorPayouts, reservedPayouts, payoutObservations, payoutResolutions
 
 **Section sources**
-- [schema.prisma:223-250](file://prisma/schema.prisma#L223-L250)
-- [migration.sql:5-47](file://prisma/migrations/20260929090000_add_ai_book_jobs/migration.sql#L5-L47)
+- [schema.prisma:186-257](file://prisma/schema.prisma#L186-L257)
 
-### RenderJob Model (Enhanced)
-**Updated** - Now integrated with AI book pipeline
-
-- Purpose: Manages PDF rendering jobs with distributed processing capabilities
-- Key fields:
-  - id: String, primary key, cuid()
-  - submissionId: String, foreign key to Submission
-  - status: String, default "QUEUED"; supports "PROCESSING", "COMPLETED", "FAILED"
-  - attempts: Int, default 0, tracks retry attempts
-  - maxAttempts: Int, default 3, maximum retry attempts before failure
-  - inputSnapshot: Json?, preserves rendering input data
-  - nextAttemptAt: DateTime, default now(), scheduled retry time
-  - leaseExpiresAt: DateTime?, lease expiration for distributed processing
-  - claimToken: String?, unique token for job ownership
-  - errorMessage: String?, error details for failed jobs
-  - pdfS3Key: String?, generated PDF location
-  - startedAt: DateTime?, when job processing began
-  - completedAt: DateTime?, when job finished successfully
-  - createdAt/updatedAt: Timestamps
-- Relationships:
-  - Belongs to Submission (one-to-many)
-- Indexes:
-  - Index on submissionId for submission-related queries
-  - Index on status for job status filtering
-  - Composite index on (status, nextAttemptAt) for job scheduling
-  - Composite index on (status, leaseExpiresAt) for lease recovery
+### Submission Model
+- Purpose: Booklet creation requests supporting legacy uploads, editor pages, templates, and AI-generated content
+- Key fields: id, userId, mode (SubmissionMode), title, status (SubmissionStatus), pdfS3Key, readingPdfS3Key, artifactManifest, previewS3Key, rejectionReason, editorVersion, revision, submittedAt, templateId, templateVersion, isTemplate, version, publishedAt, aiReady, aiManifest, pinnedTemplate, managedKey, aiGenerated, qaSampled, rootSubmissionId, createdAt, updatedAt
+- Relationships: user, images, pages, orders, vaultEntries, renderJobs, aiBookJobs, templateElements, instances, template, publicationRoots, publicationSources, marketplaceListing
 
 **Section sources**
-- [schema.prisma:252-275](file://prisma/schema.prisma#L252-L275)
+- [schema.prisma:259-322](file://prisma/schema.prisma#L259-L322)
+
+### MarketplaceListing Model
+- Purpose: Commercial listing registry connecting a submission edition to a publication version, category, public media, and listing review history
+- Key fields: id, rootSubmissionId, authorId, versionId, slug, revision, status (MarketplaceListingStatus), title, description, categoryId, tags, physicalEnabled, digitalEnabled, coverMediaId, previewMediaId, createdAt, updatedAt
+- Relationships: rootSubmission, author, version, category, coverMedia, previewMedia, rightsAcceptances, orderItems, reviews
+
+**Section sources**
+- [schema.prisma:1622-1656](file://prisma/schema.prisma#L1622-L1656)
+
+### CheckoutQuote Model
+- Purpose: Immutable buyer-facing price preview evaluated against a current PricingProfileVersion and MarketplaceControl revision
+- Key fields: id, orderId (nullable until accepted), buyerId, profileVersionId, controlRevision, input, inputDigest, snapshot, snapshotDigest, currency, chargePence, evaluatedAt, expiresAt, createdAt
+- Relationships: order, buyer, profileVersion
+
+**Section sources**
+- [schema.prisma:1352-1373](file://prisma/schema.prisma#L1352-L1373)
+
+### Order and OrderItem Models
+- Order: Legacy print header plus marketplace-compatible fields including origin, checkoutQuoteId, itemsSealedAt, billingCountry, shippingSnapshot, licenseSnapshot, paymentState, paymentSummary, paymentHold, paymentRevision, status (OrderStatus), createdAt, updatedAt
+- OrderItem: Sealed item row capturing versionId, listingId, authorId, printArtifactId, readingArtifactId, format (OrderItemFormat), quantity, currency, grossPence, netPence, taxPence, eligibleNetPence, commissionPence, pricingSnapshot, productSnapshot, createdAt
+
+**Section sources**
+- [schema.prisma:374-466](file://prisma/schema.prisma#L374-L466)
+- [schema.prisma:470-508](file://prisma/schema.prisma#L470-L508)
+
+### MarketplaceSettlement, DownloadEntitlement, FulfillmentJob, FulfillmentItem, CommissionEntry
+- MarketplaceSettlement: Initial immutable settlement record per order with source, operator, currency, amountPence, evidence
+- DownloadEntitlement: Digital download authority linked to settlement, order item, buyer, version, and artifacts
+- FulfillmentJob: Physical fulfillment container per settlement and order
+- FulfillmentItem: Per-order-item physical fulfillment manifest
+- CommissionEntry: Accrual record linking settlement, order, order item, author, version, eligibility, rule, and amount
+
+**Section sources**
+- [schema.prisma:512-528](file://prisma/schema.prisma#L512-L528)
+- [schema.prisma:530-553](file://prisma/schema.prisma#L530-L553)
+- [schema.prisma:586-619](file://prisma/schema.prisma#L586-L619)
+- [schema.prisma:873-904](file://prisma/schema.prisma#L873-L904)
+
+### PurchasedDownloadRequest and PurchasedDownloadEvent
+- PurchasedDownloadRequest: Server observation of a purchased download attempt with actor, entitlement, artifact, kind, method, ipHash
+- PurchasedDownloadEvent: Append-only outcome observation such as DENIED, RATE_LIMITED, HEAD_VERIFIED, STREAM_STARTED, SOURCE_VERIFIED, FAILED, CANCELED
+
+**Section sources**
+- [schema.prisma:556-584](file://prisma/schema.prisma#L556-L584)
+
+### Production and Reprint Audit Models
+- ProductionClaim: Reservation of remaining production quantity with authority, principal hash, request key, payload digest, requirements digest, leaseSeconds, expiresAt
+- ProductionLeaseEvent: Lease renewal, release, or clearance events
+- ProductionExecutionEvent: Cumulative produced/shipped/delivered evidence
+- ReprintAuthorization: Replacement copy authorization tied to original delivery event
+- ReprintClaim, ReprintLeaseEvent, ReprintExecutionEvent, ReprintClosure: Replacement claim lifecycle and closure
+
+**Section sources**
+- [schema.prisma:622-698](file://prisma/schema.prisma#L622-L698)
+- [schema.prisma:701-830](file://prisma/schema.prisma#L701-L830)
+
+### Pricing and Readiness Governance
+- PricingProfile, PricingProfileVersion, PricingScopeEvent, PricingScopeState, PricingSimulationScenario: Draft, approval, activation, scope, and simulation state for pricing
+- ReadinessPolicyVersion, ReadinessPolicyManifest, ReadinessVerificationChallenge, ReadinessTechnicalReceipt, ReadinessCommercialApproval, ReadinessLaunchApproval, ReadinessRevocation: Append-only readiness evidence and launch approvals
+
+**Section sources**
+- [schema.prisma:1377-1504](file://prisma/schema.prisma#L1377-L1504)
+- [schema.prisma:1784-1936](file://prisma/schema.prisma#L1784-L1936)
 
 ## Architecture Overview
-The database architecture now centers around six core entities with sophisticated relationships supporting both manual and AI-driven creation workflows. Users create Submissions through traditional methods or AI pipelines, which contain either images or pages depending on mode. Templates provide reusable design systems with associated elements. Assets enable media reuse across projects. Orders connect approved submissions to customer purchases with comprehensive pricing. The new AiBookJob system manages autonomous AI book creation with robust distributed processing capabilities.
+The database architecture now separates creation, commerce, checkout, settlement, fulfillment, and audit layers while keeping legacy print behavior intact.
 
 ```mermaid
 erDiagram
@@ -207,737 +195,543 @@ string id PK
 string email UK
 string passwordHash
 string name
-string role
+UserRole role
 datetime createdAt
 datetime updatedAt
 }
 SUBMISSION {
 string id PK
 string userId FK
-string mode
-string title
-string status
-string pdfS3Key
-string previewS3Key
-string rejectionReason
-int editorVersion
-int revision
-datetime submittedAt
+SubmissionMode mode
+SubmissionStatus status
 boolean aiGenerated
 boolean qaSampled
-string templateId FK
-int templateVersion
+string templateId
 boolean isTemplate
-int version
-datetime publishedAt
 datetime createdAt
 datetime updatedAt
 }
-AI_BOOK_JOB {
+MARKETPLISTING {
 string id PK
-string userId FK
-string concept
-string templateId FK
-string submissionId FK
-string renderJobId
-string status
-string stage
-json stageOutput
-int attempts
-int maxAttempts
-datetime nextAttemptAt
-datetime leaseExpiresAt
-string claimToken
-string errorMessage
-datetime startedAt
-datetime completedAt
+string rootSubmissionId UK
+string authorId FK
+string versionId FK
+MarketplaceListingStatus status
+string slug UK
 datetime createdAt
 datetime updatedAt
 }
-RENDER_JOB {
+CHECKOUTQUOTE {
 string id PK
-string submissionId FK
-string status
-int attempts
-int maxAttempts
-json inputSnapshot
-datetime nextAttemptAt
-datetime leaseExpiresAt
-string claimToken
-string errorMessage
-string pdfS3Key
-datetime startedAt
-datetime completedAt
-datetime createdAt
-datetime updatedAt
-}
-SUBMISSION_PAGE {
-string id PK
-string submissionId FK
-string pageLabel
-int order
-string sceneJson
-int revision
-string previewS3Key
-string renderedPageS3Key
-datetime createdAt
-datetime updatedAt
-}
-ASSET {
-string id PK
-string userId FK
-string s3Key UK
-string originalFilename
-string mimeType
-int width
-int height
-int fileSize
-datetime createdAt
-datetime updatedAt
+string buyerId FK
+string profileVersionId FK
+int controlRevision
+json input
+json snapshot
+int chargePence
+datetime evaluatedAt
+datetime expiresAt
 }
 ORDER {
 string id PK
 string userId FK
 string submissionId FK
+OrderOrigin origin
+OrderStatus status
+string checkoutQuoteId UK
+datetime itemsSealedAt
+}
+ORDERITEM {
+string id PK
+string orderId FK
+string versionId FK
+string listingId FK
+string authorId FK
+OrderItemFormat format
 int quantity
-string zone
-int weightGrams
-int shippingBand
-int unitPriceHuf
-int printCostHuf
-int handlingCostHuf
-int shippingCostHuf
-int discountHuf
-int totalHuf
-string currency
-string status
-int pricingConfigVersion
-string recipientName
-string line1
-string line2
-string city
-string postalCode
-string countryCode
-string phone
-string fulfilmentHub
-string couponCode
-string parentBatchId
-string notes
-datetime createdAt
-datetime updatedAt
+int grossPence
+int netPence
+int taxPence
+int commissionPence
+json pricingSnapshot
+json productSnapshot
 }
-TEMPLATE_ELEMENT {
+MARKETPLACESSETTLEMENT {
 string id PK
-string templateId FK
-string pageLabel
-int order
-string elementJson
-datetime createdAt
-datetime updatedAt
+string orderId UK
+string source
+string operatorId FK
+int amountPence
+json evidence
 }
-PRICING_CONFIG {
+DOWNLOADENTITLEMENT {
 string id PK
-int version
-int weightPerBookGrams
-int handlingFixedHuf
-float handlingPercent
-string enabledZones
-string weightBands
-string shippingTable
-string priceTiers
-string currencyRates
-int vaultFeeHuf
-datetime updatedAt
-string updatedByUserId
+string settlementId FK
+string orderItemId UK
+string buyerId FK
+string versionId FK
+string printArtifactId FK
+json licenseSnapshot
+}
+FULFILLMENTJOB {
+string id PK
+string settlementId UK
+string orderId UK
+json shippingSnapshot
+}
+FULFILLMENTITEM {
+string id PK
+string jobId FK
+string orderItemId UK
+string versionId FK
+string printArtifactId FK
+int quantity
+json manifest
+}
+COMMISSIONENTRY {
+string id PK
+string economicKey UK
+string settlementId FK
+string orderId FK
+string orderItemId FK
+string authorId FK
+string versionId FK
+bigint amountPence
+json commissionRule
+}
+PRICINGPROFILE {
+string id PK
+string activeVersionId UK
+int revision
+json draft
+}
+PRICINGPROFILEVERSION {
+string id PK
+string profileId FK
+int number
+json configuration
+json configurationDigest
+PricingProfileKind kind
+}
+CATEGORY {
+string id PK
+string slug UK
+string name
+boolean enabled
+}
+RIGHTSPOLICY {
+string id PK
+string version UK
+string text
+string textDigest
+string approvedById FK
+}
+LISTINGREVIEW {
+string id PK
+string listingId FK
+string versionId FK
+int listingRevision
+ListingReviewDecision decision
+json metadataSnapshot
+string metadataDigest
+string operatorId FK
+}
+PRODUCTIONCLAIM {
+string id PK
+string itemId FK
+int sequence
+string authority
+string principalHash
+string requestKey
+string payloadDigest
+string requirementsDigest
+int quantity
+int leaseSeconds
+datetime expiresAt
+}
+AUDITEVENT {
+string id PK
+string relatedId FK
+string kind
+json payload
+datetime createdAt
 }
 USER ||--o{ SUBMISSION : "creates"
-USER ||--o{ ASSET : "owns"
 USER ||--o{ ORDER : "places"
-USER ||--o{ AI_BOOK_JOB : "initiates"
-SUBMISSION ||--o{ SUBMISSION_PAGE : "contains"
-SUBMISSION ||--o{ SUBMISSION_IMAGE : "legacy contains"
-SUBMISSION ||--o{ ORDER : "generates"
-SUBMISSION ||--o{ RENDER_JOB : "renders"
-SUBMISSION |o--o{ AI_BOOK_JOB : "result of"
-SUBMISSION ||--o{ TEMPLATE_ELEMENT : "defines"
-SUBMISSION ||--o{ SUBMISSION : "instances"
-AI_BOOK_JOB ||--|| USER : "belongs to"
-RENDER_JOB ||--|| SUBMISSION : "processes"
-ASSET ||--|| USER : "owned by"
-ORDER ||--|| SUBMISSION : "orders"
-ORDER ||--|| USER : "placed by"
-TEMPLATE_ELEMENT ||--|| SUBMISSION : "belongs to"
+USER ||--o{ CHECKOUTQUOTE : "owns"
+USER ||--o{ MARKETPLISTING : "authors"
+USER ||--o{ ORDERITEM : "author of"
+USER ||--o{ DOWNLOADENTITLEMENT : "buys"
+USER ||--o{ MARKETPLACESSETTLEMENT : "operates"
+USER ||--o{ PRODUCTIONCLAIM : "claims"
+SUBMISSION ||--o{ MARKETPLISTING : "registers"
+MARKETPLISTING ||--o{ ORDERITEM : "sold through"
+ORDER ||--o{ ORDERITEM : "contains"
+ORDER ||--|| CHECKOUTQUOTE : "accepts"
+ORDER ||--|| MARKETPLACESSETTLEMENT : "settles"
+MARKETPLACESSETTLEMENT ||--o{ DOWNLOADENTITLEMENT : "grants"
+MARKETPLACESSETTLEMENT ||--o{ FULFILLMENTJOB : "fulfills"
+FULFILLMENTJOB ||--o{ FULFILLMENTITEM : "produces"
+ORDERITEM ||--o{ DOWNLOADENTITLEMENT : "entitles"
+ORDERITEM ||--o{ FULFILLMENTITEM : "fulfills"
+ORDERITEM ||--o{ COMMISSIONENTRY : "accrues"
+PRICINGPROFILE ||--o{ PRICINGPROFILEVERSION : "has versions"
+CHECKOUTQUOTE ||--|| PRICINGPROFILEVERSION : "evaluated against"
+MARKETPLISTING ||--|| CATEGORY : "categorized by"
+MARKETPLISTING ||--o{ LISTINGREVIEW : "reviewed by"
+RIGHTSPOLICY ||--o{ LISTINGREVIEW : "accepted under"
 ```
 
 **Diagram sources**
-- [schema.prisma:10-275](file://prisma/schema.prisma#L10-L275)
+- [schema.prisma:186-2196](file://prisma/schema.prisma#L186-L2196)
 
 ## Detailed Component Analysis
 
-### Enhanced Submission Model (AI Pipeline Integration)
-**Updated** - Now supports AI-generated content tracking
+### Enum-Driven State Machines
+The most significant structural change is replacing free-form string columns with native Postgres enums. This applies to:
+- User.role
+- Submission.mode and Submission.status
+- Order.origin, Order.status, Order.paymentState
+- OrderItem.format
+- PaymentAttempt.status and PaymentEvent.status
+- AiBookJob.status and AiBookJob.stage
+- RenderJob.status
+- MarketplaceListing.status and ListingReview.decision
+- PricingProfile.kind and PricingProfile.action
+- VaultEntry.status
+- PublicationArtifact.kind and PublicMedia.kind
+- ReadinessScope and ReadinessPolicyKind
 
-- Multiple creation modes:
-  - LEGACY_UPLOAD: traditional image-based creation
-  - EDITOR: modern page-based editing
-  - TEMPLATE: reusable design templates
-- AI pipeline integration:
-  - aiGenerated flag marks submissions created end-to-end by AI pipeline
-  - qaSampled flag indicates submissions selected for admin quality review
-  - revision field tracks version history for AI-generated content
-- Template system:
-  - isTemplate flag distinguishes templates from instances
-  - templateId links instances to parent templates
-  - version tracking for template evolution
-  - publishedAt timestamp for template lifecycle
-- Status lifecycle expansion:
-  - DRAFT: initial state for editor templates
-  - PENDING/APPROVED/REJECTED/PROCESSING/FAILED: comprehensive workflow
-- Enhanced metadata:
-  - title for project identification
-  - previewS3Key for real-time previews
-  - editorVersion for compatibility tracking
-  - submittedAt for audit trails
-- Relationship management:
-  - Supports both legacy images and modern pages
-  - Template relationships for design reuse
-  - Order generation for approved submissions
-  - AI book job tracking for automated creation
+This prevents typos, undeclared values, and inconsistent state spelling at the database level.
 
 **Section sources**
-- [schema.prisma:33-73](file://prisma/schema.prisma#L33-L73)
-- [pipeline.ts:272-287](file://src/lib/ai/pipeline.ts#L272-L287)
+- [schema.prisma:10-184](file://prisma/schema.prisma#L10-L184)
 
-### AiBookJob Model (Distributed Job Processing)
-- Purpose: Manages autonomous AI book creation with robust distributed processing
-- Job lifecycle:
-  - QUEUED: initial state when job is created
-  - PROCESSING: active processing by worker nodes
-  - COMPLETED: successful completion with all stages done
-  - FAILED: terminal failure after exhausting retries
-- Stage progression:
-  - CONCEPT: template selection and slot analysis
-  - CONTENT: AI-generated content planning
-  - COMPOSE: submission instance creation/update
-  - RENDER: PDF generation coordination
-  - QA: automated quality assurance checks
-- Distributed processing features:
-  - Lease mechanism prevents concurrent processing
-  - Heartbeat system maintains job ownership
-  - Fencing ensures atomic state transitions
-  - Retry logic with exponential backoff
-- State persistence:
-  - stageOutput captures intermediate results
-  - attempt tracking for retry management
-  - timestamp tracking for performance monitoring
-- Integration points:
-  - Links to User for ownership tracking
-  - Optional Submission reference after COMPOSE stage
-  - RenderJob coordination for PDF generation
+### Marketplace Compatibility Foundation
+The marketplace foundation migration introduces:
+- OrderOrigin enum and immutable origin protection via trigger
+- MarketplaceControl singleton controlling catalog, listings, checkout, and production flags
+- MarketplaceControlEvent append-only audit table
+- Barrier constraint preventing legacy orders from being treated as marketplace orders before full transition
 
 **Section sources**
-- [schema.prisma:223-250](file://prisma/schema.prisma#L223-L250)
-- [ai-book-job.ts:1-173](file://src/lib/ai/ai-book-job.ts#L1-L173)
+- [20261122120000_marketplace_compatibility_foundation/migration.sql:1-81](file://prisma/migrations/20261122120000_marketplace_compatibility_foundation/migration.sql#L1-L81)
 
-### RenderJob Model (Rendering Pipeline Integration)
-**Updated** - Enhanced for AI pipeline coordination
-
-- Purpose: Manages PDF rendering with distributed processing capabilities
-- Integration with AI pipeline:
-  - Coordinated by AiBookJob during RENDER stage
-  - Automatic retry logic for transient failures
-  - Lease-based exclusive processing
-- Rendering workflow:
-  - QUEUED: waiting for available workers
-  - PROCESSING: active PDF generation
-  - COMPLETED: successful PDF creation
-  - FAILED: rendering failure after retries
-- Performance optimization:
-  - Input snapshot preservation for debugging
-  - Attempt tracking with configurable limits
-  - Lease mechanism for distributed processing
-- Output management:
-  - pdfS3Key stores generated PDF location
-  - Error message capture for troubleshooting
-  - Timestamp tracking for performance metrics
+### Commercial Listing Registry
+The listing registry adds:
+- Category with slug validation and enabled flag
+- RightsPolicy with version, text, digest, and admin approval
+- PublicationPublicMedia with SHA-256, dimensions, content type, and storage key validation
+- MarketplaceListing with slug, revision, status, title, description, tags, format enablement, cover/preview media
+- RightsAcceptance binding author consent to listing revision and policy
+- ListingReview recording administrator decisions and metadata snapshots
+- PublicationSafetyState and PublicationSafetyEvent for suspension tracking
+- Triggers enforcing draft-only creation, revision progression, disabled listing recovery, qualification checks, and append-only history
 
 **Section sources**
-- [schema.prisma:252-275](file://prisma/schema.prisma#L252-L275)
-- [pipeline.ts:223-266](file://src/lib/ai/pipeline.ts#L223-L266)
+- [20261125120000_commercial_listing_registry/migration.sql:1-223](file://prisma/migrations/20261125120000_commercial_listing_registry/migration.sql#L1-L223)
 
-### AI Book Worker System
-- Purpose: Background worker process for autonomous AI book creation
-- Worker lifecycle:
-  - Polling loop for job acquisition
-  - Graceful shutdown with cleanup
-  - Signal handling for process management
-- Job processing:
-  - Claims jobs using distributed locking
-  - Executes multi-stage pipeline
-  - Handles errors and retries automatically
-- Configuration:
-  - Configurable polling interval (AI_WORKER_POLL_MS)
-  - Process timeout for cleanup
-  - Environment-based settings
+### Checkout Quotes
+CheckoutQuote provides:
+- Buyer-scoped quote with input and snapshot digests
+- Required link to PricingProfileVersion and MarketplaceControl revision
+- Validation of basket lines, products, artifacts, amounts, shipping address, and marketplace availability
+- Append-only enforcement and expiry constraints
 
 **Section sources**
-- [ai-book-worker.ts:1-34](file://src/workers/ai-book-worker.ts#L1-L34)
+- [20261129120000_marketplace_checkout_quotes/migration.sql:1-158](file://prisma/migrations/20261129120000_marketplace_checkout_quotes/migration.sql#L1-L158)
 
-### AI Book Job Management
-- Purpose: Core logic for job lifecycle management with distributed processing
-- Key functions:
-  - enqueueAiBookJob: Creates new jobs with rate limiting
-  - claimAiBookJob: Atomically claims jobs with lease
-  - heartbeatAiBookJob: Extends job lease periodically
-  - advanceStage: Progresses through pipeline stages
-  - completeAiBook: Finalizes successful jobs
-  - failAiBook: Handles job failures with retry logic
-- Distributed processing features:
-  - PostgreSQL advisory locks for concurrency control
-  - Lease expiration for automatic job recovery
-  - Claim tokens for ownership verification
-  - Atomic transactions for state consistency
+### Sealed Order Items
+OrderItem replaces legacy monolithic order totals with:
+- Exact version, listing, author, artifact, format, quantity, and pence breakdown
+- Sealed pricingSnapshot and productSnapshot
+- Unique constraint per order, version, and format
+- Header immutability once itemsSealedAt is set
+- Quote-to-item matching and total sealing validation
 
 **Section sources**
-- [ai-book-job.ts:1-173](file://src/lib/ai/ai-book-job.ts#L1-L173)
+- [20261130120000_marketplace_sealed_order_items/migration.sql:1-206](file://prisma/migrations/20261130120000_marketplace_sealed_order_items/migration.sql#L1-L206)
 
-### AI Pipeline Processing
-- Purpose: Orchestrates the multi-stage AI book creation workflow
-- Stage implementation:
-  - CONCEPT: Template selection and text slot analysis
-  - CONTENT: AI-generated content planning with validation
-  - COMPOSE: Submission instance creation or update
-  - RENDER: PDF generation coordination with retry logic
-  - QA: Automated quality assurance with sampling
-- Error handling:
-  - TerminalError for unrecoverable failures
-  - RetryableError for recoverable issues
-  - LeaseLostError for distributed processing conflicts
-- Quality assurance:
-  - Automated checklist validation
-  - Random sampling for admin review
-  - Retry logic for temporary failures
+### Atomic Settlement and Finance Reservations
+MarketplaceSettlement and related tables provide:
+- One settlement per marketplace order with source and evidence
+- DownloadEntitlement granting digital access per sold item
+- FulfillmentJob and FulfillmentItem for physical fulfillment manifests
+- CommissionEntry accruals tied to original order terms
+- Triggers validating paid marketplace orders, manual vs Stripe settlement evidence, entitlement and fulfillment identity, commission accuracy, and complete settlement state
 
 **Section sources**
-- [pipeline.ts:1-365](file://src/lib/ai/pipeline.ts#L1-L365)
+- [20261201120000_marketplace_atomic_settlement/migration.sql:1-263](file://prisma/migrations/20261201120000_marketplace_atomic_settlement/migration.sql#L1-L263)
 
-### API Endpoints (AI Books)
-**New** - RESTful interfaces for AI book management
-
-- POST /api/ai/books: Create new AI book job
-  - Validates concept length (1-2000 characters)
-  - Optional templateId parameter
-  - Rate limiting per user (10 second cooldown)
-  - Returns jobId with 202 Accepted status
-- GET /api/ai/books/:id: Poll job status
-  - Authorization required
-  - Admin access for any job
-  - Returns current stage, status, and progress
-  - Includes QA report if available
+### Purchased Download Audits
+PurchasedDownloadRequest and PurchasedDownloadEvent provide:
+- Request-level audit with actor, entitlement, artifact, method, and IP hash
+- Outcome events with phase ordering and terminal observation rules
+- Append-only enforcement and identity validation against entitlements
 
 **Section sources**
-- [route.ts:1-53](file://src/app/api/ai/books/route.ts#L1-L53)
-- [route.ts:1-36](file://src/app/api/ai/books/[id]/route.ts#L1-L36)
+- [20261202120000_purchased_download_audits/migration.sql:1-82](file://prisma/migrations/20261202120000_purchased_download_audits/migration.sql#L1-L82)
+
+### Production Lease Reservations
+ProductionClaim and ProductionLeaseEvent provide:
+- Sequential claims with authority, principal hash, request key, and payload digest
+- Lease renewal, release, and clearance events
+- Requirements digest based on fulfillment manifest, shipping snapshot, and remaining quantity
+- Admin vs integration authority checks and lock ordering
+
+**Section sources**
+- [20261215120000_production_lease_reservations/migration.sql:1-165](file://prisma/migrations/20261215120000_production_lease_reservations/migration.sql#L1-L165)
 
 ## Dependency Analysis
-The expanded schema introduces several new dependency chains supporting the autonomous AI book creation system alongside the existing editor ecosystem.
+The expanded schema introduces new dependency chains between commerce, finance, and production systems while preserving legacy print behavior.
 
 ```mermaid
 graph LR
-SCHEMA["schema.prisma"] --> AI_MIG["ai book jobs migration"]
-SCHEMA --> INIT_MIG["init migration"]
-SCHEMA --> EDITOR_MIG["editor foundation"]
-SCHEMA --> ORDERS_MIG["orders system"]
-SCHEMA --> TEMPLATE_MIG["template system"]
-AI_MIG --> DB["PostgreSQL"]
-INIT_MIG --> DB
-EDITOR_MIG --> DB
-ORDERS_MIG --> DB
-TEMPLATE_MIG --> DB
-SCHEMA --> PC["Prisma Client"]
-PC --> AI_API["AI Book Routes"]
-PC --> SUB_API["Submissions API"]
-PC --> ORDER_API["Order Routes"]
-PC --> ADMIN_API["Admin Routes"]
-AI_WORKER["ai-book-worker.ts"] --> JOB_MANAGER["ai-book-job.ts"]
-JOB_MANAGER --> PIPELINE["pipeline.ts"]
-AI_API --> JOB_MANAGER
-JOB_MANAGER --> SUB_API
-AUTH["auth.ts"] --> AI_API
-AUTH --> SUB_API
-AUTH --> ORDER_API
-AUTH --> ADMIN_API
-SUB_API --> S3["s3.ts"]
-SUB_API --> PDF["generate.ts"]
-ORDER_API --> PRICING_API
-PDF --> IMGPROC["image-processor.ts"]
+SCHEMA["schema.prisma"] --> MIGRATIONS["Additive migration SQL"]
+MIGRATIONS --> ENUMS["Postgres enums"]
+MIGRATIONS --> CONSTRAINTS["Triggers and check constraints"]
+ENUMS --> STATE["Type-safe state transitions"]
+CONSTRAINTS --> INTEGRITY["Append-only and business invariants"]
+MARKETPLISTING["MarketplaceListing"] --> ORDERITEM["OrderItem"]
+ORDERITEM --> SETTLEMENT["MarketplaceSettlement"]
+SETTLEMENT --> ENTITLEMENT["DownloadEntitlement"]
+SETTLEMENT --> FULFILLMENT["FulfillmentJob/FulfillmentItem"]
+SETTLEMENT --> COMMISSION["CommissionEntry"]
+CHECKOUTQUOTE["CheckoutQuote"] --> ORDER["Order"]
+ORDER --> ORDERITEM
+PRICING["PricingProfile/PricingProfileVersion"] --> CHECKOUTQUOTE
+READINESS["ReadinessPolicy/Manifest/Receipts"] --> CONTROL["MarketplaceControl"]
+AI["AiBookJob/RenderJob"] --> SUBMISSION["Submission"]
 ```
 
 **Diagram sources**
-- [schema.prisma:1-275](file://prisma/schema.prisma#L1-L275)
-- [migration.sql:1-47](file://prisma/migrations/20260929090000_add_ai_book_jobs/migration.sql#L1-L47)
-- [ai-book-worker.ts:1-34](file://src/workers/ai-book-worker.ts#L1-L34)
-- [ai-book-job.ts:1-173](file://src/lib/ai/ai-book-job.ts#L1-L173)
-- [pipeline.ts:1-365](file://src/lib/ai/pipeline.ts#L1-L365)
-- [route.ts:1-53](file://src/app/api/ai/books/route.ts#L1-L53)
+- [schema.prisma:186-2196](file://prisma/schema.prisma#L186-L2196)
+- [20261122120000_marketplace_compatibility_foundation/migration.sql:1-81](file://prisma/migrations/20261122120000_marketplace_compatibility_foundation/migration.sql#L1-L81)
+- [20261125120000_commercial_listing_registry/migration.sql:1-223](file://prisma/migrations/20261125120000_commercial_listing_registry/migration.sql#L1-L223)
+- [20261129120000_marketplace_checkout_quotes/migration.sql:1-158](file://prisma/migrations/20261129120000_marketplace_checkout_quotes/migration.sql#L1-L158)
+- [20261130120000_marketplace_sealed_order_items/migration.sql:1-206](file://prisma/migrations/20261130120000_marketplace_sealed_order_items/migration.sql#L1-L206)
+- [20261201120000_marketplace_atomic_settlement/migration.sql:1-263](file://prisma/migrations/20261201120000_marketplace_atomic_settlement/migration.sql#L1-L263)
 
 ## Performance Considerations
-- Enhanced indexing strategy for AI pipeline:
-  - AiBookJob.userId: index for user-specific job queries
-  - AiBookJob.submissionId: index for submission-related tracking
-  - AiBookJob.status_nextAttemptAt: composite index for job scheduling
-  - AiBookJob.status_leaseExpiresAt: composite index for lease recovery
-  - RenderJob.status: index for job status filtering
-  - RenderJob.status_nextAttemptAt: composite index for scheduling
-  - RenderJob.status_leaseExpiresAt: composite index for lease recovery
-- Query optimization patterns:
-  - FOR UPDATE SKIP LOCKED for concurrent job claiming
-  - Atomic updates with lease expiration checks
-  - Batch processing for large-scale operations
-  - Connection pooling for high-throughput scenarios
-- Concurrency and consistency:
-  - PostgreSQL advisory locks prevent duplicate processing
-  - Lease mechanism ensures single-writer semantics
-  - Heartbeat system maintains job ownership
-  - Transactional integrity for state transitions
-- I/O optimization:
-  - Parallel processing of independent stages
-  - Streaming responses for long-running operations
-  - Efficient JSON serialization for stage outputs
-  - Optimized S3 operations for large assets
-- Storage considerations:
-  - Compressed JSON storage for stage outputs
-  - Efficient indexing for frequent query patterns
-  - Partitioning strategies for large datasets
-  - Archive policies for completed jobs
+- Enum indexes and lookups benefit from well-defined state sets rather than unbounded string comparisons
+- Composite indexes support frequent query patterns:
+  - Order.userId, Order.submissionId, Order.status, Order.origin_userId_createdAt
+  - MarketplaceListing.authorId_updatedAt, MarketplaceListing_status_createdAt_id, MarketplaceListing_categoryId_status, MarketplaceListing_versionId
+  - CheckoutQuote.buyerId_createdAt, CheckoutQuote_profileVersionId, CheckoutQuote_expiresAt
+  - OrderItem.versionId, OrderItem_listingId, OrderItem_authorId_createdAt, OrderItem_printArtifactId, OrderItem_readingArtifactId
+  - MarketplaceSettlement.orderId, MarketplaceSettlement_operatorId
+  - DownloadEntitlement.settlementId, DownloadEntitlement_buyerId_createdAt_id, DownloadEntitlement_versionId, DownloadEntitlement_printArtifactId, DownloadEntitlement_readingArtifactId
+  - ProductionClaim.actorId, ProductionLeaseEvent.actorId, ProductionExecutionEvent.actorId
+- Append-only event tables grow over time; consider partitioning strategies for high-volume audit tables
+- PostgreSQL triggers enforce correctness but add overhead; batch operations should minimize unnecessary updates
+- Advisory locks coordinate complex transactions such as checkout quote validation, settlement guards, and production reservations
+- JSONB fields store snapshots and evidence efficiently but require careful indexing when queried frequently
 
 ## Troubleshooting Guide
-- AI book job issues:
-  - Check job status and stage progression
-  - Verify lease expiration for stuck jobs
-  - Monitor attempt counts and retry logic
-  - Review error messages for specific failure reasons
-- Distributed processing problems:
-  - Ensure proper lease management and heartbeats
-  - Verify claim token consistency across processes
-  - Check for concurrent access conflicts
-  - Monitor database connection pool utilization
-- Pipeline stage failures:
-  - CONCEPT: Template availability and text slot validation
-  - CONTENT: AI service configuration and response parsing
-  - COMPOSE: Template instance creation and override application
-  - RENDER: PDF generation resources and S3 connectivity
-  - QA: Quality checklist configuration and sampling rates
-- Performance bottlenecks:
-  - Missing indexes cause slow job queries
-  - Large JSON payloads impact query performance
-  - Database connection exhaustion under load
-  - Memory pressure from concurrent job processing
-- Data integrity issues:
-  - Foreign key constraints require valid references
-  - Unique constraints prevent duplicate entries
-  - Lease token conflicts indicate concurrent access
-  - Stage progression violations suggest logic errors
+- Enum-related errors indicate invalid state values; verify application logic against declared enums
+- Marketplace compatibility errors often stem from Order.origin not being MARKETPLACE or legacy barriers still active
+- Listing review failures usually involve missing rights acceptance, inactive categories, suspended publications, or mismatched metadata digests
+- Checkout quote validation errors commonly relate to expired quotes, changed control revisions, mismatched products/artifacts, or incorrect line totals
+- Sealed order errors occur when items do not match the accepted quote, totals disagree, or itemsSealedAt is modified after sealing
+- Settlement guard errors indicate missing paid marketplace orders, incorrect Stripe/manual evidence, or incomplete entitlement/fulfillment/commission records
+- Download audit errors typically involve wrong entitlement, artifact, method, or terminal observation ordering
+- Production reservation errors often involve stale sequences, expired leases, wrong authority, or changing requirements digests
 
 **Section sources**
-- [ai-book-job.ts:63-78](file://src/lib/ai/ai-book-job.ts#L63-L78)
-- [pipeline.ts:313-365](file://src/lib/ai/pipeline.ts#L313-L365)
-- [route.ts:19-52](file://src/app/api/ai/books/route.ts#L19-L52)
+- [20261122120000_marketplace_compatibility_foundation/migration.sql:13-22](file://prisma/migrations/20261122120000_marketplace_compatibility_foundation/migration.sql#L13-L22)
+- [20261125120000_commercial_listing_registry/migration.sql:121-159](file://prisma/migrations/20261125120000_commercial_listing_registry/migration.sql#L121-L159)
+- [20261129120000_marketplace_checkout_quotes/migration.sql:33-155](file://prisma/migrations/20261129120000_marketplace_checkout_quotes/migration.sql#L33-L155)
+- [20261130120000_marketplace_sealed_order_items/migration.sql:98-203](file://prisma/migrations/20261130120000_marketplace_sealed_order_items/migration.sql#L98-L203)
+- [20261201120000_marketplace_atomic_settlement/migration.sql:104-260](file://prisma/migrations/20261201120000_marketplace_atomic_settlement/migration.sql#L104-L260)
+- [20261202120000_purchased_download_audits/migration.sql:42-79](file://prisma/migrations/20261202120000_purchased_download_audits/migration.sql#L42-L79)
+- [20261215120000_production_lease_reservations/migration.sql:97-160](file://prisma/migrations/20261215120000_production_lease_reservations/migration.sql#L97-L160)
 
 ## Conclusion
-The Titchybook Creator database design now supports a comprehensive creation ecosystem with both manual and autonomous AI-driven workflows. The enhanced Submission model accommodates AI-generated content tracking, while the new AiBookJob system provides robust distributed processing capabilities for end-to-end automated booklet creation. Key achievements include:
-- Flexible submission modes accommodating legacy, editor, template, and AI workflows
-- Robust template system enabling design reuse and brand consistency
-- Centralized asset management for media organization
-- Complete order management with international pricing and shipping
-- Sophisticated pricing configuration with currency support
-- Autonomous AI book creation with multi-stage pipeline processing
-- Distributed job processing with lease/heartbeat/fencing mechanisms
-- Strong referential integrity across all relationships
-- Comprehensive indexing strategy for optimal performance
-- Practical validation and constraints enforced by application logic
-
-This foundation enables scalable creation, editing, templating, AI automation, and commercialization of booklets while maintaining data integrity, performance, and extensibility for future enhancements.
+The Titchybook Creator database has evolved from a simple creator-and-render model into a robust commerce and production platform. Native Postgres enums replace fragile string states, while additive migrations introduce marketplace listings, immutable checkout quotes, sealed order items, atomic settlement, fulfillment, commissions, purchase audits, production reservations, and readiness governance. The result is a schema that preserves legacy print behavior, enforces strict referential integrity, and supports future commercialization without sacrificing data safety or auditability.
 
 ## Appendices
 
-### Prisma Schema Definitions (Complete)
-- User: id, email (unique), passwordHash, name, role (default "USER"), audience, businessName, businessType, companySize, assets[], submissions[], orders[], aiBookJobs[], createdAt, updatedAt
-- Submission: id, userId (FK), mode (default "LEGACY_UPLOAD"), title, status (default "PENDING"), pdfS3Key, previewS3Key, rejectionReason, editorVersion (default 1), revision (default 0), submittedAt, aiGenerated (default false), qaSampled (default false), templateId, templateVersion, isTemplate (default false), version (default 1), publishedAt, images[], pages[], orders[], vaultEntries[], renderJobs[], aiBookJobs[], templateElements[], instances[], template, createdAt, updatedAt
-- SubmissionImage: id, submissionId (FK), pageLabel, s3Key, order, originalFilename, mimeType, createdAt
-- SubmissionPage: id, submissionId (FK), pageLabel, order, sceneJson (default "{}"), revision (default 0), previewS3Key, renderedPageS3Key, createdAt, updatedAt
-- Asset: id, userId (FK), s3Key (unique), originalFilename, mimeType, width, height, fileSize, createdAt, updatedAt
-- Order: id, userId (FK), submissionId (FK), quantity, zone, weightGrams, shippingBand, vaultAddOn (default false), vaultFeeHuf (default 0), unitPriceHuf, printCostHuf, handlingCostHuf (default 0), shippingCostHuf, discountHuf (default 0), totalHuf, currency (default "HUF"), status (default "PENDING_PAYMENT"), pricingConfigVersion, recipientName, line1, line2, city, postalCode, countryCode, phone, fulfilmentHub, couponCode, parentBatchId, notes, vaultEntries[], createdAt, updatedAt
-- TemplateElement: id, templateId (FK), pageLabel, order, elementJson, createdAt, updatedAt
-- PricingConfig: id (default "default"), version (default 1), weightPerBookGrams (default 6), handlingFixedHuf (default 0), handlingPercent (default 0), enabledZones (JSON), weightBands (JSON), shippingTable (JSON), priceTiers (JSON), currencyRates (default JSON rates), vaultFeeHuf (default 2000), updatedAt, updatedByUserId
-- VaultEntry: id, orderId (FK), submissionId (FK), title, authorName, quantity (default 2), status (default "STORED"), storedAt (default now()), withdrawnAt, createdAt, updatedAt
-- AiBookJob: id, userId (FK), concept, templateId, submissionId, renderJobId, status (default "QUEUED"), stage (default "CONCEPT"), stageOutput, attempts (default 0), maxAttempts (default 3), nextAttemptAt (default now()), leaseExpiresAt, claimToken, errorMessage, startedAt, completedAt, createdAt, updatedAt
-- RenderJob: id, submissionId (FK), status (default "QUEUED"), attempts (default 0), maxAttempts (default 3), inputSnapshot, nextAttemptAt (default now()), leaseExpiresAt, claimToken, errorMessage, pdfS3Key, startedAt, completedAt, createdAt, updatedAt
+### Prisma Schema Definitions (Updated)
+- User: id, email (unique), passwordHash, name, role (UserRole), passwordResetToken, passwordResetExpires, createdAt, updatedAt
+- Submission: id, userId, mode (SubmissionMode), title, status (SubmissionStatus), pdfS3Key, readingPdfS3Key, artifactManifest, previewS3Key, rejectionReason, editorVersion, revision, submittedAt, templateId, templateVersion, isTemplate, version, publishedAt, aiReady, aiManifest, pinnedTemplate, managedKey, aiGenerated, qaSampled, rootSubmissionId, createdAt, updatedAt
+- SubmissionImage: id, submissionId, pageLabel, s3Key, order, originalFilename, mimeType, createdAt
+- SubmissionPage: id, submissionId, pageLabel, order, sceneJson, revision, previewS3Key, renderedPageS3Key, createdAt, updatedAt
+- Asset: id, userId, s3Key (unique), originalFilename, mimeType, width, height, fileSize, publicationSources, deletedAt, createdAt, updatedAt
+- Order: id, origin (OrderOrigin), userId, submissionId, quantity, zone, weightGrams, shippingBand, vaultAddOn, vaultFeeHuf, unitPriceHuf, printCostHuf, handlingCostHuf, shippingCostHuf, discountHuf, totalHuf, currency, quoteSnapshot, expectedMinorAmount, fxRate, quoteAcceptedAt, requestKey, requestDigest, checkoutQuoteId, items, marketplaceSettlement, fulfillmentJob, commissionEntries, itemsSealedAt, billingCountry, shippingSnapshot, licenseSnapshot, status (OrderStatus), pricingConfigVersion, stripeSessionId, paidAt, manualSettlement, paymentState (OrderPaymentState), paymentSummary, paymentHold, paymentRevision, recipientName, line1, line2, city, postalCode, countryCode, phone, fulfilmentHub, couponCode, parentBatchId, notes, vaultEntries, paymentAlerts, paymentAttempts, paymentEvents, refunds, disputeLosses, cancellations, checkoutCancellationRequest, createdAt, updatedAt
+- OrderItem: id, orderId, versionId, listingId, authorId, printArtifactId, readingArtifactId, format (OrderItemFormat), quantity, currency, grossPence, netPence, taxPence, eligibleNetPence, commissionPence, pricingSnapshot, productSnapshot, downloadEntitlement, fulfillmentItem, commissionEntries, refundAllocations, disputeLossAllocations, commissionRelease, createdAt
+- MarketplaceSettlement: id, orderId (unique), source, operatorId, currency, amountPence, evidence, entitlements, fulfillmentJob, commissionEntries, createdAt
+- DownloadEntitlement: id, settlementId, orderItemId (unique), buyerId, versionId, printArtifactId, readingArtifactId, licenseSnapshot, downloadRequests, createdAt
+- PurchasedDownloadRequest: id, actorId, requestedEntitlementId, entitlementId, artifactId, kind (PublicationArtifactKind), method, ipHash, events, createdAt
+- PurchasedDownloadEvent: id, requestId, outcome, createdAt
+- FulfillmentJob: id, settlementId (unique), orderId (unique), manifestVersion, shippingSnapshot, items, downloadRequests, createdAt
+- FulfillmentItem: id, jobId, orderItemId (unique), versionId, printArtifactId, quantity, manifest, productionClaims, reprintAuthorizations, downloadRequests, createdAt
+- ProductionClaim: id, itemId, sequence, authority, actorId, principalHash, requestKey, payloadDigest, requirementsDigest, quantity, leaseSeconds, expiresAt, createdAt, events, executionEvents
+- ProductionLeaseEvent: id, claimId, sequence, kind, authority, actorId, principalHash, requestKey, payloadDigest, leaseSeconds, expiresAt, reason, evidenceReference, reviewedExecutionEventId, reviewedExecutionEvent, createdAt
+- ProductionExecutionEvent: id, claimId, sequence, leaseEventSequence, kind, authority, actorId, principalHash, requestKey, payloadDigest, producedQuantity, shippedQuantity, deliveredQuantity, evidenceReference, recoveryReviews, reprintAuthorizations, physicalCommissionReleases, createdAt
+- ReprintAuthorization: id, itemId, sequence, versionId, printArtifactId, originalDeliveryEventId, shippingSnapshot, incidentReference, incidentKind, reviewedRequirementsDigest, quantity, actorId, principalHash, requestKey, payloadDigest, reason, evidenceReference, createdAt, claims, closure, downloadRequests
+- ReprintClaim: id, authorizationId, sequence, authority, actorId, principalHash, requestKey, payloadDigest, requirementsDigest, quantity, leaseSeconds, expiresAt, createdAt, events, executionEvents
+- ReprintLeaseEvent: id, claimId, sequence, kind, authority, actorId, principalHash, requestKey, payloadDigest, leaseSeconds, expiresAt, reason, evidenceReference, reviewedExecutionEventId, reviewedExecutionEvent, createdAt
+- ReprintExecutionEvent: id, claimId, sequence, leaseEventSequence, kind, authority, actorId, principalHash, requestKey, payloadDigest, producedQuantity, shippedQuantity, deliveredQuantity, evidenceReference, recoveryReviews, createdAt
+- ReprintClosure: id, authorizationId (unique), actorId, principalHash, requestKey, payloadDigest, claimSequence, leaseEventSequence, executionSequence, reason, evidenceReference, createdAt
+- CommissionEntry: id, economicKey (unique), settlementId, orderId, orderItemId, authorId, versionId, kind, refundAllocationId, disputeLossAllocationId, eligibility, quantity, eligibleNetPence, commissionRule, amountPence, currency, createdAt
+- MarketplaceCancellation: id, orderId, operatorId, requestKey, payloadDigest, reason, kind, priorStatus, refundId, refund, checkoutCancellationId, checkoutCancellationRequest, createdAt
+- CheckoutShutdownIncident: id, requestKey (unique), operatorId, reason, providerAccountId, livemode, formats, generation (unique), createdAt, fences, expiryReservations, resumptionRequests
+- CheckoutShutdownFence: format (id), incidentGeneration, incident
+- CheckoutShutdownExpiryReservation: id, incidentId, attemptId (unique), operatorId, requestKey (unique), sessionId, providerAccountId, livemode, formats, confirmedCount, basisDigest, snapshot, createdAt, runs
+- CheckoutShutdownExpiryRun: id, reservationId (unique), operatorId, requestKey (unique), kind, createdAt, events
+- CheckoutShutdownExpiryRunEvent: runId (id), phase (id), observation, proofDigest, intentId, expiryResponse, createdAt
+- CheckoutShutdownResumptionRequest: id, incidentId, operatorId, requestKey (unique), reason, basisDigest, localCounts, createdAt
+- CheckoutCancellationRequest: id, orderId (unique), operatorId, requestKey, payloadDigest, reason, orderRevision, attemptSnapshot, observations, resolution, cancellation, createdAt
+- CheckoutCancellationObservation: id, requestId, operatorId, outcome, evidence, createdAt
+- CheckoutCancellationResolution: id, requestId (unique), operatorId, outcome, evidence, createdAt
+- PaymentAttemptDispatch: id, attemptId, requestDigest, providerAccountId, livemode, initialRequest, result, createdAt
+- PaymentAttemptDispatchResult: id, dispatchId (unique), outcome, sessionId, createdAt
+- Refund: id, orderId, operatorId, requestKey (unique), payloadDigest, reason, source, currency, amountPence, allocationCount, shippingPence, shippingTaxPence, providerRequest, allocations, resolution, dispatch, cancellation, createdAt
+- RefundDispatch: id, refundId (unique), operatorId, idempotencyKey (unique), providerAccountId, livemode, receipt, observations, createdAt
+- RefundReceipt: id, dispatchId (unique), operatorId, providerRefundId (unique), evidence, createdAt
+- RefundDispatchObservation: id, dispatchId, operatorId, outcome, createdAt
+- RefundAllocation: id, refundId, orderItemId, canceledQuantity, grossPence, taxPence, netPence, eligibleNetPence, tierDiscountPence, basketDiscountPence, digitalPromotionPence, commissionPence, commissionEntry
+- RefundResolution: id, refundId (unique), status, providerRefundId (unique), operatorId, evidence, createdAt
+- DisputeLoss: id, orderId, operatorId, providerDisputeId (unique), payloadDigest, fingerprint, reason, currency, amountPence, allocationCount, shippingPence, shippingTaxPence, evidence, allocations, createdAt
+- DisputeLossAllocation: id, lossId, orderItemId, canceledQuantity, grossPence, taxPence, netPence, eligibleNetPence, tierDiscountPence, basketDiscountPence, digitalPromotionPence, commissionPence, commissionEntry
+- CommissionPolicy: id, physicalHoldDays, digitalHoldDays, operatorId, evidenceReference, releases, createdAt
+- CommissionRelease: id, orderItemId (unique), policyId, operatorId, amountPence, reversedPence, physicalDeliveryEventId, allocations, createdAt
+- AuthorPayout: id, authorId, operatorId, requestKey (unique), payloadDigest, currency, amountPence, allocationCount, allocations, observations, resolution, createdAt
+- PayoutAllocation: id, payoutId, releaseId, amountPence
+- PayoutObservation: id, payoutId, operatorId, explanation, createdAt
+- PayoutResolution: id, payoutId (unique), operatorId, status, externalReference (unique), explanation, paidAt, createdAt
+- CheckoutQuote: id, orderId, buyerId, profileVersionId, controlRevision, input, inputDigest, snapshot, snapshotDigest, currency, chargePence, evaluatedAt, expiresAt, createdAt
+- PricingProfile: id, name, revision, draft, activeVersionId (unique), activeVersion, versions, events, scopeEvents, scopeStates, scenarios, createdAt, updatedAt
+- PricingProfileVersion: id, profileId, activeFor, number, sourceRevision, name, configuration, configurationDigest, kind, code, startsAt, endsAt, approvedById, evidenceReference, events, scopeEvents, checkoutQuotes, createdAt
+- PricingProfileEvent: id, profileId, revision, action, versionId, actorId, reason, snapshot, activationEvidence, hardLimitOverrideReason, createdAt
+- PricingScopeEvent: id, profileId, format, generation, previousEventId, successorEvents, versionId, action, actorId, reason, activationEvidence, hardLimitOverrideReason, state, createdAt
+- PricingScopeState: profileId, format, eventId (unique), event
+- PricingScopeFence: format (id), revision
+- PricingSimulationScenario: id, profileId, name, input, configuration, configurationDigest, createdById, createdAt
+- PublicationVersion: id, rootSubmissionId, sourceSubmissionId, sourceRevision, edition, authorId, titleSnapshot, authorNameSnapshot, approvalKind, approvedAt, approvedById, approvalEvidence, renderJobId, renderInput, sourceSnapshot, sourceManifest, printSourceKey, readingSourceKey, sourceDigest, listings, orderItems, downloadEntitlements, fulfillmentItems, reprintAuthorizations, commissionEntries, rightsAcceptances, listingReviews, publicMedia, safetyState, artifacts, sourceReferences, qualification, createdAt
+- PublicationArtifact: id, versionId, kind, storageKey (unique), storageVersionId, sha256, byteLength, contentType, pageCount, widthPt, heightPt, printOrderItems, readingOrderItems, printEntitlements, readingEntitlements, downloadRequests, productionDownloadRequests, reprintAuthorizations, fulfillmentItems, createdAt
+- PublicationSourceReference: id, versionId, assetId, sourceKey, storageKey (unique), storageVersionId, sha256, byteLength, contentType, createdAt
+- PublicationQualification: versionId (id), sourceDigest, printProfile, renderer, qualifiedById, evidenceReference, createdAt
+- Category: id, slug (unique), name, enabled, listings
+- MarketplaceListing: id, rootSubmissionId (unique), authorId, versionId, slug (unique), revision, status, title, description, categoryId, tags, physicalEnabled, digitalEnabled, coverMediaId, previewMediaId, rightsAcceptances, orderItems, reviews, createdAt, updatedAt
+- RightsPolicy: id, version (unique), text, textDigest, approvedById, evidenceReference, createdAt, acceptances
+- RightsAcceptance: id, listingId, versionId, listingRevision, metadataDigest, policyId, authorId, acceptedAt, reviews
+- ListingReview: id, listingId, versionId, listingRevision, decision, metadataSnapshot, metadataDigest, rightsAcceptanceId, operatorId, reason, createdAt
+- PublicationPublicMedia: id, versionId, kind, storageKey (unique), storageVersionId, sha256, byteLength, contentType, width, height, createdById, evidenceReference, createdAt, covers, previews
+- PublicationSafetyState: versionId (id), suspended, revision, updatedAt, events
+- PublicationSafetyEvent: id, versionId, revision, suspended, operatorId, reason, createdAt
+- MarketplaceControl: id (singleton), revision, catalogEnabled, listingsEnabled, checkoutEnabled, productionEnabled, releaseApprovedAt, releaseApprovedById, releaseReference, events, createdAt, updatedAt
+- MarketplaceControlEvent: id, controlId, revision, actorId, reason, snapshot, createdAt
+- ReadinessAdmissionFence: environmentId, scope, revision
+- ReadinessPolicyVersion: id, environmentId, kind, version, content, contentDigest, actorId, reason, createdAt, dependencies
+- ReadinessPolicyManifest: id, environmentId, recoveryEpoch, scope, targetDigest, releaseDigest, dependencyDigest, actorId, createdAt, dependencies, challenges, receipts, commercialApprovals, launchApprovals
+- ReadinessPolicyDependency: manifestId, kind, policyId, contentDigest, policy
+- ReadinessVerificationChallenge: id, manifestId, runId (unique), nonce (unique), generation, registryRevision, verifierIdentity, binding, requestedById, issuedAt, expiresAt, receipt
+- ReadinessTechnicalReceipt: id (id), challengeId (unique), manifestId, generation, keyId, verifierIdentity, envelope, receiptDigest (unique), issuedAt, expiresAt, ingestedAt, launchApprovals
+- ReadinessCommercialApproval: id, manifestId, actorId, reason, approvedAt, expiresAt, launchApprovals
+- ReadinessLaunchApproval: id, manifestId, generation, commercialApprovalId, receiptId, actorId, reason, approvedAt, expiresAt, revocation
+- ReadinessRevocation: id, launchApprovalId (unique), actorId, reason, createdAt
+- QueueDrainRun: id, queue, startedAt, finishedAt, durationMs, claimed, finished, yielded, errored, createdAt
+- RateLimitBucket: bucketKey (id), windowStart, count, expiresAt
+- PaymentAlert: id, orderId, kind, message, context, dedupeKey (unique), occurrences, firstSeenAt, lastSeenAt, resolvedAt
 
 **Section sources**
-- [schema.prisma:10-275](file://prisma/schema.prisma#L10-L275)
+- [schema.prisma:186-2196](file://prisma/schema.prisma#L186-L2196)
 
-### Migration History
-- Initial schema (20260316171130): User, Submission, SubmissionImage tables with basic relationships
-- Editor foundation (20260424120000): Added Submission.mode, title, previewS3Key, editorVersion, submittedAt; introduced SubmissionPage, Asset tables
-- Orders system (20260430000000): Added Order, PricingConfig tables with pricing calculations
-- Currency rates (20260501000000): Enhanced PricingConfig with currencyRates JSON field
-- Template system (20260501123018): Added TemplateElement table and enhanced Submission with template relationships
-- Password reset fields (20260601120033): Added password reset functionality
-- Vault storage (20260604085357): Added VaultEntry table for secure storage
-- Business and render jobs repair (20260921090000): Fixed business registration and render job schemas
-- Durable queue and revisions (20260921091000): Enhanced queue durability and added revision tracking
-- AI book jobs (20260929090000): Added aiGenerated and qaSampled fields to Submission, created AiBookJob table with comprehensive indexing
+### Migration History (Selected Additions)
+- Marketplace compatibility foundation: OrderOrigin enum, MarketplaceControl, MarketplaceControlEvent, append-only enforcement
+- Commercial listing registry: Category, RightsPolicy, PublicationPublicMedia, MarketplaceListing, RightsAcceptance, ListingReview, PublicationSafetyState, PublicationSafetyEvent
+- Checkout quotes: CheckoutQuote with validation against pricing profiles, marketplace control, products, artifacts, and basket lines
+- Sealed order items: OrderItem table, header immutability, quote-to-item matching, and order sealing
+- Atomic settlement: MarketplaceSettlement, DownloadEntitlement, FulfillmentJob, FulfillmentItem, CommissionEntry with evidence and completeness guards
+- Purchased download audits: PurchasedDownloadRequest and PurchasedDownloadEvent with phase and terminal observation rules
+- Production lease reservations: ProductionClaim and ProductionLeaseEvent with authority, sequence, lease, and requirements validation
 
 **Section sources**
-- [migration.sql:1-47](file://prisma/migrations/20260929090000_add_ai_book_jobs/migration.sql#L1-L47)
+- [20261122120000_marketplace_compatibility_foundation/migration.sql:1-81](file://prisma/migrations/20261122120000_marketplace_compatibility_foundation/migration.sql#L1-L81)
+- [20261125120000_commercial_listing_registry/migration.sql:1-223](file://prisma/migrations/20261125120000_commercial_listing_registry/migration.sql#L1-L223)
+- [20261129120000_marketplace_checkout_quotes/migration.sql:1-158](file://prisma/migrations/20261129120000_marketplace_checkout_quotes/migration.sql#L1-L158)
+- [20261130120000_marketplace_sealed_order_items/migration.sql:1-206](file://prisma/migrations/20261130120000_marketplace_sealed_order_items/migration.sql#L1-L206)
+- [20261201120000_marketplace_atomic_settlement/migration.sql:1-263](file://prisma/migrations/20261201120000_marketplace_atomic_settlement/migration.sql#L1-L263)
+- [20261202120000_purchased_download_audits/migration.sql:1-82](file://prisma/migrations/20261202120000_purchased_download_audits/migration.sql#L1-L82)
+- [20261215120000_production_lease_reservations/migration.sql:1-165](file://prisma/migrations/20261215120000_production_lease_reservations/migration.sql#L1-L165)
 
-### Database Seeding (Enhanced)
-- Admin user creation with hashed password from environment variables
-- Pricing configuration seeding with default rates, zones, and tiers
-- Template seeding with three sample templates: Birthday Card, Photo Journal, Minimalist Zine
-- Each template includes proper page structure and starter elements
-- Template elements include text and shape components with proper styling
-- AI book job initialization with proper status and stage defaults
-
-**Section sources**
-- [seed.ts:22-73](file://prisma/seed.ts#L22-L73)
-- [seed.ts:75-336](file://prisma/seed.ts#L75-L336)
-
-### Sample Data Examples (Comprehensive)
-- User
-  - id: generated cuid()
-  - email: unique email address
-  - passwordHash: bcrypt hash
-  - role: "USER" or "ADMIN"
-  - audience: "creator" or "business"
-  - assets[], submissions[], orders[], aiBookJobs[]: relationship arrays
-- Submission (Legacy)
-  - id: generated cuid()
-  - userId: existing user id
-  - mode: "LEGACY_UPLOAD"
-  - status: "PENDING"
-  - aiGenerated: false
-  - qaSampled: false
-  - images[]: array of 8 SubmissionImage objects
-- Submission (Editor)
-  - id: generated cuid()
-  - userId: existing user id
-  - mode: "EDITOR"
-  - status: "DRAFT"
-  - aiGenerated: false
-  - qaSampled: false
-  - pages[]: array of 8 SubmissionPage objects with sceneJson
-- Submission (AI-Generated)
-  - id: generated cuid()
-  - userId: existing user id
-  - mode: "EDITOR"
-  - status: "APPROVED"
-  - aiGenerated: true
-  - qaSampled: true/false (randomly sampled)
-  - pages[]: AI-generated content
-- AiBookJob
-  - id: generated cuid()
-  - userId: existing user id
-  - concept: user's book description (max 2000 chars)
-  - templateId: optional template reference
-  - submissionId: set after COMPOSE stage
-  - status: "QUEUED" → "PROCESSING" → "COMPLETED" or "FAILED"
-  - stage: "CONCEPT" → "CONTENT" → "COMPOSE" → "RENDER" → "QA"
-  - attempts: incremented on each retry
-  - leaseExpiresAt: set during processing
-  - claimToken: unique ownership identifier
-- RenderJob
-  - id: generated cuid()
-  - submissionId: existing submission id
-  - status: "QUEUED" → "PROCESSING" → "COMPLETED" or "FAILED"
-  - attempts: retry counter
-  - leaseExpiresAt: processing lease
-  - pdfS3Key: generated PDF location
+### Data Validation Rules and Business Constraints (Updated)
+- Enum enforcement: All state-machine columns must use declared enum values
+- Order origin: Origin is immutable after insert and determines which column set is valid
+- Listing governance: Listings begin as private drafts; changes require new draft revisions; active listings require pending review, qualification, enabled category, rights acceptance, and no suspension
+- Checkout quotes: Must reference a current PricingProfileVersion, match MarketplaceControl revision, contain valid products/artifacts/basket lines, and agree on totals and shipping address
+- Sealed orders: Marketplace order headers become immutable after itemsSealedAt; items must exactly match accepted quote lines; totals must seal correctly
+- Settlement: Requires sealed paid marketplace orders; Stripe evidence must match PaymentAttempt; manual evidence requires admin and no provider attempts
+- Entitlements and fulfillment: Must match exact sold item, purchaser, artifacts, license, quantity, and manifest
+- Commissions: Accruals must match original author, sold terms, eligibility, and pricing rule
+- Download audits: Requests and outcomes must follow phase ordering and terminal observation rules
+- Production reservations: Claims and lease events must follow sequential authority, principal hashes, lease lifetimes, and requirements digests
+- Append-only tables: MarketplaceControlEvent, CheckoutQuote, OrderItem, MarketplaceSettlement, DownloadEntitlement, FulfillmentJob, FulfillmentItem, CommissionEntry, PurchasedDownloadRequest, PurchasedDownloadEvent, ProductionClaim, ProductionLeaseEvent, and many others reject updates and deletes via triggers
 
 **Section sources**
-- [constants.ts:28-59](file://src/lib/constants.ts#L28-L59)
-- [editor/constants.ts:1-21](file://src/lib/editor/constants.ts#L1-L21)
-- [pricing/constants.ts:11-132](file://src/lib/pricing/constants.ts#L11-L132)
-- [route.ts:8-52](file://src/app/api/ai/books/route.ts#L8-L52)
-- [ai-book-job.ts:39-57](file://src/lib/ai/ai-book-job.ts#L39-L57)
+- [20261122120000_marketplace_compatibility_foundation/migration.sql:13-22](file://prisma/migrations/20261122120000_marketplace_compatibility_foundation/migration.sql#L13-L22)
+- [20261125120000_commercial_listing_registry/migration.sql:121-159](file://prisma/migrations/20261125120000_commercial_listing_registry/migration.sql#L121-L159)
+- [20261129120000_marketplace_checkout_quotes/migration.sql:33-155](file://prisma/migrations/20261129120000_marketplace_checkout_quotes/migration.sql#L33-L155)
+- [20261130120000_marketplace_sealed_order_items/migration.sql:98-203](file://prisma/migrations/20261130120000_marketplace_sealed_order_items/migration.sql#L98-L203)
+- [20261201120000_marketplace_atomic_settlement/migration.sql:104-260](file://prisma/migrations/20261201120000_marketplace_atomic_settlement/migration.sql#L104-L260)
+- [20261202120000_purchased_download_audits/migration.sql:42-79](file://prisma/migrations/20261202120000_purchased_download_audits/migration.sql#L42-L79)
+- [20261215120000_production_lease_reservations/migration.sql:97-160](file://prisma/migrations/20261215120000_production_lease_reservations/migration.sql#L97-L160)
 
-### Common Query Patterns (Expanded)
-- List current user's submissions with appropriate mode handling:
-  - Legacy: include images ordered by order asc
-  - Editor: include pages ordered by order asc
-  - Templates: filter by isTemplate = true
-  - AI-generated: filter by aiGenerated = true
-- AI book job management:
-  - Create new job with concept and optional template
-  - Poll job status and stage progression
-  - Filter jobs by user and status
-  - Track job attempts and retry schedules
-- Admin template management:
-  - List templates with version and publishedAt
-  - Get template with all templateElements
-  - Filter by templateId for instance management
-- Asset management:
-  - List user's assets with pagination
-  - Search assets by filename or MIME type
-  - Asset usage tracking across pages
-- Order processing:
-  - List user orders with submission details
-  - Calculate order totals using current pricing config
-  - Filter orders by status for fulfillment
-- Complex joins:
-  - Submission with user, pages, and orders
-  - Template with templateElements and instances
-  - User with assets, submissions, and AI book jobs
-  - AiBookJob with related Submission and RenderJob
+### Referential Integrity (Updated)
+- Foreign keys consistently use RESTRICT or SET NULL where appropriate to preserve historical evidence
+- Unique constraints protect identities:
+  - User.email, Asset.s3Key
+  - MarketplaceListing.rootSubmissionId, MarketplaceListing.slug
+  - CheckoutQuote.checkoutQuoteId
+  - OrderItem.orderId_versionId_format
+  - MarketplaceSettlement.orderId
+  - DownloadEntitlement.orderItemId
+  - FulfillmentJob.settlementId, FulfillmentJob.orderId
+  - FulfillmentItem.orderItemId
+  - CommissionEntry.economicKey
+  - ProductionClaim.itemId_sequence, ProductionClaim.itemId_principalHash_requestKey
+  - ProductionLeaseEvent.claimId_sequence, ProductionLeaseEvent.claimId_principalHash_requestKey
+- Append-only triggers prevent mutation of audit and commerce history
+- Check constraints enforce numeric ranges, JSON structure, SHA-256 digests, and business invariants
 
 **Section sources**
-- [route.ts:30-92](file://src/app/api/submissions/route.ts#L30-L92)
-- [route.ts:10-25](file://src/app/api/orders/route.ts#L10-L25)
-- [route.ts:19-52](file://src/app/api/ai/books/route.ts#L19-L52)
-- [route.ts:8-35](file://src/app/api/ai/books/[id]/route.ts#L8-L35)
-- [seed.ts:75-336](file://prisma/seed.ts#L75-L336)
+- [schema.prisma:470-508](file://prisma/schema.prisma#L470-L508)
+- [schema.prisma:512-553](file://prisma/schema.prisma#L512-L553)
+- [schema.prisma:586-619](file://prisma/schema.prisma#L586-L619)
+- [schema.prisma:622-830](file://prisma/schema.prisma#L622-L830)
+- [20261122120000_marketplace_compatibility_foundation/migration.sql:24-80](file://prisma/migrations/20261122120000_marketplace_compatibility_foundation/migration.sql#L24-L80)
+- [20261125120000_commercial_listing_registry/migration.sql:42-223](file://prisma/migrations/20261125120000_commercial_listing_registry/migration.sql#L42-L223)
+- [20261130120000_marketplace_sealed_order_items/migration.sql:63-206](file://prisma/migrations/20261130120000_marketplace_sealed_order_items/migration.sql#L63-L206)
+- [20261201120000_marketplace_atomic_settlement/migration.sql:5-263](file://prisma/migrations/20261201120000_marketplace_atomic_settlement/migration.sql#L5-L263)
+- [20261202120000_purchased_download_audits/migration.sql:4-82](file://prisma/migrations/20261202120000_purchased_download_audits/migration.sql#L4-L82)
+- [20261215120000_production_lease_reservations/migration.sql:4-165](file://prisma/migrations/20261215120000_production_lease_reservations/migration.sql#L4-L165)
 
-### Data Validation Rules and Business Constraints (Enhanced)
-- Submission validation:
-  - Exactly 8 pages required for editor mode with distinct pageLabels
-  - Exactly 8 images required for legacy mode with distinct pageLabels
-  - Order must be integer 0–7 for both modes
-  - Accepted MIME types: image/jpeg, image/png, image/webp
-  - Maximum file size 10MB
-  - Status transitions: DRAFT → PENDING → APPROVED/REJECTED/PROCESSING
-  - Template versioning: automatic increment on publish
-  - AI-generated submissions: aiGenerated flag set automatically
-  - QA sampling: qaSampled randomly assigned based on configured rate
-- AI book job validation:
-  - Concept length: 1-2000 characters
-  - TemplateId must reference approved template if provided
-  - Rate limiting: one job per user per 10 seconds
-  - Active job limit: configurable maximum concurrent jobs
-  - Stage progression: strict ordering (CONCEPT → CONTENT → COMPOSE → RENDER → QA)
-  - Retry logic: exponential backoff with configurable max attempts
-- Template system:
-  - Template elements must match template pageLabels
-  - Template instances inherit templateVersion snapshot
-  - Template publishing requires admin approval
-- Asset management:
-  - s3Key uniqueness across all assets
-  - Asset ownership verification required
-  - Dimension and file size validation
-- Order processing:
-  - Only approved submissions can generate orders
-  - Pricing configuration must be loaded successfully
-  - Currency rates must be valid JSON format
-  - Shipping zones must be enabled
-  - Quantity validation against weight bands
-- Pricing configuration:
-  - Currency rates stored as JSON with HUF base
-  - Weight bands and shipping tables must be valid arrays
-  - Price tiers must be valid range definitions
-- Admin-only actions:
-  - Template publishing/unpublishing
-  - Pricing configuration updates
-  - Order status transitions
-  - User role management
-  - AI book job monitoring and intervention
+### Indexing Strategies (Updated)
+- Primary and unique indexes protect core identities and business keys
+- Composite indexes optimize common queries:
+  - Order.origin_userId_createdAt for mixed-origin reporting
+  - MarketplaceListing.authorId_updatedAt, status_createdAt_id, categoryId_status, versionId
+  - CheckoutQuote.buyerId_createdAt, profileVersionId, expiresAt
+  - OrderItem.versionId, listingId, authorId_createdAt, printArtifactId, readingArtifactId
+  - MarketplaceSettlement.operatorId
+  - DownloadEntitlement.buyerId_createdAt_id, versionId, printArtifactId, readingArtifactId
+  - ProductionClaim.actorId, ProductionLeaseEvent.actorId, ProductionExecutionEvent.actorId
+- Event tables benefit from actorId_createdAt and relatedId indexes for timeline queries
+- Consider partitioning large append-only tables by createdAt or related entity for long-term performance
 
 **Section sources**
-- [route.ts:8-52](file://src/app/api/ai/books/route.ts#L8-L52)
-- [route.ts:8-35](file://src/app/api/ai/books/[id]/route.ts#L8-L35)
-- [ai-book-job.ts:39-57](file://src/lib/ai/ai-book-job.ts#L39-L57)
-- [pipeline.ts:30-36](file://src/lib/ai/pipeline.ts#L30-L36)
-- [route.ts:27-130](file://src/app/api/orders/route.ts#L27-L130)
-- [constants.ts:52-59](file://src/lib/constants.ts#L52-L59)
-- [pricing/constants.ts:11-132](file://src/lib/pricing/constants.ts#L11-L132)
-- [route.ts:7-10](file://src/app/api/admin/submissions/[id]/route.ts#L7-L10)
-
-### Referential Integrity (Enhanced)
-- User relationships:
-  - User(id) with RESTRICT on delete for assets, submissions, and aiBookJobs
-  - CASCADE on delete for orders (when user deleted)
-- Submission relationships:
-  - User(id) with RESTRICT on delete
-  - TemplateInstance templateId with SET NULL on delete
-  - TemplateElement templateId with CASCADE on delete
-  - AiBookJob submissionId with SET NULL on delete
-- Page and image relationships:
-  - Submission(id) with CASCADE on delete for both pages and images
-- Asset relationships:
-  - User(id) with RESTRICT on delete
-  - Unique s3Key constraint
-- Order relationships:
-  - User(id) with RESTRICT on delete
-  - Submission(id) with RESTRICT on delete
-- Template relationships:
-  - TemplateElement(templateId) with CASCADE on delete
-  - TemplateInstances(templateId) with SET NULL on delete
-- AI book job relationships:
-  - User(id) with RESTRICT on delete
-  - Submission(id) with SET NULL on delete
-  - RenderJob coordination through submissionId
-- Index enforcement:
-  - Unique indexes on User.email and Asset.s3Key
-  - Composite indexes on SubmissionPage (submissionId, pageLabel) and (submissionId, order)
-  - Multi-column indexes on Submission (userId, isTemplate) and (userId, templateId)
-  - Composite indexes on AiBookJob (status, nextAttemptAt) and (status, leaseExpiresAt)
-  - Composite indexes on RenderJob (status, nextAttemptAt) and (status, leaseExpiresAt)
-
-**Section sources**
-- [migration.sql:42-47](file://prisma/migrations/20260929090000_add_ai_book_jobs/migration.sql#L42-L47)
-- [migration.sql:37-44](file://prisma/migrations/20260316171130_init/migration.sql#L37-L44)
-- [migration.sql:34-51](file://prisma/migrations/20260424120000_editor_foundation/migration.sql#L34-L51)
-- [migration.sql:32-34](file://prisma/migrations/20260430000000_orders/migration.sql#L32-L34)
-- [migration.sql:34-44](file://prisma/migrations/20260501123018_add_template_system/migration.sql#L34-L44)
-
-### Indexing Strategies (Comprehensive)
-- Primary table indexes:
-  - User.email: unique index for login and deduplication
-  - Submission.userId: index for user-scoped queries
-  - Submission.isTemplate: index for template filtering
-  - Submission.templateId: index for template relationships
-  - SubmissionPage.submissionId: index for per-submission page queries
-  - Asset.userId: index for user asset libraries
-  - Asset.s3Key: unique index for asset lookup
-  - Order.userId: index for user order history
-  - Order.submissionId: index for submission order tracking
-  - Order.status: index for order lifecycle filtering
-  - TemplateElement.templateId: index for template element queries
-  - AiBookJob.userId: index for user-specific job queries
-  - AiBookJob.submissionId: index for submission-related tracking
-  - AiBookJob.status_nextAttemptAt: composite index for job scheduling
-  - AiBookJob.status_leaseExpiresAt: composite index for lease recovery
-  - RenderJob.submissionId: index for submission-related queries
-  - RenderJob.status: index for job status filtering
-  - RenderJob.status_nextAttemptAt: composite index for scheduling
-  - RenderJob.status_leaseExpiresAt: composite index for lease recovery
-- Composite indexes:
-  - SubmissionPage(submissionId, pageLabel): unique constraint
-  - SubmissionPage(submissionId, order): unique constraint
-  - TemplateElement(templateId, pageLabel): page-specific queries
-- Performance considerations:
-  - Consider adding indexes on Submission(isTemplate, status) for template filtering
-  - Consider adding indexes on Submission(userId, createdAt) for user activity
-  - Consider adding indexes on Order(status, createdAt) for order reporting
-  - Consider adding indexes on TemplateElement(pageLabel, order) for element ordering
-  - Consider partitioning AiBookJob by status for large-scale deployments
-  - Consider archiving completed jobs to separate tables
-- Query optimization:
-  - Include pages/images ordered by their respective order fields
-  - Use appropriate filters for template vs instance queries
-  - Leverage unique constraints to prevent duplicate entries
-  - Optimize template element queries with proper indexing
-  - Use FOR UPDATE SKIP LOCKED for concurrent job claiming
-  - Implement efficient lease expiration checks
-
-**Section sources**
-- [migration.sql:30-40](file://prisma/migrations/20260929090000_add_ai_book_jobs/migration.sql#L30-L40)
-- [migration.sql:37-44](file://prisma/migrations/20260316171130_init/migration.sql#L37-L44)
-- [migration.sql:37-51](file://prisma/migrations/20260424120000_editor_foundation/migration.sql#L37-L51)
-- [migration.sql:51-59](file://prisma/migrations/20260430000000_orders/migration.sql#L51-L59)
-- [migration.sql:46-51](file://prisma/migrations/20260501123018_add_template_system/migration.sql#L46-L51)
-- [schema.prisma:70-73](file://prisma/schema.prisma#L70-L73)
-- [schema.prisma:102-105](file://prisma/schema.prisma#L102-L105)
-- [schema.prisma:169-172](file://prisma/schema.prisma#L169-L172)
-- [schema.prisma:184-186](file://prisma/schema.prisma#L184-L186)
-- [schema.prisma:246-250](file://prisma/schema.prisma#L246-L250)
-- [schema.prisma:270-274](file://prisma/schema.prisma#L270-L274)
+- [schema.prisma:318-322](file://prisma/schema.prisma#L318-L322)
+- [schema.prisma:461-466](file://prisma/schema.prisma#L461-L466)
+- [schema.prisma:502-508](file://prisma/schema.prisma#L502-L508)
+- [schema.prisma:527-553](file://prisma/schema.prisma#L527-L553)
+- [schema.prisma:616-619](file://prisma/schema.prisma#L616-L619)
+- [schema.prisma:643-698](file://prisma/schema.prisma#L643-L698)
+- [schema.prisma:729-736](file://prisma/schema.prisma#L729-L736)
+- [schema.prisma:757-760](file://prisma/schema.prisma#L757-L760)
+- [schema.prisma:782-786](file://prisma/schema.prisma#L782-L786)
+- [schema.prisma:808-811](file://prisma/schema.prisma#L808-L811)
+- [schema.prisma:854-859](file://prisma/schema.prisma#L854-L859)
+- [schema.prisma:899-904](file://prisma/schema.prisma#L899-L904)
+- [schema.prisma:1650-1656](file://prisma/schema.prisma#L1650-L1656)
+- [schema.prisma:1370-1373](file://prisma/schema.prisma#L1370-L1373)

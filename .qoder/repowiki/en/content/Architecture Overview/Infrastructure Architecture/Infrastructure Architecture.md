@@ -18,17 +18,20 @@
 - [src/app/api/assets/route.ts](file://src/app/api/assets/route.ts)
 - [src/app/api/assets/[assetId]/image/route.ts](file://src/app/api/assets/[assetId]/image/route.ts)
 - [src/app/api/assets/presign/route.ts](file://src/app/api/assets/presign/route.ts)
+- [.github/workflows/backup.yml](file://.github/workflows/backup.yml)
+- [.github/workflows/drain.yml](file://.github/workflows/drain.yml)
+- [src/lib/queue-health.ts](file://src/lib/queue-health.ts)
+- [src/lib/queue-drain.ts](file://src/lib/queue-drain.ts)
+- [src/app/api/queue/health/route.ts](file://src/app/api/queue/health/route.ts)
 </cite>
 
 ## Update Summary
 **Changes Made**
-- Added comprehensive AI integration architecture with OpenAI API streaming
-- Documented complex asset management system with dedicated S3 storage for reusable assets
-- Enhanced PDF generation pipeline with improved error handling and background processing
-- Expanded cloud storage architecture to support both page-specific images and reusable assets
-- Added real-time collaboration patterns through AI-assisted editing workflows
-- Updated security model to include AI API key management and rate limiting
-- Enhanced scalability considerations for concurrent AI requests and asset processing
+- Added comprehensive CI/CD infrastructure with nightly database backups using pg_dump and format verification
+- Implemented 30-day retention policy for database backup artifacts with optional S3 replication
+- Integrated queue health monitoring system providing real-time visibility into drain status, failed jobs, and backlog conditions
+- Enhanced operational reliability through automated queue draining workflows and health check endpoints
+- Expanded security model to include cron-based authentication for queue operations and backup workflows
 
 ## Table of Contents
 1. [Introduction](#introduction)
@@ -36,31 +39,36 @@
 3. [Core Components](#core-components)
 4. [Architecture Overview](#architecture-overview)
 5. [Detailed Component Analysis](#detailed-component-analysis)
-6. [AI Integration Architecture](#ai-integration-architecture)
-7. [Complex Asset Management System](#complex-asset-management-system)
-8. [Real-Time Collaboration Patterns](#real-time-collaboration-patterns)
-9. [Enhanced Security Model](#enhanced-security-model)
-10. [Scalability and Performance](#scalability-and-performance)
-11. [Cost Optimization Strategies](#cost-optimization-strategies)
-12. [Error Handling and Fallback Mechanisms](#error-handling-and-fallback-mechanisms)
-13. [CDN and Edge Computing Integration](#cdn-and-edge-computing-integration)
-14. [Storage Lifecycle Management](#storage-lifecycle-management)
-15. [Conclusion](#conclusion)
-16. [Appendices](#appendices)
+6. [CI/CD and Operational Workflows](#cicd-and-operational-workflows)
+7. [Queue Health Monitoring System](#queue-health-monitoring-system)
+8. [Database Backup and Recovery](#database-backup-and-recovery)
+9. [AI Integration Architecture](#ai-integration-architecture)
+10. [Complex Asset Management System](#complex-asset-management-system)
+11. [Real-Time Collaboration Patterns](#real-time-collaboration-patterns)
+12. [Enhanced Security Model](#enhanced-security-model)
+13. [Scalability and Performance](#scalability-and-performance)
+14. [Cost Optimization Strategies](#cost-optimization-strategies)
+15. [Error Handling and Fallback Mechanisms](#error-handling-and-fallback-mechanisms)
+16. [CDN and Edge Computing Integration](#cdn-and-edge-computing-integration)
+17. [Storage Lifecycle Management](#storage-lifecycle-management)
+18. [Conclusion](#conclusion)
+19. [Appendices](#appendices)
 
 ## Introduction
-This document describes the comprehensive cloud infrastructure architecture for Titchybook Creator, encompassing AWS S3 integration, presigned URL-based uploads, PDF generation using pdf-lib, AI integration with OpenAI streaming, and complex asset management systems. The architecture now supports real-time collaboration through AI-assisted editing workflows and provides robust infrastructure for scalable image processing, PDF generation, and intelligent content creation.
+This document describes the comprehensive cloud infrastructure architecture for Titchybook Creator, encompassing AWS S3 integration, presigned URL-based uploads, PDF generation using pdf-lib, AI integration with OpenAI streaming, complex asset management systems, and robust CI/CD operational workflows. The architecture now supports automated database backups, queue health monitoring, and reliable background job processing through GitHub Actions workflows.
 
-The system implements a hybrid cloud architecture that combines traditional S3 storage with modern AI services, creating a seamless experience for children's book creators with intelligent assistance and collaborative capabilities.
+The system implements a hybrid cloud architecture that combines traditional S3 storage with modern AI services, creating a seamless experience for children's book creators while ensuring operational reliability through automated maintenance and monitoring.
 
 ## Project Structure
-The application maintains a Next.js architecture with enhanced cloud integration:
+The application maintains a Next.js architecture with enhanced cloud integration and operational automation:
 - Cloud storage utilities under src/lib/s3.ts supporting both page images and reusable assets
 - API routes handling authentication, presigned URL generation, submission persistence, PDF generation, AI streaming, and asset management
 - Client-side components managing image uploads, AI chat interface, and collaborative editing
 - Local persistence using Prisma with SQLite database for user data, submissions, and asset metadata
 - Authentication via NextAuth with JWT sessions and role-based access control
 - AI integration layer with OpenAI API streaming and content parsing
+- CI/CD workflows for automated database backups and queue health monitoring
+- Queue processing infrastructure with bounded drain mechanisms for serverless environments
 
 ```mermaid
 graph TB
@@ -78,20 +86,32 @@ PDFGEN["/api/submissions/[id]/pdf/route.ts"]
 AIROUTE["/api/ai/chat/route.ts"]
 ASSETS["/api/assets/route.ts"]
 ASSETIMG["/api/assets/[assetId]/image/route.ts"]
+QUEUEHEALTH["/api/queue/health/route.ts"]
+AIDRAIN["/api/ai/drain"]
+RENDERDRAIN["/api/render/drain"]
 end
 subgraph "Service Layer"
 S3LIB["src/lib/s3.ts"]
 PRISMA["src/lib/prisma.ts"]
 AUTH["src/auth.ts"]
 CONST["src/lib/constants.ts"]
-AILIB["src/lib/ai/*"]
+QHEALTH["src/lib/queue-health.ts"]
+QDRAIN["src/lib/queue-drain.ts"]
+AI["src/lib/ai/*"]
+end
+subgraph "CI/CD Layer"
+BACKUP[".github/workflows/backup.yml"]
+DRAIN[".github/workflows/drain.yml"]
+GHA["GitHub Actions"]
 end
 subgraph "Cloud Services"
 S3["AWS S3"]
 OPENAI["OpenAI API"]
+NEON["Neon Database"]
 end
 subgraph "Database"
 SQLITE["SQLite via Prisma"]
+PG["PostgreSQL (Neon)"]
 end
 UI --> PRESIGN
 AI --> AIROUTE
@@ -102,7 +122,13 @@ SUBMIT --> PRISMA
 SUBGET --> PRISMA
 PDFGEN --> PRISMA
 AIROUTE --> OPENAI
-AIROUTE --> AILIB
+QUEUEHEALTH --> QHEALTH
+AIDRAIN --> QDRAIN
+RENDERDRAIN --> QDRAIN
+BACKUP --> NEON
+DRAIN --> QUEUEHEALTH
+DRAIN --> AIDRAIN
+DRAIN --> RENDERDRAIN
 AUTH --> PRESIGN
 AUTH --> SUBMIT
 AUTH --> SUBGET
@@ -122,10 +148,15 @@ AUTH --> ASSETIMG
 - [src/app/api/ai/chat/route.ts:1-142](file://src/app/api/ai/chat/route.ts#L1-L142)
 - [src/app/api/assets/route.ts:1-89](file://src/app/api/assets/route.ts#L1-L89)
 - [src/app/api/assets/[assetId]/image/route.ts:1-116](file://src/app/api/assets/[assetId]/image/route.ts#L1-L116)
+- [src/app/api/queue/health/route.ts:1-24](file://src/app/api/queue/health/route.ts#L1-L24)
+- [.github/workflows/backup.yml:1-68](file://.github/workflows/backup.yml#L1-L68)
+- [.github/workflows/drain.yml:1-59](file://.github/workflows/drain.yml#L1-L59)
 - [src/lib/s3.ts:1-98](file://src/lib/s3.ts#L1-L98)
 - [src/lib/prisma.ts:1-10](file://src/lib/prisma.ts#L1-L10)
 - [src/auth.ts:1-80](file://src/auth.ts#L1-L80)
 - [src/lib/constants.ts:1-59](file://src/lib/constants.ts#L1-L59)
+- [src/lib/queue-health.ts:1-383](file://src/lib/queue-health.ts#L1-L383)
+- [src/lib/queue-drain.ts:1-120](file://src/lib/queue-drain.ts#L1-L120)
 
 **Section sources**
 - [src/lib/s3.ts:1-98](file://src/lib/s3.ts#L1-L98)
@@ -137,6 +168,10 @@ AUTH --> ASSETIMG
 - [src/lib/prisma.ts:1-10](file://src/lib/prisma.ts#L1-L10)
 - [src/auth.ts:1-80](file://src/auth.ts#L1-L80)
 - [src/lib/constants.ts:1-59](file://src/lib/constants.ts#L1-L59)
+- [.github/workflows/backup.yml:1-68](file://.github/workflows/backup.yml#L1-L68)
+- [.github/workflows/drain.yml:1-59](file://.github/workflows/drain.yml#L1-L59)
+- [src/lib/queue-health.ts:1-383](file://src/lib/queue-health.ts#L1-L383)
+- [src/lib/queue-drain.ts:1-120](file://src/lib/queue-drain.ts#L1-L120)
 
 ## Core Components
 - **AWS S3 Integration**: Enhanced client with support for both page-specific images and reusable assets, including presigned URL generation, direct upload/download operations, and key builders for different asset types
@@ -146,6 +181,8 @@ AUTH --> ASSETIMG
 - **Enhanced PDF Generation**: Improved background processing with better error handling and PDF composition using pdf-lib
 - **Local Persistence**: Prisma with SQLite for comprehensive data management including users, submissions, assets, and AI conversation history
 - **Authentication & Authorization**: NextAuth with JWT sessions, role-based access control, and sophisticated asset access patterns
+- **Queue Processing Infrastructure**: Bounded drain mechanisms for serverless environments with lease-based job recovery
+- **Operational Workflows**: Automated database backups and queue health monitoring through GitHub Actions
 
 **Section sources**
 - [src/lib/s3.ts:1-98](file://src/lib/s3.ts#L1-L98)
@@ -156,32 +193,43 @@ AUTH --> ASSETIMG
 - [src/lib/prisma.ts:1-10](file://src/lib/prisma.ts#L1-L10)
 - [prisma/schema.prisma:1-48](file://prisma/schema.prisma#L1-L48)
 - [src/auth.ts:1-80](file://src/auth.ts#L1-L80)
+- [src/lib/queue-drain.ts:1-120](file://src/lib/queue-drain.ts#L1-L120)
 
 ## Architecture Overview
-The system implements a comprehensive cloud-native architecture supporting multiple concurrent workflows:
+The system implements a comprehensive cloud-native architecture supporting multiple concurrent workflows with operational automation:
 - **Multi-Tier Upload System**: Separate pipelines for page-specific images and reusable assets with distinct S3 key hierarchies
 - **AI-Assisted Creation**: Real-time streaming from OpenAI with content parsing and suggestion application
 - **Background Processing**: Asynchronous PDF generation and asset processing to maintain responsive user experience
 - **Template-Based Sharing**: Complex access control allowing approved templates to share assets with legitimate viewers
 - **Collaborative Editing**: AI chat interface integrated with the editor canvas for real-time content assistance
+- **Automated Operations**: GitHub Actions workflows for database backups and queue health monitoring
+- **Serverless Queue Processing**: Bounded drain mechanisms enabling reliable background job processing on Vercel
 
 ```mermaid
 sequenceDiagram
 participant C as "Client"
-participant A as "AiChatPanel.tsx"
-participant AR as "/api/ai/chat/route.ts"
-participant O as "OpenAI API"
-C->>A : "Send AI message"
-A->>AR : "POST /api/ai/chat (streaming)"
-AR->>O : "Create chat completion stream"
-O-->>AR : "Stream tokens"
-AR-->>A : "Server-Sent Events"
-A-->>C : "Real-time AI response"
+participant GHA as "GitHub Actions"
+participant APP as "Application"
+participant DB as "Database"
+participant S3 as "S3 Storage"
+Note over GHA : Nightly Backup Workflow
+GHA->>DB : pg_dump database
+DB-->>GHA : Custom format dump
+GHA->>GHA : Verify dump format
+GHA->>S3 : Optional S3 replication
+Note over GHA : Queue Drain Workflow
+GHA->>APP : POST /api/ai/drain
+GHA->>APP : POST /api/render/drain
+GHA->>APP : GET /api/queue/health
+APP->>DB : Check queue status
+DB-->>APP : Queue metrics
+APP-->>GHA : Health report
 ```
 
 **Diagram sources**
-- [src/components/editor/AiChatPanel.tsx:65-186](file://src/components/editor/AiChatPanel.tsx#L65-L186)
-- [src/app/api/ai/chat/route.ts:82-140](file://src/app/api/ai/chat/route.ts#L82-L140)
+- [.github/workflows/backup.yml:28-67](file://.github/workflows/backup.yml#L28-L67)
+- [.github/workflows/drain.yml:27-58](file://.github/workflows/drain.yml#L27-L58)
+- [src/app/api/queue/health/route.ts:11-23](file://src/app/api/queue/health/route.ts#L11-L23)
 
 **Section sources**
 - [src/components/create/ImageUploader.tsx:1-148](file://src/components/create/ImageUploader.tsx#L1-L148)
@@ -189,6 +237,8 @@ A-->>C : "Real-time AI response"
 - [src/lib/s3.ts:1-98](file://src/lib/s3.ts#L1-L98)
 - [src/components/editor/AiChatPanel.tsx:1-569](file://src/components/editor/AiChatPanel.tsx#L1-L569)
 - [src/app/api/ai/chat/route.ts:1-142](file://src/app/api/ai/chat/route.ts#L1-L142)
+- [.github/workflows/backup.yml:1-68](file://.github/workflows/backup.yml#L1-L68)
+- [.github/workflows/drain.yml:1-59](file://.github/workflows/drain.yml#L1-L59)
 
 ## Detailed Component Analysis
 
@@ -279,6 +329,135 @@ R-->>C : "{ submission, pdfUrl? }"
 - [src/app/api/submissions/[id]/route.ts](file://src/app/api/submissions/[id]/route.ts#L1-L37)
 - [src/app/api/submissions/[id]/pdf/route.ts](file://src/app/api/submissions/[id]/pdf/route.ts#L1-L27)
 
+## CI/CD and Operational Workflows
+
+### Nightly Database Backups
+The backup workflow provides automated database protection with comprehensive verification:
+- **Scheduled Execution**: Runs at 02:30 UTC daily, avoiding conflicts with queue drain operations
+- **pg_dump Integration**: Uses PostgreSQL 17 container for consistent client/server compatibility
+- **Format Verification**: Validates custom format dumps using pg_restore listing functionality
+- **Artifact Retention**: Maintains 30-day retention policy for backup artifacts
+- **Optional S3 Replication**: Supports encrypted replication to S3 buckets with AES255 server-side encryption
+- **Concurrency Control**: Prevents overlapping backup executions through GitHub Actions concurrency groups
+
+```mermaid
+flowchart TD
+Schedule["Nightly Schedule (02:30 UTC)"] --> Validate["Validate DATABASE_URL secret"]
+Validate --> Dump["Run pg_dump with custom format"]
+Dump --> Verify["Verify dump format with pg_restore"]
+Verify --> Artifact["Upload artifact with 30-day retention"]
+Artifact --> S3Check{"BACKUP_S3_BUCKET configured?"}
+S3Check --> |Yes| S3Copy["Copy to S3 with AES255 encryption"]
+S3Check --> |No| Complete["Backup complete"]
+S3Copy --> Complete
+```
+
+**Diagram sources**
+- [.github/workflows/backup.yml:10-67](file://.github/workflows/backup.yml#L10-L67)
+
+**Section sources**
+- [.github/workflows/backup.yml:1-68](file://.github/workflows/backup.yml#L1-L68)
+
+### Queue Drain Automation
+The drain workflow ensures reliable background job processing in serverless environments:
+- **5-Minute Cadence**: Executes every 5 minutes to process due jobs within function budget constraints
+- **Bounded Processing**: Each invocation processes jobs until wall-clock budget is exhausted
+- **Lease-Based Recovery**: Unfinished work resumes automatically when leases expire
+- **Health Monitoring**: Includes queue health checks to detect stalled or backed-up queues
+- **Security**: Requires CRON_SECRET bearer token for all drain operations
+- **Error Handling**: Uses fail-with-body to surface HTTP errors for alerting
+
+```mermaid
+sequenceDiagram
+participant GH as "GitHub Actions"
+participant APP as "Application"
+participant DB as "Database"
+loop Every 5 minutes
+GH->>APP : POST /api/ai/drain (Bearer CRON_SECRET)
+APP->>DB : Claim due AI jobs
+DB-->>APP : Due jobs
+APP->>DB : Process jobs (bounded by budget)
+GH->>APP : POST /api/render/drain (Bearer CRON_SECRET)
+APP->>DB : Claim due render jobs
+DB-->>APP : Due jobs
+APP->>DB : Process jobs (bounded by budget)
+GH->>APP : GET /api/queue/health (Bearer CRON_SECRET)
+APP->>DB : Collect queue metrics
+DB-->>APP : Health data
+APP-->>GH : Health report (200/503)
+end
+```
+
+**Diagram sources**
+- [.github/workflows/drain.yml:27-58](file://.github/workflows/drain.yml#L27-L58)
+- [src/lib/queue-drain.ts:52-119](file://src/lib/queue-drain.ts#L52-L119)
+
+**Section sources**
+- [.github/workflows/drain.yml:1-59](file://.github/workflows/drain.yml#L1-L59)
+- [src/lib/queue-drain.ts:1-120](file://src/lib/queue-drain.ts#L1-L120)
+
+## Queue Health Monitoring System
+
+### Health Assessment Engine
+The queue health system provides comprehensive monitoring with configurable thresholds:
+- **Dual Queue Support**: Monitors both AI and render queues independently
+- **Failure Window Tracking**: Identifies recent failures within 24-hour window
+- **Drain Run History**: Tracks last drain execution with duration and success metrics
+- **Backlog Detection**: Alerts when runnable work exceeds configured age thresholds
+- **Stale Drain Detection**: Identifies when drain operations haven't run recently
+- **Configurable Thresholds**: Environment-driven configuration for stale and backlog detection
+
+```mermaid
+flowchart TD
+Collect["Collect Queue Metrics"] --> Assess["Assess Health Status"]
+Assess --> Reasons["Generate Failure Reasons"]
+Reasons --> Report["Build Health Report"]
+Report --> Response["Return 200/503 based on health"]
+subgraph "Health Conditions"
+Stale["drain-stalled"]
+Backlog["due-backlog"]
+Error["last-run-error"]
+NeverRan["drain-never-ran"]
+end
+```
+
+**Diagram sources**
+- [src/lib/queue-health.ts:104-155](file://src/lib/queue-health.ts#L104-L155)
+
+**Section sources**
+- [src/lib/queue-health.ts:1-383](file://src/lib/queue-health.ts#L1-L383)
+- [src/app/api/queue/health/route.ts:1-24](file://src/app/api/queue/health/route.ts#L1-L24)
+
+### Queue Signal Interface
+Provides lightweight queue status information for client applications:
+- **Minimal Overhead**: Optimized for frequent polling without full health report costs
+- **Stall Detection**: Indicates when runnable work has exceeded backlog thresholds
+- **Last Run Context**: Provides context about most recent drain operation
+- **Processing Visibility**: Shows current processing vs queued job counts
+
+**Section sources**
+- [src/lib/queue-health.ts:256-305](file://src/lib/queue-health.ts#L256-L305)
+
+## Database Backup and Recovery
+
+### Backup Strategy
+The backup implementation follows enterprise-grade practices:
+- **Logical Dumps**: Uses pg_dump for portable, version-compatible backups
+- **Custom Format**: Employs PostgreSQL custom format for efficient compression and selective restoration
+- **Metadata Exclusion**: Omits owner and privilege metadata for cross-environment portability
+- **Verification Pipeline**: Validates backup integrity before artifact retention
+- **Retention Policy**: Maintains 30-day retention for disaster recovery scenarios
+
+### Recovery Procedures
+Recovery operations are documented in the operations runbook and support:
+- **Point-in-Time Recovery**: Leverages Neon's native point-in-time restore capabilities
+- **Manual Restoration**: Supports manual restoration from GitHub Actions artifacts
+- **S3-Based Recovery**: Enables recovery from optionally replicated S3 backups
+- **Validation Testing**: Includes format verification to ensure backup usability
+
+**Section sources**
+- [.github/workflows/backup.yml:1-68](file://.github/workflows/backup.yml#L1-L68)
+
 ## AI Integration Architecture
 The AI system provides real-time streaming capabilities with sophisticated content parsing:
 - **OpenAI Integration**: Streaming chat completions with server-side event streaming
@@ -347,7 +526,7 @@ The system supports real-time collaboration through integrated AI assistance:
 - [src/app/api/assets/[assetId]/image/route.ts:8-53](file://src/app/api/assets/[assetId]/image/route.ts#L8-L53)
 
 ## Enhanced Security Model
-The security model has been expanded to cover all new components:
+The security model has been significantly expanded to cover all new components:
 - **Authentication**: NextAuth JWT sessions with user ID and role validation
 - **Authorization**:
   - Ownership checks for all resources
@@ -361,7 +540,11 @@ The security model has been expanded to cover all new components:
   - API key configuration validation
   - Rate limiting to prevent abuse
   - Request/response sanitization
-- **Secrets Management**: Environment variable loading for AWS and OpenAI credentials
+- **Operational Security**:
+  - CRON_SECRET-based authentication for queue operations
+  - Repository secret management for database credentials
+  - AWS credential isolation for optional S3 replication
+- **Secrets Management**: Environment variable loading for AWS, OpenAI, and operational credentials
 
 **Section sources**
 - [src/auth.ts:27-79](file://src/auth.ts#L27-L79)
@@ -369,33 +552,42 @@ The security model has been expanded to cover all new components:
 - [src/app/api/upload/presign/route.ts:8-10](file://src/app/api/upload/presign/route.ts#L8-L10)
 - [src/lib/s3.ts:8-14](file://src/lib/s3.ts#L8-L14)
 - [src/app/api/ai/chat/route.ts:38-43](file://src/app/api/ai/chat/route.ts#L38-L43)
+- [src/lib/queue-drain.ts:40-45](file://src/lib/queue-drain.ts#L40-L45)
+- [.github/workflows/backup.yml:29-44](file://.github/workflows/backup.yml#L29-L44)
 
 ## Scalability and Performance
-The architecture supports high-concurrency scenarios:
+The architecture supports high-concurrency scenarios with operational automation:
 - **Upload Scaling**: Direct client-to-S3 uploads eliminate server bottlenecks
 - **Background Processing**: Non-blocking PDF generation and asset processing
 - **AI Streaming**: Efficient SSE streaming with connection pooling
 - **Database Optimization**: Prisma client reuse and efficient queries
 - **Caching Strategy**: Potential for Redis caching of frequently accessed assets
 - **Horizontal Scaling**: Stateless API design supporting load balancing
+- **Queue Processing**: Bounded drain mechanisms enable reliable scaling on serverless platforms
+- **Operational Automation**: GitHub Actions handle maintenance tasks without application overhead
 
 ## Cost Optimization Strategies
-Multiple layers of cost optimization:
+Multiple layers of cost optimization including operational efficiency:
 - **Storage Tiering**: Different S3 storage classes for various asset lifecycles
 - **Lifecycle Policies**: Automatic transition of old assets to cheaper storage tiers
 - **CDN Integration**: CloudFront for global asset delivery reduction
 - **Compression**: Image optimization before upload to reduce storage costs
 - **Batch Processing**: Consolidated PDF generation during off-peak hours
 - **Rate Limiting**: Prevents API abuse and unnecessary compute costs
+- **Backup Optimization**: Custom format dumps provide efficient compression
+- **Artifact Management**: Automated retention policies prevent storage bloat
 
 ## Error Handling and Fallback Mechanisms
-Comprehensive error handling across all components:
+Comprehensive error handling across all components with operational resilience:
 - **Upload Failures**: Retry logic and user feedback for presigned URL generation
 - **AI Service Outages**: Graceful degradation with cached responses
 - **Database Errors**: Transaction rollback and user-friendly error messages
 - **PDF Generation**: Background error logging with manual retry capability
 - **Asset Access**: Fallback to placeholder images for unavailable assets
 - **Network Issues**: Client-side retry with exponential backoff
+- **Queue Processing**: Lease-based recovery for interrupted jobs
+- **Backup Failures**: Verification steps catch corruption early
+- **Health Monitoring**: Automated alerts for operational anomalies
 
 ## CDN and Edge Computing Integration
 Potential integration points for performance enhancement:
@@ -406,15 +598,17 @@ Potential integration points for performance enhancement:
 - **Image Optimization**: Edge-based image resizing and format conversion
 
 ## Storage Lifecycle Management
-Structured approach to asset lifecycle:
+Structured approach to asset lifecycle with operational automation:
 - **Short-term Storage**: Active assets in standard S3 storage
 - **Archival Storage**: Inactive assets moved to Glacier for cost savings
 - **Temporary Assets**: Upload staging areas with automatic cleanup
 - **Backup Strategy**: Cross-region replication for disaster recovery
 - **Cleanup Policies**: Automated deletion of unused assets beyond retention period
+- **Backup Retention**: 30-day retention for database backup artifacts
+- **Drain Run History**: 14-day retention for queue operation metrics
 
 ## Conclusion
-Titchybook Creator's infrastructure architecture represents a comprehensive cloud-native solution that successfully integrates multiple services while maintaining scalability and security. The enhanced system now supports:
+Titchybook Creator's infrastructure architecture represents a comprehensive cloud-native solution that successfully integrates multiple services while maintaining scalability, security, and operational reliability. The enhanced system now supports:
 
 - **Multi-modal Content Creation**: From simple image uploads to AI-assisted storytelling
 - **Complex Asset Management**: Reusable content with sophisticated access control
@@ -422,8 +616,10 @@ Titchybook Creator's infrastructure architecture represents a comprehensive clou
 - **Scalable Architecture**: Designed to handle concurrent users and high-volume processing
 - **Enterprise-grade Security**: Multi-layered protection across all components
 - **Cost-effective Operations**: Optimized storage and processing strategies
+- **Automated Operations**: Reliable database backups and queue health monitoring
+- **Operational Resilience**: Comprehensive error handling and recovery mechanisms
 
-The architecture successfully balances performance, security, and user experience while providing a foundation for future enhancements in AI capabilities, collaborative features, and content distribution.
+The architecture successfully balances performance, security, and user experience while providing a foundation for future enhancements in AI capabilities, collaborative features, and content distribution. The addition of CI/CD workflows and queue health monitoring ensures operational reliability and provides visibility into system health.
 
 ## Appendices
 
@@ -433,6 +629,7 @@ The architecture successfully balances performance, security, and user experienc
 - **PDF APIs**: POST /api/submissions/:id/pdf for generation, GET /api/submissions/:id for retrieval
 - **AI APIs**: POST /api/ai/chat for streaming responses, structured content parsing
 - **Asset APIs**: GET /api/assets for listing, POST /api/assets for creation, GET /api/assets/:id/image for serving
+- **Operational APIs**: POST /api/ai/drain and POST /api/render/drain for queue processing, GET /api/queue/health for health monitoring
 
 **Section sources**
 - [src/app/api/upload/presign/route.ts:1-38](file://src/app/api/upload/presign/route.ts#L1-L38)
@@ -442,3 +639,17 @@ The architecture successfully balances performance, security, and user experienc
 - [src/app/api/ai/chat/route.ts:32-141](file://src/app/api/ai/chat/route.ts#L32-L141)
 - [src/app/api/assets/route.ts:17-88](file://src/app/api/assets/route.ts#L17-L88)
 - [src/app/api/assets/[assetId]/image/route.ts:55-115](file://src/app/api/assets/[assetId]/image/route.ts#L55-L115)
+- [src/app/api/queue/health/route.ts:11-23](file://src/app/api/queue/health/route.ts#L11-L23)
+
+### Operational Workflow Summary
+- **Database Backups**: Nightly pg_dump with format verification and optional S3 replication
+- **Queue Draining**: 5-minute cadence processing with bounded execution and lease-based recovery
+- **Health Monitoring**: Real-time queue health assessment with configurable thresholds
+- **Artifact Management**: Automated retention policies for backups and operational data
+- **Security**: CRON_SECRET-based authentication for all operational endpoints
+
+**Section sources**
+- [.github/workflows/backup.yml:1-68](file://.github/workflows/backup.yml#L1-L68)
+- [.github/workflows/drain.yml:1-59](file://.github/workflows/drain.yml#L1-L59)
+- [src/lib/queue-health.ts:1-383](file://src/lib/queue-health.ts#L1-L383)
+- [src/lib/queue-drain.ts:1-120](file://src/lib/queue-drain.ts#L1-L120)

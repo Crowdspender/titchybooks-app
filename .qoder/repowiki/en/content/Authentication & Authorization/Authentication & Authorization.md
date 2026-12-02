@@ -3,7 +3,9 @@
 <cite>
 **Referenced Files in This Document**
 - [src/auth.ts](file://src/auth.ts)
-- [src/middleware.ts](file://src/middleware.ts)
+- [src/proxy.ts](file://src/proxy.ts)
+- [src/lib/rate-limit.ts](file://src/lib/rate-limit.ts)
+- [src/lib/env-validation.ts](file://src/lib/env-validation.ts)
 - [prisma/schema.prisma](file://prisma/schema.prisma)
 - [src/lib/prisma.ts](file://src/lib/prisma.ts)
 - [src/app/(auth)/login/page.tsx](file://src/app/(auth)/login/page.tsx)
@@ -30,12 +32,12 @@
 
 ## Update Summary
 **Changes Made**
-- Enhanced NextAuth configuration documentation with comprehensive role-based access control implementation
-- Added detailed coverage of admin-only features: order moderation, template management, and pricing configuration
-- Expanded middleware documentation to include admin route protection patterns
-- Updated user roles section to reflect ADMIN role enforcement across multiple admin interfaces
-- Added comprehensive API endpoint documentation for admin functionality
-- Enhanced security considerations with role-based access control best practices
+- Updated authentication flow documentation to reflect hardened login rate limiting with dual email and IP buckets
+- Added comprehensive coverage of durable Postgres-backed rate limiting implementation replacing in-memory maps
+- Enhanced proxy security documentation including cross-site request validation and Sec-Fetch-Site header enforcement
+- Updated session management section to cover secret rotation support and environment validation
+- Added bearer token requirements for mutations and API endpoint protection
+- Expanded security best practices with CSRF protection, rate limiting, and session secret rotation guidance
 
 ## Table of Contents
 1. [Introduction](#introduction)
@@ -45,34 +47,39 @@
 5. [Detailed Component Analysis](#detailed-component-analysis)
 6. [Enhanced Role-Based Access Control](#enhanced-role-based-access-control)
 7. [Admin Features Implementation](#admin-features-implementation)
-8. [Dependency Analysis](#dependency-analysis)
-9. [Performance Considerations](#performance-considerations)
-10. [Security Best Practices](#security-best-practices)
-11. [Troubleshooting Guide](#troubleshooting-guide)
-12. [Conclusion](#conclusion)
+8. [Security Enhancements](#security-enhancements)
+9. [Dependency Analysis](#dependency-analysis)
+10. [Performance Considerations](#performance-considerations)
+11. [Security Best Practices](#security-best-practices)
+12. [Troubleshooting Guide](#troubleshooting-guide)
+13. [Conclusion](#conclusion)
 
 ## Introduction
-This document explains the authentication and authorization system for Titchybook Creator with enhanced role-based access control. The system now supports multiple user roles (USER, ADMIN) with comprehensive administrative capabilities including order moderation, template management, and pricing configuration. It covers NextAuth configuration with JWT strategy, custom callbacks, and session management; detailed user roles and permissions; the end-to-end authentication flow from login to protected route access; the registration process and password hashing; session persistence; middleware-based route protection and role-based access control; and security best practices, token management, and session timeout handling.
+This document explains the authentication and authorization system for Titchybook Creator with enhanced security measures and role-based access control. The system now features hardened login rate limiting with both email and IP buckets, durable Postgres-backed rate limiting instead of in-memory maps, enhanced proxy security with cross-site request validation, session secret rotation support, and bearer token requirements for mutations. It covers NextAuth configuration with JWT strategy, custom callbacks, and session management; detailed user roles and permissions; the end-to-end authentication flow from login to protected route access; the registration process and password hashing; session persistence; middleware-based route protection and role-based access control; and comprehensive security best practices including CSRF protection, rate limiting, and token management.
 
 ## Project Structure
-Authentication and authorization span several areas with enhanced admin functionality:
-- NextAuth configuration and runtime exports with role-based callbacks
+Authentication and authorization span several areas with enhanced security features:
+- NextAuth configuration with hardened rate limiting and JWT strategy
+- Proxy layer with CSRF protection and cross-site request validation
+- Durable rate limiting backed by Postgres database
+- Environment validation for session secret rotation support
 - Middleware for route protection including admin-specific patterns
 - Public authentication pages and client components
 - API endpoints for registration and comprehensive admin access
 - Protected pages and admin-only pages with role enforcement
-- Shared Prisma schema with user roles and relations
-- Admin-specific components for order moderation, template management, and pricing configuration
+- Shared Prisma schema with user roles and rate limit buckets
 
 ```mermaid
 graph TB
 subgraph "Auth Runtime"
-A["NextAuth Config<br/>JWT + Role-Based Callbacks"]
-M["Middleware<br/>Route Protection + Admin Patterns"]
+A["NextAuth Config<br/>JWT + Rate Limiting + Role Callbacks"]
+P["Proxy Layer<br/>CSRF Protection + Cross-Site Validation"]
+R["Rate Limiter<br/>Postgres-Backed Buckets"]
+E["Env Validator<br/>Session Secret Rotation"]
 end
 subgraph "Public Pages"
 L["Login Page"]
-R["Register Page"]
+Rg["Register Page"]
 end
 subgraph "Client Components"
 LF["LoginForm"]
@@ -101,17 +108,18 @@ TM["TemplateManager"]
 PCF["PricingConfigForm"]
 end
 subgraph "Persistence"
-P["Prisma Schema"]
-PC["Prisma Client"]
+Pm["Prisma Schema"]
+PR["Prisma Client"]
+RLB["RateLimitBucket"]
 end
 A --> LF
 A --> RF
-M --> D
-M --> C
-M --> AD
-M --> ADO
-M --> ADT
-M --> ADP
+P --> D
+P --> C
+P --> AD
+P --> ADO
+P --> ADT
+P --> ADP
 LF --> A
 RF --> AR
 AS --> A
@@ -123,44 +131,34 @@ ADM --> AS
 OM --> AO
 TM --> AT
 PCF --> AP
-A --> P
-P --> PC
+A --> Pm
+Pm --> PR
+A --> R
+R --> RLB
+E --> A
 ```
 
 **Diagram sources**
-- [src/auth.ts:27-86](file://src/auth.ts#L27-L86)
-- [src/middleware.ts:3-14](file://src/middleware.ts#L3-L14)
-- [src/app/(auth)/login/page.tsx:1-13](file://src/app/(auth)/login/page.tsx#L1-L13)
-- [src/components/auth/LoginForm.tsx:1-86](file://src/components/auth/LoginForm.tsx#L1-L86)
-- [src/app/(auth)/register/page.tsx:1-13](file://src/app/(auth)/register/page.tsx#L1-L13)
-- [src/components/auth/RegisterForm.tsx:1-107](file://src/components/auth/RegisterForm.tsx#L1-L107)
-- [src/app/api/register/route.ts:1-47](file://src/app/api/register/route.ts#L1-L47)
-- [src/app/api/admin/submissions/route.ts:1-38](file://src/app/api/admin/submissions/route.ts#L1-L38)
-- [src/app/api/admin/orders/route.ts:1-40](file://src/app/api/admin/orders/route.ts#L1-L40)
-- [src/app/api/admin/templates/route.ts:1-100](file://src/app/api/admin/templates/route.ts#L1-L100)
-- [src/app/api/admin/pricing-config/route.ts:1-47](file://src/app/api/admin/pricing-config/route.ts#L1-L47)
-- [src/app/(admin)/admin/page.tsx:1-13](file://src/app/(admin)/admin/page.tsx#L1-L13)
-- [src/app/(admin)/admin/orders/page.tsx:1-30](file://src/app/(admin)/admin/orders/page.tsx#L1-L30)
-- [src/app/(admin)/admin/templates/page.tsx:1-17](file://src/app/(admin)/admin/templates/page.tsx#L1-L17)
-- [src/app/(admin)/admin/pricing/page.tsx:1-30](file://src/app/(admin)/admin/pricing/page.tsx#L1-L30)
-- [src/components/layout/Header.tsx:30-52](file://src/components/layout/Header.tsx#L30-L52)
-- [src/components/admin/AdminDashboard.tsx:1-168](file://src/components/admin/AdminDashboard.tsx#L1-L168)
-- [src/components/admin/OrderModeration.tsx:1-300](file://src/components/admin/OrderModeration.tsx#L1-L300)
-- [src/components/admin/TemplateManager.tsx:1-269](file://src/components/admin/TemplateManager.tsx#L1-L269)
-- [src/components/admin/PricingConfigForm.tsx:1-710](file://src/components/admin/PricingConfigForm.tsx#L1-L710)
-- [prisma/schema.prisma:10-21](file://prisma/schema.prisma#L10-L21)
-- [src/lib/prisma.ts:1-10](file://src/lib/prisma.ts#L1-L10)
+- [src/auth.ts:28-132](file://src/auth.ts#L28-L132)
+- [src/proxy.ts:1-87](file://src/proxy.ts#L1-L87)
+- [src/lib/rate-limit.ts:1-141](file://src/lib/rate-limit.ts#L1-L141)
+- [src/lib/env-validation.ts:52-66](file://src/lib/env-validation.ts#L52-L66)
+- [prisma/schema.prisma:2157-2164](file://prisma/schema.prisma#L2157-L2164)
 
 **Section sources**
-- [src/auth.ts:27-86](file://src/auth.ts#L27-L86)
-- [src/middleware.ts:3-14](file://src/middleware.ts#L3-L14)
-- [prisma/schema.prisma:10-21](file://prisma/schema.prisma#L10-L21)
-- [src/lib/prisma.ts:1-10](file://src/lib/prisma.ts#L1-L10)
+- [src/auth.ts:28-132](file://src/auth.ts#L28-L132)
+- [src/proxy.ts:1-87](file://src/proxy.ts#L1-L87)
+- [src/lib/rate-limit.ts:1-141](file://src/lib/rate-limit.ts#L1-L141)
+- [src/lib/env-validation.ts:52-66](file://src/lib/env-validation.ts#L52-L66)
+- [prisma/schema.prisma:2157-2164](file://prisma/schema.prisma#L2157-L2164)
 
 ## Core Components
-- NextAuth configuration with JWT strategy and custom callbacks for token/session propagation with role support
+- NextAuth configuration with JWT strategy, hardened rate limiting, and custom callbacks for token/session propagation with role support
+- Proxy layer implementing CSRF protection and cross-site request validation with Sec-Fetch-Site header enforcement
+- Durable rate limiting system using Postgres-backed buckets instead of in-memory maps
+- Environment validation supporting session secret rotation with AUTH_SECRET_1..3 fallback
 - Middleware exporting the NextAuth auth function for route protection including admin-specific patterns
-- Prisma schema defining user roles with default USER role and ADMIN enforcement
+- Prisma schema defining user roles with default USER role, ADMIN enforcement, and rate limit bucket storage
 - Login and registration UI flows with client-side form handling
 - Registration API endpoint with validation and bcrypt hashing
 - Comprehensive admin API endpoints for submissions, orders, templates, and pricing configuration
@@ -168,99 +166,190 @@ P --> PC
 - Protected pages under designated route groups with enhanced middleware patterns
 
 **Section sources**
-- [src/auth.ts:27-86](file://src/auth.ts#L27-L86)
-- [src/middleware.ts:3-14](file://src/middleware.ts#L3-L14)
-- [prisma/schema.prisma:15](file://prisma/schema.prisma#L15)
-- [src/app/api/register/route.ts:1-47](file://src/app/api/register/route.ts#L1-L47)
-- [src/app/api/admin/submissions/route.ts:1-38](file://src/app/api/admin/submissions/route.ts#L1-L38)
-- [src/app/api/admin/orders/route.ts:1-40](file://src/app/api/admin/orders/route.ts#L1-L40)
-- [src/app/api/admin/templates/route.ts:1-100](file://src/app/api/admin/templates/route.ts#L1-L100)
-- [src/app/api/admin/pricing-config/route.ts:1-47](file://src/app/api/admin/pricing-config/route.ts#L1-L47)
-- [src/app/(admin)/admin/page.tsx:5-12](file://src/app/(admin)/admin/page.tsx#L5-L12)
+- [src/auth.ts:28-132](file://src/auth.ts#L28-L132)
+- [src/proxy.ts:1-87](file://src/proxy.ts#L1-L87)
+- [src/lib/rate-limit.ts:1-141](file://src/lib/rate-limit.ts#L1-L141)
+- [src/lib/env-validation.ts:52-66](file://src/lib/env-validation.ts#L52-L66)
+- [prisma/schema.prisma:12-15](file://prisma/schema.prisma#L12-L15)
+- [prisma/schema.prisma:2157-2164](file://prisma/schema.prisma#L2157-L2164)
 
 ## Architecture Overview
-The system uses NextAuth with JWT strategy and enhanced role-based access control. Users authenticate via credentials, NextAuth stores a JWT containing user ID and role, and callbacks populate the token and session with user information. Middleware protects routes by invoking the NextAuth auth function with role enforcement patterns. Protected pages and admin-only pages enforce role checks. Registration uses a dedicated API endpoint with bcrypt hashing. Admin features include order moderation, template management, and pricing configuration with comprehensive role-based access control.
+The system uses NextAuth with JWT strategy and enhanced security measures. Users authenticate via credentials with hardened rate limiting protecting against brute-force attacks through dual email and IP buckets. The proxy layer validates cross-site requests and enforces CSRF protection. Session management supports secret rotation with environment validation. Middleware protects routes by invoking the NextAuth auth function with role enforcement patterns. Protected pages and admin-only pages enforce role checks. Registration uses a dedicated API endpoint with bcrypt hashing. Admin features include order moderation, template management, and pricing configuration with comprehensive role-based access control.
 
 ```mermaid
 sequenceDiagram
 participant U as "User"
 participant UI as "LoginForm"
+participant RL as "Rate Limiter"
 participant NA as "NextAuth Server"
 participant PR as "Prisma"
+participant PX as "Proxy Layer"
 participant MW as "Middleware"
 participant AD as "Admin Page"
 U->>UI : "Submit credentials"
 UI->>NA : "signIn('credentials', {email,password})"
+NA->>RL : "consumeRateLimit(emailKey)"
+RL-->>NA : "IP bucket check passed"
+NA->>RL : "consumeRateLimit(ipKey)"
+RL-->>NA : "Email bucket check passed"
 NA->>PR : "Find user by email"
 PR-->>NA : "User record with role"
 NA->>NA : "Compare password hash"
+NA->>RL : "releaseRateLimit(success)"
 NA-->>UI : "Success with role claim"
 UI-->>U : "Redirect to dashboard"
-U->>MW : "Navigate to /admin/orders"
-MW->>NA : "auth()"
-NA-->>MW : "Session with user.id, role"
-MW->>MW : "Check role === 'ADMIN'"
+U->>PX : "Navigate to /admin/orders"
+PX->>PX : "Validate Sec-Fetch-Site header"
+PX->>NA : "auth()"
+NA-->>PX : "Session with user.id, role"
+PX->>MW : "Check role === 'ADMIN'"
 MW-->>AD : "Allow access to admin feature"
 ```
 
 **Diagram sources**
 - [src/components/auth/LoginForm.tsx:14-33](file://src/components/auth/LoginForm.tsx#L14-L33)
-- [src/auth.ts:35-58](file://src/auth.ts#L35-L58)
-- [src/lib/prisma.ts:1-10](file://src/lib/prisma.ts#L1-L10)
-- [src/middleware.ts:1-14](file://src/middleware.ts#L1-L14)
-- [src/app/(admin)/admin/orders/page.tsx:6-10](file://src/app/(admin)/admin/orders/page.tsx#L6-L10)
+- [src/auth.ts:44-94](file://src/auth.ts#L44-L94)
+- [src/proxy.ts:19-44](file://src/proxy.ts#L19-L44)
+- [src/lib/rate-limit.ts:34-73](file://src/lib/rate-limit.ts#L34-L73)
 
 ## Detailed Component Analysis
 
-### NextAuth Configuration (JWT, Callbacks, Session)
-- Provider: Credentials provider with email/password fields
-- Authorization: Validates presence of credentials, queries user by email, compares password hash, returns user with role
-- Session strategy: JWT with role claims
+### NextAuth Configuration (JWT, Callbacks, Session, Rate Limiting)
+- Provider: Credentials provider with email/password fields and hardened rate limiting
+- Authorization: Validates presence of credentials, applies dual email/IP rate limiting, queries user by email, compares password hash, returns user with role
+- Session strategy: JWT with role claims and session secret rotation support
 - Pages: Custom login page mapped to "/login"
+- Trust Host: Configurable host trust for production environments
 - Callbacks:
-  - authorized: Middleware authorization check returning boolean for protected paths
   - jwt: Attach user.id and role to the token
-  - session: Populate session.user with id, email, name, and role from token
+  - session: Populate session.user with id, email, name, and role from token with graceful degradation
 
 ```mermaid
 flowchart TD
 Start(["authorize(credentials)"]) --> CheckCreds["Check email and password present"]
 CheckCreds --> |Missing| ReturnNull1["Return null"]
-CheckCreds --> |Present| FindUser["Find user by email"]
+CheckCreds --> |Present| CheckIP["consumeRateLimit(ipKey)"]
+CheckIP --> IPResult{"IP bucket allowed?"}
+IPResult --> |No| ReturnNull2["Return null"]
+IPResult --> |Yes| CheckEmail["consumeRateLimit(emailKey)"]
+CheckEmail --> EmailResult{"Email bucket allowed?"}
+EmailResult --> |No| RefundIP["releaseRateLimit(ipKey)"]
+RefundIP --> ReturnNull3["Return null"]
+EmailResult --> |Yes| FindUser["Find user by email"]
 FindUser --> Found{"User exists?"}
-Found --> |No| ReturnNull2["Return null"]
+Found --> |No| ReturnNull4["Return null"]
 Found --> |Yes| Compare["Compare password hash"]
 Compare --> Valid{"Valid?"}
-Valid --> |No| ReturnNull3["Return null"]
-Valid --> |Yes| ReturnUser["Return user with id, email, name, role"]
+Valid --> |No| ReturnNull5["Return null"]
+Valid --> |Yes| ReleaseBoth["releaseRateLimit(emailKey, ipKey)"]
+ReleaseBoth --> ReturnUser["Return user with id, email, name, role"]
 ```
 
 **Diagram sources**
-- [src/auth.ts:35-58](file://src/auth.ts#L35-L58)
+- [src/auth.ts:36-94](file://src/auth.ts#L36-L94)
 
 **Section sources**
-- [src/auth.ts:27-86](file://src/auth.ts#L27-L86)
+- [src/auth.ts:28-132](file://src/auth.ts#L28-L132)
 
-### Middleware and Route Protection
-- Exports NextAuth's auth function as middleware
-- Protects routes matching patterns for dashboard, create, and admin with nested paths
-- Middleware runs per-request to enforce authentication and authorization
-- Authorized callback ensures any matched path requires authenticated session
+### Proxy Layer and CSRF Protection
+- Defense-in-depth CSRF check for cookie-authenticated API mutations
+- Cross-site request validation using Sec-Fetch-Site headers
+- Origin/Referer validation for browser requests
+- Bearer token requirements for non-browser authenticated callers
+- Exemptions for Stripe webhooks and NextAuth endpoints
+- Same-origin pre-check before request reaches API routes
 
 ```mermaid
 flowchart TD
-Match["Request matches matcher?"] --> |Yes| CallAuth["Call auth()"]
-Match --> |No| Allow["Allow request"]
-CallAuth --> HasSession{"Has session.user?"}
-HasSession --> |No| Redirect["Redirect to /login"]
-HasSession --> |Yes| Allow
+A["Incoming Request"] --> MethodCheck{"SAFE_METHOD?"}
+MethodCheck --> |Yes| Allow["Allow request"]
+MethodCheck --> |No| PathCheck{"Path starts with /api/?"}
+PathCheck --> |No| AuthCheck["Check NextAuth session"]
+PathCheck --> |Yes| AuthExempt{"Is /api/auth/* or /api/stripe/webhook?"}
+AuthExempt --> |Yes| Allow
+AuthExempt --> |No| FetchSite["Check sec-fetch-site header"]
+FetchSite --> CrossSite{"sec-fetch-site === 'cross-site'?"}
+CrossSite --> |Yes| Block["Block request"]
+CrossSite --> |No| ValidateOrigin["Validate Origin/Referer"]
+ValidateOrigin --> ValidOrigin{"Origin matches?"}
+ValidOrigin --> |No| Block
+ValidOrigin --> |Yes| Allow
 ```
 
 **Diagram sources**
-- [src/middleware.ts:1-14](file://src/middleware.ts#L1-L14)
+- [src/proxy.ts:19-44](file://src/proxy.ts#L19-L44)
 
 **Section sources**
-- [src/middleware.ts:1-14](file://src/middleware.ts#L1-L14)
+- [src/proxy.ts:1-87](file://src/proxy.ts#L1-L87)
+
+### Durable Rate Limiting System
+- Postgres-backed fixed-window rate limiting replacing in-memory maps
+- Dual bucket system: separate limits per email and per client IP
+- Atomic UPSERT operations for concurrent safety
+- Window expiry tracking with automatic cleanup
+- Reservation and refund mechanism for successful authentications
+- Client IP extraction from X-Forwarded-For headers
+
+```mermaid
+flowchart TD
+A["Request arrives"] --> ExtractIP["Extract client IP"]
+ExtractIP --> CreateKeys["Create emailKey and ipKey"]
+CreateKeys --> ConsumeIP["consumeRateLimit(ipKey)"]
+ConsumeIP --> IPAllowed{"IP bucket allows?"}
+IPAllowed --> |No| Deny["Return null (rate limited)"]
+IPAllowed --> |Yes| ConsumeEmail["consumeRateLimit(emailKey)"]
+ConsumeEmail --> EmailAllowed{"Email bucket allows?"}
+EmailAllowed --> |No| RefundIP["releaseRateLimit(ipKey)"]
+RefundIP --> Deny
+EmailAllowed --> |Yes| ProcessAuth["Process authentication"]
+ProcessAuth --> Success{"Auth successful?"}
+Success --> |Yes| ReleaseBoth["releaseRateLimit(emailKey, ipKey)"]
+ReleaseBoth --> Allow["Allow access"]
+Success --> |No| KeepLimits["Keep rate limit counts"]
+KeepLimits --> Deny
+```
+
+**Diagram sources**
+- [src/lib/rate-limit.ts:34-95](file://src/lib/rate-limit.ts#L34-L95)
+- [src/auth.ts:44-94](file://src/auth.ts#L44-L94)
+
+**Section sources**
+- [src/lib/rate-limit.ts:1-141](file://src/lib/rate-limit.ts#L1-L141)
+
+### Session Management and Token Lifecycle
+- Session strategy: JWT with role claims and secret rotation support
+- Token storage: Browser cookies managed by NextAuth
+- Secret rotation: AUTH_SECRET_3 > AUTH_SECRET_2 > AUTH_SECRET_1 priority
+- Environment validation: Weak secret detection and rotation warnings
+- Token population: jwt callback attaches id and role
+- Session exposure: session callback exposes id, email, name, and role to client/server
+- Graceful degradation: Session role falls back to USER on lookup failure
+
+```mermaid
+sequenceDiagram
+participant C as "Client"
+participant S as "Server"
+participant SV as "Secret Validator"
+participant T as "Token"
+participant SE as "Session"
+C->>S : "Request protected/admin route"
+S->>SV : "validateRuntimeEnv()"
+SV-->>S : "Secret rotation status"
+S->>T : "Read JWT from cookie"
+T-->>S : "Payload {id, role}"
+S->>SE : "Build session from token"
+SE-->>S : "Session {user : {id, role}}"
+S->>S : "Check role for admin access"
+S-->>C : "Allow or deny access"
+```
+
+**Diagram sources**
+- [src/auth.ts:109-130](file://src/auth.ts#L109-L130)
+- [src/lib/env-validation.ts:52-66](file://src/lib/env-validation.ts#L52-L66)
+
+**Section sources**
+- [src/auth.ts:98-132](file://src/auth.ts#L98-L132)
+- [src/lib/env-validation.ts:52-66](file://src/lib/env-validation.ts#L52-L66)
 
 ### User Roles and Permissions
 - Role field defaults to "USER" in Prisma schema
@@ -276,7 +365,7 @@ class User {
 +string id
 +string email
 +string name
-+string role
++UserRole role
 }
 class Session {
 +User user
@@ -285,16 +374,25 @@ class JWT {
 +string id
 +string role
 }
+class RateLimitBucket {
++string bucketKey
++DateTime windowStart
++int count
++DateTime expiresAt
+}
 Session --> User : "contains"
 JWT --> User : "mapped from"
+RateLimitBucket --> User : "tracks attempts"
 ```
 
 **Diagram sources**
-- [prisma/schema.prisma:10-21](file://prisma/schema.prisma#L10-L21)
-- [src/auth.ts:10-25](file://src/auth.ts#L10-L25)
+- [prisma/schema.prisma:12-15](file://prisma/schema.prisma#L12-L15)
+- [prisma/schema.prisma:2157-2164](file://prisma/schema.prisma#L2157-L2164)
+- [src/auth.ts:7-26](file://src/auth.ts#L7-L26)
 
 **Section sources**
 - [prisma/schema.prisma:15](file://prisma/schema.prisma#L15)
+- [prisma/schema.prisma:2157-2164](file://prisma/schema.prisma#L2157-L2164)
 - [src/app/(admin)/admin/page.tsx:5-12](file://src/app/(admin)/admin/page.tsx#L5-L12)
 - [src/app/api/admin/submissions/route.ts:7-10](file://src/app/api/admin/submissions/route.ts#L7-L10)
 - [src/app/api/admin/orders/route.ts:7-10](file://src/app/api/admin/orders/route.ts#L7-L10)
@@ -303,9 +401,10 @@ JWT --> User : "mapped from"
 - [src/components/layout/Header.tsx:30-52](file://src/components/layout/Header.tsx#L30-L52)
 
 ### Authentication Flow: Login to Protected Routes
-- Login page renders LoginForm
-- LoginForm submits credentials to NextAuth
+- Login page renders LoginForm with rate limiting protection
+- LoginForm submits credentials to NextAuth with dual bucket rate limiting
 - On success, redirects to dashboard
+- Proxy layer validates cross-site requests and CSRF protection
 - Middleware enforces auth on protected routes
 - Protected pages render content after successful auth
 - Admin routes additionally enforce role-based access control
@@ -314,15 +413,20 @@ JWT --> User : "mapped from"
 sequenceDiagram
 participant L as "LoginPage"
 participant F as "LoginForm"
+participant RL as "Rate Limiter"
+participant PX as "Proxy Layer"
 participant N as "NextAuth"
 participant M as "Middleware"
 participant D as "Dashboard"
 L->>F : "Render form"
 F->>N : "signIn('credentials')"
+N->>RL : "Dual bucket rate limiting"
+RL-->>N : "Rate limit check passed"
 N-->>F : "Result with role"
 F-->>D : "Redirect to /dashboard"
-D->>M : "Access protected route"
-M-->>D : "Allow if authenticated"
+D->>PX : "Access protected route"
+PX->>PX : "Validate Sec-Fetch-Site header"
+PX-->>D : "Allow if authenticated"
 D->>M : "Access /admin route"
 M->>M : "Check role === 'ADMIN'"
 M-->>D : "Allow if ADMIN"
@@ -331,14 +435,14 @@ M-->>D : "Allow if ADMIN"
 **Diagram sources**
 - [src/app/(auth)/login/page.tsx:1-13](file://src/app/(auth)/login/page.tsx#L1-L13)
 - [src/components/auth/LoginForm.tsx:14-33](file://src/components/auth/LoginForm.tsx#L14-L33)
-- [src/middleware.ts:1-14](file://src/middleware.ts#L1-L14)
-- [src/app/(protected)/dashboard/page.tsx:1-20](file://src/app/(protected)/dashboard/page.tsx#L1-L20)
-- [src/app/(admin)/admin/page.tsx:5-12](file://src/app/(admin)/admin/page.tsx#L5-L12)
+- [src/auth.ts:44-94](file://src/auth.ts#L44-L94)
+- [src/proxy.ts:19-44](file://src/proxy.ts#L19-L44)
 
 **Section sources**
 - [src/app/(auth)/login/page.tsx:1-13](file://src/app/(auth)/login/page.tsx#L1-L13)
 - [src/components/auth/LoginForm.tsx:14-33](file://src/components/auth/LoginForm.tsx#L14-L33)
-- [src/middleware.ts:1-14](file://src/middleware.ts#L1-L14)
+- [src/auth.ts:44-94](file://src/auth.ts#L44-L94)
+- [src/proxy.ts:19-44](file://src/proxy.ts#L19-L44)
 - [src/app/(protected)/dashboard/page.tsx:1-20](file://src/app/(protected)/dashboard/page.tsx#L1-L20)
 - [src/app/(admin)/admin/page.tsx:5-12](file://src/app/(admin)/admin/page.tsx#L5-L12)
 
@@ -383,6 +487,7 @@ RF-->>RP : "Redirect to /login?registered=true"
   - Admin pages: server-side check of session.user.role
   - Admin API endpoints: server-side check of session.user.id and role
   - Header navigation: conditional rendering based on role
+  - Proxy layer: cross-site request validation and CSRF protection
 
 ```mermaid
 flowchart TD
@@ -396,6 +501,10 @@ CheckRole2 --> |Yes| ProcessReq["Process admin request"]
 C["Header Navigation"] --> CheckRole3{"session.user.role === 'ADMIN'?"}
 CheckRole3 --> |Yes| ShowAdminLinks["Show admin navigation"]
 CheckRole3 --> |No| HideAdminLinks["Hide admin navigation"]
+D["Proxy Layer"] --> ValidateCSRF["Validate Sec-Fetch-Site header"]
+ValidateCSRF --> Allowed{"Cross-site blocked?"}
+Allowed --> |Yes| BlockReq["Block request"]
+Allowed --> |No| AllowReq["Allow request"]
 ```
 
 **Diagram sources**
@@ -405,43 +514,16 @@ CheckRole3 --> |No| HideAdminLinks["Hide admin navigation"]
 - [src/app/api/admin/templates/route.ts:14-17](file://src/app/api/admin/templates/route.ts#L14-L17)
 - [src/app/api/admin/pricing-config/route.ts:7-10](file://src/app/api/admin/pricing-config/route.ts#L7-L10)
 - [src/components/layout/Header.tsx:30-52](file://src/components/layout/Header.tsx#L30-L52)
+- [src/proxy.ts:19-44](file://src/proxy.ts#L19-L44)
 
 **Section sources**
-- [src/middleware.ts:3-14](file://src/middleware.ts#L3-L14)
+- [src/proxy.ts:1-87](file://src/proxy.ts#L1-L87)
 - [src/app/(admin)/admin/page.tsx:5-12](file://src/app/(admin)/admin/page.tsx#L5-L12)
 - [src/app/api/admin/submissions/route.ts:7-10](file://src/app/api/admin/submissions/route.ts#L7-L10)
 - [src/app/api/admin/orders/route.ts:7-10](file://src/app/api/admin/orders/route.ts#L7-L10)
 - [src/app/api/admin/templates/route.ts:14-17](file://src/app/api/admin/templates/route.ts#L14-L17)
 - [src/app/api/admin/pricing-config/route.ts:7-10](file://src/app/api/admin/pricing-config/route.ts#L7-L10)
 - [src/components/layout/Header.tsx:30-52](file://src/components/layout/Header.tsx#L30-L52)
-
-### Session Management and Token Lifecycle
-- Session strategy: JWT with role claims
-- Token storage: Browser cookies managed by NextAuth
-- Token population: jwt callback attaches id and role
-- Session exposure: session callback exposes id, email, name, and role to client/server
-- Pages and APIs access session via NextAuth auth function with role-based enforcement
-
-```mermaid
-sequenceDiagram
-participant C as "Client"
-participant S as "Server"
-participant T as "Token"
-participant SE as "Session"
-C->>S : "Request protected/admin route"
-S->>T : "Read JWT from cookie"
-T-->>S : "Payload {id, role}"
-S->>SE : "Build session from token"
-SE-->>S : "Session {user : {id, role}}"
-S->>S : "Check role for admin access"
-S-->>C : "Allow or deny access"
-```
-
-**Diagram sources**
-- [src/auth.ts:72-83](file://src/auth.ts#L72-L83)
-
-**Section sources**
-- [src/auth.ts:61-83](file://src/auth.ts#L61-L83)
 
 ## Enhanced Role-Based Access Control
 
@@ -576,8 +658,76 @@ The main admin dashboard provides centralized access to all administrative funct
 - [src/components/admin/AdminDashboard.tsx:1-168](file://src/components/admin/AdminDashboard.tsx#L1-L168)
 - [src/app/api/admin/submissions/route.ts:1-38](file://src/app/api/admin/submissions/route.ts#L1-L38)
 
+## Security Enhancements
+
+### Hardened Login Rate Limiting
+The authentication system now implements robust rate limiting to prevent brute-force attacks:
+
+**Dual Bucket System:**
+- Separate rate limits per email address (15 attempts per 15 minutes)
+- Separate rate limits per client IP address (30 attempts per 15 minutes)
+- Atomic reservation and refund mechanism to prevent race conditions
+- Successful authentications refund their rate limit consumption
+
+**Database-Backed Persistence:**
+- All rate limit data stored in Postgres RateLimitBucket table
+- Survives server restarts and works across multiple serverless instances
+- Automatic cleanup of expired buckets to prevent unbounded growth
+- Concurrent-safe atomic UPSERT operations
+
+**Attack Mitigation:**
+- Prevents credential stuffing across multiple accounts from single IP
+- Limits brute-force attempts per account regardless of source IP
+- Bounds bcrypt CPU cost exposure during authentication attempts
+- No account enumeration signals for failed attempts
+
+**Section sources**
+- [src/auth.ts:44-94](file://src/auth.ts#L44-L94)
+- [src/lib/rate-limit.ts:1-141](file://src/lib/rate-limit.ts#L1-L141)
+- [prisma/schema.prisma:2157-2164](file://prisma/schema.prisma#L2157-L2164)
+
+### Cross-Site Request Protection
+Enhanced CSRF protection through multiple layers of defense:
+
+**Sec-Fetch-Site Header Validation:**
+- Trusts browser's cross-site labeling over spoofable headers
+- Blocks requests labeled as cross-site by the browser
+- Allows safe methods (GET, HEAD, OPTIONS) without restrictions
+- Validates Origin/Referer headers for same-origin verification
+
+**Bearer Token Requirements:**
+- Non-browser clients must use bearer tokens for mutations
+- Cron jobs and automated workflows use bearer token authentication
+- Stripe webhooks exempted due to signature-based authenticity
+- NextAuth endpoints exempted for proper authentication flow
+
+**Section sources**
+- [src/proxy.ts:1-87](file://src/proxy.ts#L1-L87)
+
+### Session Secret Rotation Support
+Environment validation and session secret rotation capabilities:
+
+**Rotation Priority:**
+- AUTH_SECRET_3 (highest priority)
+- AUTH_SECRET_2 (medium priority) 
+- AUTH_SECRET_1 (lowest priority)
+- Falls back to AUTH_SECRET or NEXTAUTH_SECRET if no numbered secrets exist
+
+**Validation and Security:**
+- Weak secret detection (shorter than 16 characters or placeholder values)
+- Boot-time validation in production environments
+- Graceful degradation when secrets are missing or invalid
+- Warnings logged for non-critical configuration issues
+
+**Section sources**
+- [src/lib/env-validation.ts:52-66](file://src/lib/env-validation.ts#L52-L66)
+- [src/lib/env-validation.ts:73-145](file://src/lib/env-validation.ts#L73-L145)
+
 ## Dependency Analysis
 - NextAuth depends on Prisma for user lookup and bcrypt for password comparison
+- Rate limiter depends on Prisma for database-backed bucket storage
+- Proxy layer depends on NextAuth for session validation and custom authorization logic
+- Environment validator runs at boot time to validate session secrets and runtime configuration
 - Middleware depends on NextAuth auth function for enforcement
 - Protected pages depend on middleware for access control
 - Admin-only resources depend on role checks in both page and API layers
@@ -588,6 +738,9 @@ The main admin dashboard provides centralized access to all administrative funct
 graph LR
 NA["NextAuth"] --> PR["Prisma"]
 NA --> BC["bcryptjs"]
+RL["Rate Limiter"] --> PR
+PX["Proxy Layer"] --> NA
+EV["Env Validator"] --> PR
 MW["Middleware"] --> NA
 PD["Protected Pages"] --> MW
 AP["Admin Pages"] --> NA
@@ -597,20 +750,16 @@ AD["Admin Components"] --> AA
 ```
 
 **Diagram sources**
-- [src/auth.ts:3-4](file://src/auth.ts#L3-L4)
-- [src/middleware.ts:1-1](file://src/middleware.ts#L1-L1)
-- [src/app/(admin)/admin/page.tsx:2-6](file://src/app/(admin)/admin/page.tsx#L2-L6)
-- [src/app/api/admin/submissions/route.ts:2-7](file://src/app/api/admin/submissions/route.ts#L2-L7)
-- [src/components/layout/Header.tsx:3-7](file://src/components/layout/Header.tsx#L3-L7)
-- [src/components/admin/AdminDashboard.tsx:1-168](file://src/components/admin/AdminDashboard.tsx#L1-L168)
+- [src/auth.ts:3-5](file://src/auth.ts#L3-L5)
+- [src/lib/rate-limit.ts:1-2](file://src/lib/rate-limit.ts#L1-L2)
+- [src/proxy.ts:3-5](file://src/proxy.ts#L3-L5)
+- [src/lib/env-validation.ts:1-20](file://src/lib/env-validation.ts#L1-L20)
 
 **Section sources**
-- [src/auth.ts:3-4](file://src/auth.ts#L3-L4)
-- [src/middleware.ts:1-1](file://src/middleware.ts#L1-L1)
-- [src/app/(admin)/admin/page.tsx:2-6](file://src/app/(admin)/admin/page.tsx#L2-L6)
-- [src/app/api/admin/submissions/route.ts:2-7](file://src/app/api/admin/submissions/route.ts#L2-L7)
-- [src/components/layout/Header.tsx:3-7](file://src/components/layout/Header.tsx#L3-L7)
-- [src/components/admin/AdminDashboard.tsx:1-168](file://src/components/admin/AdminDashboard.tsx#L1-L168)
+- [src/auth.ts:3-5](file://src/auth.ts#L3-L5)
+- [src/lib/rate-limit.ts:1-2](file://src/lib/rate-limit.ts#L1-L2)
+- [src/proxy.ts:3-5](file://src/proxy.ts#L3-L5)
+- [src/lib/env-validation.ts:1-20](file://src/lib/env-validation.ts#L1-L20)
 
 ## Performance Considerations
 - Prefer JWT strategy for reduced database load on protected routes
@@ -619,49 +768,68 @@ AD["Admin Components"] --> AA
 - Cache infrequent admin queries and avoid heavy computations in callbacks
 - Implement efficient database indexing for admin queries (user, status, timestamps)
 - Use pagination for admin interfaces to handle large datasets efficiently
+- Rate limiting uses atomic database operations to minimize contention
+- Background cleanup of expired rate limit buckets reduces database bloat
+- Session secret rotation avoids performance impact during normal operation
 
 ## Security Best Practices
 
-### Role-Based Access Control
-- Always verify user role on both client and server sides
-- Never trust client-side role checks alone for sensitive operations
-- Implement defense-in-depth with multiple verification layers
-- Log all admin actions for audit trail purposes
+### Rate Limiting and Brute-Force Protection
+- Dual bucket system protects against both per-account and per-IP attacks
+- Database-backed rate limiting ensures consistency across server instances
+- Atomic reservation/refund mechanism prevents race conditions
+- Successful authentications don't consume rate limit budget
+- Failed attempts are counted but don't reveal account existence
 
-### Token Management
-- Use HTTPS in production to protect cookies
-- Set secure, same-site cookie attributes via NextAuth configuration
-- Implement appropriate session idle timeouts and sliding expiration
-- Rotate secrets regularly and manage environment variables securely
+### Cross-Site Request Security
+- Sec-Fetch-Site header validation prevents CSRF attacks
+- Origin/Referer validation provides additional same-origin verification
+- Bearer token requirements for non-browser authenticated mutations
+- Safe method exemptions for GET, HEAD, and OPTIONS requests
+- Stripe webhook and NextAuth endpoint exemptions for proper functionality
+
+### Session Management
+- Secret rotation support allows seamless key rotation without downtime
+- Weak secret detection prevents insecure configurations
+- Environment validation catches misconfigurations at boot time
+- Graceful degradation maintains session availability during failures
+- HTTPS enforcement recommended for production deployments
 
 ### Input Validation and Sanitization
 - Validate all inputs using Zod schemas for admin endpoints
 - Sanitize and validate all user inputs, especially for administrative functions
 - Implement rate limiting for admin API endpoints
 - Use prepared statements to prevent SQL injection attacks
+- Database constraints provide additional validation layer
 
 ### Session Security
 - Enforce role checks at both client and server boundaries
 - Implement proper session invalidation on logout
 - Monitor for suspicious authentication patterns
 - Regular security audits of authentication flows
+- Log all admin actions for audit trail purposes
 
 ## Troubleshooting Guide
 - Login fails: Verify credentials are provided and password hash matches stored hash
-- Redirect loop to login: Ensure matcher patterns align with intended protected routes
+- Rate limiting errors: Check both email and IP bucket limits, verify database connectivity
+- Cross-site request blocked: Verify Sec-Fetch-Site header is not set to 'cross-site'
+- Session not persisting: Verify cookie settings, HTTPS configuration, and session secret validity
 - Admin access denied: Confirm user role is ADMIN and session carries role claim
 - Registration errors: Check validation messages and uniqueness constraints
-- Session not persisting: Verify cookie settings and HTTPS configuration
+- Secret rotation issues: Verify AUTH_SECRET_3 > AUTH_SECRET_2 > AUTH_SECRET_1 priority
 - Admin feature inaccessible: Check that user has ADMIN role assigned in database
-- API endpoint failures: Verify role-based access control is properly configured
+- API endpoint failures: Verify role-based access control and bearer token requirements
 - Navigation issues: Ensure header component correctly handles role-based visibility
+- Database connection problems: Check RateLimitBucket table exists and is accessible
 
 **Section sources**
 - [src/components/auth/LoginForm.tsx:27-32](file://src/components/auth/LoginForm.tsx#L27-L32)
-- [src/middleware.ts:3-14](file://src/middleware.ts#L3-L14)
+- [src/auth.ts:44-94](file://src/auth.ts#L44-L94)
+- [src/proxy.ts:19-44](file://src/proxy.ts#L19-L44)
+- [src/lib/env-validation.ts:52-66](file://src/lib/env-validation.ts#L52-L66)
 - [src/app/(admin)/admin/page.tsx:6-12](file://src/app/(admin)/admin/page.tsx#L6-L12)
 - [src/app/api/register/route.ts:17-32](file://src/app/api/register/route.ts#L17-L32)
 - [src/app/api/admin/submissions/route.ts:7-10](file://src/app/api/admin/submissions/route.ts#L7-L10)
 
 ## Conclusion
-Titchybook Creator implements a robust, role-based authentication and authorization system using NextAuth with JWT. The enhanced system includes comprehensive administrative capabilities with multiple user roles (USER, ADMIN), sophisticated middleware-based route protection, and extensive role-based access control across admin features including order moderation, template management, and pricing configuration. The architecture balances security and performance while providing clear extension points for future enhancements. The system demonstrates enterprise-grade security practices with proper role enforcement, input validation, and comprehensive audit capabilities.
+Titchybook Creator implements a robust, security-hardened authentication and authorization system using NextAuth with JWT. The enhanced system includes comprehensive administrative capabilities with multiple user roles (USER, ADMIN), sophisticated middleware-based route protection, extensive role-based access control across admin features, hardened login rate limiting with dual email/IP buckets, durable Postgres-backed rate limiting, enhanced proxy security with cross-site request validation, session secret rotation support, and bearer token requirements for mutations. The architecture balances security and performance while providing clear extension points for future enhancements. The system demonstrates enterprise-grade security practices with proper role enforcement, input validation, comprehensive audit capabilities, and defense-in-depth protection against common attack vectors.
