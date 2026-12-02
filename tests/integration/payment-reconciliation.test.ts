@@ -332,11 +332,20 @@ it('does not allow a concurrent new event to inherit a previous explicit review'
   await expect(releasePaymentHold(order.id, admin.id, held.summary.fingerprint, 'Reviewed old facts only.')).rejects.toMatchObject({ code: 'PAYMENT_REVIEW_REQUIRED' });
 });
 it('rechecks cancellation/manual settlement committed during provider I/O', async () => {
-  const { order } = await fixture(); const admin = await createUser('ADMIN'); const implementation = provider.read.getMockImplementation()!;
+  const { order, user } = await fixture(); const admin = await createUser('ADMIN'); const implementation = provider.read.getMockImplementation()!;
   provider.read.mockImplementationOnce(async (...args) => {
-    await db.$transaction(tx => applyOrderLifecycle(tx, order.id, { source: 'admin', operatorId: admin.id, update: {
-      status: 'PAID', manualSettlement: { method: 'BANK_TRANSFER', reference: 'Synthetic manual receipt', confirmed: true },
-    } }));
+    // Model the durable state left by an already-committed manual settlement.
+    // New manual settlements with an active provider attempt are rejected by
+    // the lifecycle fence covered in order-settlement.test.ts.
+    await db.$transaction(async tx => {
+      await tx.order.update({ where: { id: order.id }, data: {
+        status: 'PAID', paidAt: new Date(), paymentState: 'MANUAL_PAID', paymentRevision: { increment: 1 },
+        manualSettlement: { source: 'manual', operatorId: admin.id, recordedAt: new Date().toISOString(),
+          method: 'BANK_TRANSFER', reference: 'Synthetic manual receipt', confirmed: true },
+      } });
+      await tx.vaultEntry.create({ data: { orderId: order.id, submissionId: order.submissionId,
+        title: 'Synthetic title', authorName: user.name ?? 'Synthetic author', quantity: 2 } });
+    });
     return implementation(...args);
   });
   expect(await reconcileOrderPayment(order.id)).toMatchObject({ state: 'REVIEW', hold: true, settled: false });

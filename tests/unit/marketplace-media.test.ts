@@ -3,7 +3,8 @@ import sharp from 'sharp';
 import { GET, HEAD } from '@/app/api/shop/[slug]/media/[mediaId]/route';
 import { catalogBasket, catalogMedia } from '@/lib/marketplace/catalog';
 import { POST as basketPost } from '@/app/api/shop/basket/route';
-import { normalizeBasketSelection } from '@/lib/marketplace/basket';
+import { changeBasket, normalizeBasketSelection } from '@/lib/marketplace/basket';
+import { MAX_BASKET_LINES } from '@/lib/marketplace/pricing/schema';
 import { MarketplaceUnavailable } from '@/lib/marketplace/readiness';
 import { auth } from '@/auth';
 import { prisma } from '@/lib/prisma';
@@ -35,6 +36,14 @@ beforeEach(() => {
   vi.mocked(verifyRetainedPublicationObject).mockResolvedValue(Buffer.from([1, 2, 3]));
   vi.mocked(retainPublicationBytes).mockImplementation(async (_version, _slot, bytes, contentType) => ({ storageKey: 'retained', storageVersionId: 'v1', sha256: 'a'.repeat(64), byteLength: bytes.length, contentType }));
 });
+it('adds an existing digital line at capacity without creating a 1001st line', () => {
+  const lines = Array.from({ length: MAX_BASKET_LINES }, (_, i) => ({
+    listingId: `listing-${i}`, versionId: `edition-${i}`, format: 'DIGITAL' as const, quantity: 1,
+  }));
+  const basket = normalizeBasketSelection({ version: 1, lines });
+  expect(changeBasket(basket, { kind: 'ADD', line: lines[0] })).toEqual(basket);
+});
+
 it('sends no-store exact bytes without storage identifiers', async () => {
   const response = await GET(new Request('http://localhost/test'), context());
   expect(response.status).toBe(200); expect(response.headers.get('Cache-Control')).toContain('no-store');

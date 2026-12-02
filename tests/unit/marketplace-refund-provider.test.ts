@@ -36,6 +36,13 @@ it('recovers exact reservation metadata through every direct provider page witho
   expect(sdk.refunds.list.mock.calls[1][0]).toEqual({ payment_intent: 'pi_sold', limit: 100, starting_after: 're_unrelated' });
   expect(sdk.refunds.create).not.toHaveBeenCalled();
 });
+it('rejects matching refunds split across provider pages without creating a refund', async () => {
+  sdk.refunds.list.mockResolvedValueOnce({ data: [observed()], has_more: true })
+    .mockResolvedValueOnce({ data: [{ ...observed(), id: 're_two' }], has_more: false });
+  await expect(discoverMarketplaceProviderRefund(request)).rejects.toThrow('identity needs review');
+  expect(sdk.refunds.list.mock.calls[1][0]).toEqual({ payment_intent: 'pi_sold', limit: 100, starting_after: 're_one' });
+  expect(sdk.refunds.create).not.toHaveBeenCalled();
+});
 it('absence is only absence, not failed-transfer evidence', async () => {
   expect(await discoverMarketplaceProviderRefund(request)).toBeNull(); expect(sdk.refunds.create).not.toHaveBeenCalled();
 });

@@ -101,7 +101,7 @@ it.each([new MarketplaceUnavailable('production'), new SubmissionError(409, 'Pro
 it('limits authority, exact job/item and IP with a durable retry window', async () => {
   m.rate.mockResolvedValue({ allowed: false, retryAfterMs: 2500 }); const response = await GET(request(), context);
   expect(response.status).toBe(429); expect(response.headers.get('Retry-After')).toBe('3');
-  expect(m.rate.mock.calls).toHaveLength(3); expect(m.required).not.toHaveBeenCalled(); expect(outcomes).toEqual(['RATE_LIMITED']);
+  expect(m.rate.mock.calls).toHaveLength(2); expect(m.required).not.toHaveBeenCalled(); expect(outcomes).toEqual(['RATE_LIMITED']);
 });
 it.each(['checksum', 'short', 'oversize'])('never reports verified bytes for a %s stream', async phase => {
   const content = phase === 'checksum' ? Buffer.alloc(bytes.length) : phase === 'short' ? bytes.subarray(1) : Buffer.concat([bytes, bytes]);
@@ -143,4 +143,12 @@ it('requires separate fresh session-backed administrator authority and same orig
   const response = await adminGet(request('GET', adminPath, {}), context); expect(response.status).toBe(200);
   expect(m.required).toHaveBeenCalledWith(expect.anything(), 'job', 'item', 'admin');
   m.required.mockRejectedValue(new SubmissionError(403, 'Administrator role revoked')); await expect(response.arrayBuffer()).rejects.toThrow('PDF transfer failed');
+});
+it('stops later chunks when the original administrator session is revoked', async () => {
+  const response = await adminGet(request('GET', adminPath, {}), context), reader = response.body!.getReader();
+  expect((await reader.read()).value).toEqual(new Uint8Array(bytes.subarray(0, 12)));
+  m.auth.mockResolvedValue(null);
+  await expect(reader.read()).rejects.toThrow('PDF transfer failed');
+  expect(source.destroyed).toBe(true); expect(outcomes).toEqual(['STREAM_STARTED', 'FAILED']);
+  expect(m.auth.mock.calls.length).toBeGreaterThan(1);
 });

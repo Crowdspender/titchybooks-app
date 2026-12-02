@@ -352,26 +352,41 @@ it.each(["null", "{}", "not-json"])(
     expect(create).not.toHaveBeenCalled();
   },
 );
-it.each(["OFFER_REVIEW_REQUIRED", "REQUEST_KEY_CONFLICT"])(
-  "clears the saved request on definitive rejection %s and unlocks a fresh order",
-  async (code) => {
-    await ready();
-    create.mockImplementation(async () =>
-      Response.json({ error: "Definitive rejection", code }, { status: 409 })
-    );
-    fireEvent.click(place());
-    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
-    await screen.findByRole("button", { name: "Request fresh quote" });
-    expect(window.sessionStorage.getItem("titchybooks-pending-order:ui-book"))
-      .toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Retry same order request" }),
-    ).toBeNull();
-    await screen.findByText(/Exact charge:/);
-    accept();
-    await waitFor(() => expect(place().disabled).toBe(false));
-  },
-);
+it("clears the saved request on a definitive offer rejection and unlocks a fresh order", async () => {
+  await ready();
+  create.mockImplementation(async () =>
+    Response.json({ error: "Definitive rejection", code: "OFFER_REVIEW_REQUIRED" }, { status: 409 })
+  );
+  fireEvent.click(place());
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  await screen.findByRole("button", { name: "Request fresh quote" });
+  expect(window.sessionStorage.getItem("titchybooks-pending-order:ui-book"))
+    .toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Retry same order request" }),
+  ).toBeNull();
+  await screen.findByText(/Exact charge:/);
+  accept();
+  await waitFor(() => expect(place().disabled).toBe(false));
+});
+it("preserves a conflicted request key for existing-order review instead of creating fresh terms", async () => {
+  await ready();
+  create.mockImplementation(async () =>
+    Response.json({ error: "Request key conflict", code: "REQUEST_KEY_CONFLICT" }, { status: 409 })
+  );
+  fireEvent.click(place());
+  await waitFor(() =>
+    expect(effects.error).toHaveBeenCalledWith("Request key conflict")
+  );
+  expect(window.sessionStorage.getItem("titchybooks-pending-order:ui-book"))
+    .not.toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Retry same order request" }),
+  ).toBeTruthy();
+  expect(
+    screen.queryByRole("button", { name: "Request fresh quote" }),
+  ).toBeNull();
+});
 it("keeps a fresh offer usable when the browser clock runs fast", async () => {
   const realNow = Date.now();
   const clock = vi.spyOn(Date, "now").mockReturnValue(realNow + 660000);
@@ -400,6 +415,16 @@ it("never replays another submission's saved request after a prop change", async
     "titchybooks-pending-order:book-a",
     JSON.stringify(payload),
   );
+  const payloadB = {
+    ...syntheticQuoteInputs("book-b"),
+    offerToken: "synthetic-token-b",
+    requestKey: crypto.randomUUID(),
+    acceptTerms: true,
+  };
+  window.sessionStorage.setItem(
+    "titchybooks-pending-order:book-b",
+    JSON.stringify(payloadB),
+  );
   const view = render(
     <OrderPanel
       submission={{ id: "book-a", status: "APPROVED", pdfReady: true }}
@@ -410,22 +435,29 @@ it("never replays another submission's saved request after a prop change", async
     name: "Retry same order request",
   }) as HTMLButtonElement;
   expect(retry.disabled).toBe(false);
-  // Same mounted instance, different submission: recovery must not post A.
+  // Same mounted instance, different submission: recover B without deleting A.
   view.rerender(
     <OrderPanel
       submission={{ id: "book-b", status: "APPROVED", pdfReady: true }}
       standalone
     />,
   );
-  fireEvent.click(
-    screen.getByRole("button", { name: "Retry same order request" }),
-  );
-  expect(create).not.toHaveBeenCalled();
   await waitFor(() =>
     expect(
       (screen.getByRole("button", {
         name: "Retry same order request",
       }) as HTMLButtonElement).disabled,
-    ).toBe(true)
+    ).toBe(false)
   );
+  fireEvent.click(
+    screen.getByRole("button", { name: "Retry same order request" }),
+  );
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  expect(create.mock.calls[0][0]).toMatchObject({
+    submissionId: "book-b",
+    requestKey: payloadB.requestKey,
+  });
+  expect(
+    window.sessionStorage.getItem("titchybooks-pending-order:book-a"),
+  ).toBe(JSON.stringify(payload));
 });

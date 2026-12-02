@@ -98,12 +98,19 @@ describe('POST /api/submissions/[id]/duplicate', () => {
 
   it('copies an instance whose live template text slots changed so stale overrides can be fixed', async () => {
     const { template, id } = await approvedAiBook(session.user!.id);
-    // The admin replaces the cover text slot; the instance override now points
-    // at an element that no longer exists in the live template.
+    const sourcePage = await db.submissionPage.findUniqueOrThrow({
+      where: { submissionId_pageLabel: { submissionId: id, pageLabel: 'FRONT_COVER' } },
+    });
+    await db.submissionPage.update({ where: { id: sourcePage.id }, data: { sceneJson: JSON.stringify({
+      ...createEmptyEditorScene(),
+      templateTextOverrides: { 'cover-title': 'The Lonely Lighthouse', 'keep-slot': 'Keep this override' },
+    }) } });
+    // The admin replaces one cover text slot but retains another. The instance
+    // override for the removed slot must not make the reopened copy unrenderable.
     const admin = await createUser('ADMIN');
     await savePage(template.id, 'FRONT_COVER', admin, {
       ...createEmptyEditorScene(),
-      elements: [textElement('replacement-slot', 'A new cover slot')],
+      elements: [textElement('replacement-slot', 'A new cover slot'), textElement('keep-slot', 'Placeholder')],
     }, 0);
     const source = await db.submission.findUniqueOrThrow({ where: { id } });
     // The merged render rejects the stale override...
@@ -115,7 +122,14 @@ describe('POST /api/submissions/[id]/duplicate', () => {
     const copyCover = await db.submissionPage.findUniqueOrThrow({
       where: { submissionId_pageLabel: { submissionId: copyId, pageLabel: 'FRONT_COVER' } },
     });
-    expect(JSON.parse(copyCover.sceneJson).templateTextOverrides).toEqual({ 'cover-title': 'The Lonely Lighthouse' });
+    expect(JSON.parse(copyCover.sceneJson).templateTextOverrides).toEqual({ 'keep-slot': 'Keep this override' });
+    const copy = await db.submission.findUniqueOrThrow({ where: { id: copyId } });
+    const merged = await prisma.$transaction(tx => mergedPages(tx, copy));
+    expect(merged.find(page => page.pageLabel === 'FRONT_COVER')!.scene.elements)
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'replacement-slot', text: 'A new cover slot' }),
+        expect.objectContaining({ id: 'keep-slot', text: 'Keep this override' }),
+      ]));
     expect((await db.submission.findUniqueOrThrow({ where: { id } })).status).toBe('APPROVED');
   });
 });

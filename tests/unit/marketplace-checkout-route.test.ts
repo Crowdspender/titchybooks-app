@@ -5,6 +5,7 @@ import { CheckoutQuoteReviewRequired } from '@/lib/marketplace/checkout-quotes';
 import { OrderRequestConflict } from '@/lib/orders/accepted-quote';
 import { MarketplaceUnavailable } from '@/lib/marketplace/readiness';
 import { SubmissionError } from '@/lib/editor/submission-store';
+import { boundedRequestBytes } from '@/lib/marketplace/http';
 
 const mocks = vi.hoisted(() => ({ auth: vi.fn(), user: vi.fn(), rate: vi.fn(), accept: vi.fn() }));
 vi.mock('@/auth', () => ({ auth: mocks.auth }));
@@ -19,6 +20,16 @@ beforeEach(() => {
   mocks.user.mockResolvedValue({ id: 'independent-buyer', role: 'USER' });
   mocks.rate.mockResolvedValue({ allowed: true });
   mocks.accept.mockResolvedValue({ order: { id: 'sealed-order', requestKey: 'private-key', quoteSnapshot: { costs: 25 }, userId: 'independent-buyer', notes: 'private' }, created: true });
+});
+it('returns 413 when an oversized stream also fails cancellation', async () => {
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(new Uint8Array(9)); },
+    cancel() { return Promise.reject(new Error('cancel failed')); },
+  });
+  const request = new Request('http://localhost/api/marketplace/checkout', {
+    method: 'POST', body, duplex: 'half',
+  } as RequestInit);
+  await expect(boundedRequestBytes(request, 8)).rejects.toMatchObject({ status: 413, message: 'Request is too large' });
 });
 it.each(['anonymous', 'deleted'])('denies %s buyers before acceptance', async state => {
   if (state === 'anonymous') mocks.auth.mockResolvedValue(null); else mocks.user.mockResolvedValue(null);

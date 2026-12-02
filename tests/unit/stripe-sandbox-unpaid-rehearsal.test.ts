@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, open, readFile, symlink, writeFile } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
-import { assertUnpaidTransport, executeUnpaidRehearsal, parseUnpaidArguments, prepareUnpaidIntent, runUnpaidCli, sameUnpaidFileIdentity, unpaidConfiguration,
+import { assertUnpaidTransport, executeUnpaidRehearsal, parseUnpaidArguments, prepareUnpaidIntent, runUnpaidCli, sameUnpaidFileIdentity, startUnpaidDeadline, unpaidConfiguration,
   unpaidJournalSchema, unpaidLimits, unpaidRequest, validateUnpaidSession, validateUnpaidWire, withUnpaidJournal,
   type UnpaidJournal, type UnpaidOptions, type UnpaidStore } from '../../scripts/stripe-sandbox-unpaid-rehearsal.mts';
 import { offlineTestEnvironment } from '../../scripts/test-environment.mts';
@@ -125,6 +125,11 @@ it('exercises installed SDK serialization and exactly sixteen synthetic requests
   }
   expect(JSON.stringify(f.retained())).not.toMatch(/rk_test_|checkout.stripe.com|Synthetic private custody/);
 });
+it.each([null, { recovery: null }, { recovery: { enabled: false } }])
+  ('accepts canonical disabled after_expiration recovery %j', async after_expiration => {
+    const f = await fixture();
+    expect(() => validateUnpaidSession({ ...f.session(), after_expiration }, f.retained())).not.toThrow();
+  });
 it.each([
   { payment_intent: 'pi_started' }, { payment_intent: undefined }, { payment_status: 'paid' }, { status: 'complete' },
   { after_expiration: { recovery: { enabled: true } } }, { after_expiration: undefined }, { recovered_from: 'cs_test_foreign' },
@@ -286,6 +291,15 @@ it('noncooperative fetch times out locally without subsequent operations', async
   const pending = f.run(); await vi.advanceTimersByTimeAsync(6000);
   expect(await pending).toMatchObject({ status: 'UNCONFIRMED' }); expect(f.send).toHaveBeenCalledTimes(1);
   expect(vi.getTimerCount()).toBe(0);
+});
+it('standalone watchdog reports an unconfirmed deadline and can be cancelled', () => {
+  vi.useFakeTimers();
+  const expire = vi.fn(), cancel = startUnpaidDeadline(expire, 65000);
+  expect(expire).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(65000); expect(expire).toHaveBeenCalledTimes(1);
+  cancel();
+  const cancelled = vi.fn(), stop = startUnpaidDeadline(cancelled, 1000);
+  stop(); vi.advanceTimersByTime(1000); expect(cancelled).not.toHaveBeenCalled();
 });
 it('a noncooperative response stream is also interrupted', async () => {
   const f = await fixture(); vi.useFakeTimers();

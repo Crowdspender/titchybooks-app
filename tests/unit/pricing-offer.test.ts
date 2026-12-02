@@ -227,6 +227,10 @@ describe("strict legacy/new tariff normalization", () => {
     expect(table.hungary).toEqual([{ maxWeightGrams: 50, priceHuf: 100 }, { maxWeightGrams: 100, priceHuf: 200 }]);
     expect(table.canada).toEqual([]);
     expect(strictShippingTable(cfg.shippingTable, []).hungary).toEqual(cfg.shippingTable.hungary);
+    for (const sharedBands of [null, {}, [0], [100, 50]]) {
+      expect(strictShippingTable(cfg.shippingTable, sharedBands).hungary).toEqual(cfg.shippingTable.hungary);
+      expect(() => strictShippingTable({ hungary: [100, 200] }, sharedBands)).toThrow();
+    }
   });
   it("preserves and tests every synthetic five-zone legacy tariff/tier boundary without default substitution", () => {
     const caps = [50, 100, 250, 500, 1000, 2000];

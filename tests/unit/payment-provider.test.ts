@@ -4,7 +4,7 @@ import type { PaymentAttempt } from '@prisma/client';
 import { readCanonicalAttempt, providerPages, discoverAttemptSessions } from '@/lib/orders/payment-provider';
 import { projectPayment } from '@/lib/orders/payment-state';
 const sdk = vi.hoisted(() => ({ sessions: { retrieve: vi.fn(), list: vi.fn() }, intents: { retrieve: vi.fn() },
-  charges: { list: vi.fn(), retrieve: vi.fn() }, refunds: { list: vi.fn() }, disputes: { list: vi.fn() } }));
+  charges: { list: vi.fn(), retrieve: vi.fn() }, refunds: { list: vi.fn(), retrieve: vi.fn() }, disputes: { list: vi.fn() } }));
 vi.mock('@/lib/stripe', () => ({ getStripeClient: () => ({ checkout: { sessions: sdk.sessions }, paymentIntents: sdk.intents,
   charges: sdk.charges, refunds: sdk.refunds, disputes: sdk.disputes }) }));
 const context = { accountId: 'acct_one', livemode: false };
@@ -28,6 +28,10 @@ beforeEach(() => {
   sdk.charges.list.mockImplementation(async () => ({ data: [{ ...charge }], has_more: false }));
   sdk.charges.retrieve.mockImplementation(async () => ({ ...charge }));
   sdk.refunds.list.mockResolvedValue({ data: [], has_more: false }); sdk.disputes.list.mockResolvedValue({ data: [], has_more: false });
+  sdk.refunds.retrieve.mockImplementation(async (id: string) => {
+    const pages = await Promise.all(sdk.refunds.list.mock.results.map(result => result.value));
+    return pages.flatMap(page => page.data).find((refund: Stripe.Refund) => refund.id === id);
+  });
 });
 async function projection(patch: Partial<PaymentAttempt> = {}, ctx = context) {
   const proof = await readCanonicalAttempt({ ...attempt, ...patch }, ctx);
@@ -36,6 +40,13 @@ async function projection(patch: Partial<PaymentAttempt> = {}, ctx = context) {
 it('proves session, intent, captured total, exact charge and account before settlement', async () => {
   expect(await projection()).toMatchObject({ state: 'PAID', hold: false, canSettle: true, summary: { receivedMinor: 2740 } });
   expect(sdk.charges.list).toHaveBeenCalledWith({ payment_intent: 'pi_one', limit: 100, starting_after: undefined });
+});
+it.each([
+  null,
+  { amount_discount: 0, amount_tax: 0, amount_shipping: null },
+] as const)('accepts adjustment-free sessions with omitted details %j', async totalDetails => {
+  session.total_details = totalDetails as Stripe.Checkout.Session['total_details'];
+  expect(await projection()).toMatchObject({ state: 'PAID', hold: false, canSettle: true });
 });
 it.each([
   ['session identity', () => { session.id = 'cs_other'; }], ['order reference', () => { session.client_reference_id = 'other'; }],
@@ -153,8 +164,22 @@ it('accepts an amount_refunded aggregate that includes in-flight refunds', async
   expect(await projection()).toMatchObject({ state: 'PARTIALLY_REFUNDED', hold: true,
     summary: { refundedMinor: 1000, pendingRefundMinor: 100, netReceivedMinor: 1740 } });
 });
-it('validates refund and dispute provider references rather than trusting delivered amounts', async () => {
-  sdk.refunds.list.mockResolvedValue({ data: [{ id: 're_one', charge: 'ch_other', payment_intent: 'pi_other', currency: 'eur', amount: 1000, status: 'failed' }], has_more: false });
+it('rejects a refund that changes from pending to succeeded during canonical retrieval', async () => {
+  const pending = { id: 're_one', charge: 'ch_one', payment_intent: 'pi_one', currency: 'eur', amount: 1000, status: 'pending' };
+  sdk.refunds.list.mockResolvedValue({ data: [pending], has_more: false });
+  sdk.refunds.retrieve.mockResolvedValue({ ...pending, status: 'succeeded' });
+  charge.amount_refunded = 1000;
+  await expect(projection()).rejects.toThrow('Canonical provider state changed');
+});
+it.each([
+  ['charge', 'ch_other', 'pi_one'], ['payment intent', 'ch_one', 'pi_other'],
+] as const)('rejects refund %s references rather than trusting delivered amounts', async (_name, chargeId, intentId) => {
+  const invalidRefund = { id: 're_one', charge: chargeId, payment_intent: intentId, currency: 'eur', amount: 1000, status: 'failed' };
+  sdk.refunds.list.mockResolvedValue({ data: [invalidRefund], has_more: false });
+  sdk.refunds.retrieve.mockResolvedValue(invalidRefund);
+  await expect(projection()).rejects.toThrow('Canonical provider state changed');
+});
+it('holds mismatched dispute references without settlement', async () => {
   sdk.disputes.list.mockResolvedValue({ data: [{ id: 'dp_one', charge: 'ch_other', payment_intent: 'pi_other', livemode: true, currency: 'eur', amount: 2740, status: 'won' }], has_more: false });
   expect(await projection()).toMatchObject({ state: 'REVIEW', hold: true, canSettle: false });
 });

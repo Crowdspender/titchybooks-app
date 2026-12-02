@@ -94,7 +94,8 @@ it('uses consistent private bounded reads without session authority or exposing 
   expect(m.list).toHaveBeenCalledWith(tx, { cursor: 'original-cursor', limit: '3' });
   expect(m.transaction.mock.calls[0][1]).toEqual({ isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   expect(m.auth).not.toHaveBeenCalled(); expect(m.user).not.toHaveBeenCalled();
-  expect(m.rate).toHaveBeenCalledWith('marketplace:production:manifest-read', { limit: 120, windowMs: 60000 });
+  expect(m.rate).toHaveBeenCalledWith(expect.stringMatching(/^marketplace:production:manifest-read:[a-f0-9]{64}$/),
+    { limit: 120, windowMs: 60000 });
   expect(await response.text()).not.toContain(secret);
   const result = await detail(request('/api/production/v1/jobs/original-job'), { params: Promise.resolve({ id: 'original-job' }) });
   expect(result.status).toBe(200); privateResponse(result); expect(m.read).toHaveBeenCalledWith(tx, 'original-job');

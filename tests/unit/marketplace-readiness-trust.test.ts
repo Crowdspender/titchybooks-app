@@ -16,6 +16,11 @@ describe('readiness canonical serialization', () => {
     { omitted: undefined }, new Array(2), { nested: () => true }, '\u0000', { 'é': 1 }])('rejects noncanonical value %j', value => {
     expect(() => readinessCanonicalJson(value)).toThrow();
   });
+  it('counts UTF-8 bytes and punctuation while encoding instead of after allocation', () => {
+    expect(readinessCanonicalJson('x'.repeat(65534))).toHaveLength(65536);
+    expect(() => readinessCanonicalJson('x'.repeat(65535))).toThrow('size limit');
+    expect(() => readinessCanonicalJson({ a: '🙂'.repeat(21844) })).toThrow('size limit');
+  });
   it('rejects excessive nesting, size, symbols, accessors and object coercion', () => {
     let nested: unknown = {};
     for (let i = 0; i < 20; i++) nested = { nested };

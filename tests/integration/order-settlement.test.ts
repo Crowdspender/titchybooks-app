@@ -264,6 +264,43 @@ describe('atomic order settlement', () => {
     expect(await orderState(order.id)).toMatchObject({ status: 'PAID', manualSettlement: { source: 'manual' } });
   });
 
+  it('refuses manual settlement while a sessionless provider request is in flight', async () => {
+    await asAdmin();
+    const { order } = await createPendingOrderWithUser({ vaultAddOn: true });
+    await db.paymentAttempt.create({ data: { order: { connect: { id: order.id } }, sequence: 1,
+      idempotencyKey: `synthetic-inflight:${order.id}`, expectedMinorAmount: 4000,
+      currency: order.currency, livemode: false, providerRequest: {}, status: 'AMBIGUOUS', requestStartedAt: new Date() } });
+    const res = await patch(order.id, paidBody);
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe('PAYMENT_REVIEW_REQUIRED');
+    expect(await orderState(order.id)).toMatchObject({ status: 'PENDING_PAYMENT', paidAt: null, manualSettlement: null, vaultEntries: [] });
+  });
+
+  it('rejects a replacement session published between closure and settlement', async () => {
+    await asAdmin();
+    const { order } = await createPendingOrderWithUser({ vaultAddOn: true, stripeSessionId: 'cs_test_manual_old' });
+    await db.paymentAttempt.create({ data: { order: { connect: { id: order.id } }, sequence: 1,
+      idempotencyKey: `synthetic-old:${order.id}`, expectedMinorAmount: 4000,
+      currency: order.currency, livemode: false, providerRequest: {}, status: 'OPEN',
+      sessionId: 'cs_test_manual_old', requestStartedAt: new Date() } });
+    vi.spyOn(stripeService, 'retrieveOrderCheckoutSession').mockResolvedValueOnce(
+      checkoutSession({ id: 'cs_test_manual_old', status: 'open', payment_status: 'unpaid' }));
+    vi.spyOn(stripeService, 'expireCheckoutSession').mockImplementationOnce(async () => {
+      await db.paymentAttempt.create({ data: { order: { connect: { id: order.id } }, sequence: 2,
+        idempotencyKey: `synthetic-replacement:${order.id}`, expectedMinorAmount: 4000,
+        currency: order.currency, livemode: false, providerRequest: {}, status: 'OPEN',
+        sessionId: 'cs_test_manual_new', requestStartedAt: new Date() } });
+      await db.order.update({ where: { id: order.id }, data: {
+        stripeSessionId: 'cs_test_manual_new', paymentRevision: { increment: 1 },
+      } });
+    });
+    const res = await patch(order.id, paidBody);
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe('PAYMENT_REVIEW_REQUIRED');
+    expect(await orderState(order.id)).toMatchObject({ status: 'PENDING_PAYMENT', stripeSessionId: 'cs_test_manual_new',
+      paidAt: null, manualSettlement: null, vaultEntries: [] });
+  });
+
   it('refuses manual settlement while a Stripe payment is already in progress', async () => {
     await asAdmin();
     const { order } = await createPendingOrderWithUser({ vaultAddOn: true, stripeSessionId: 'cs_test_manual_paid' });

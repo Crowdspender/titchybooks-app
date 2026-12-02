@@ -67,9 +67,11 @@ describe('premium cover generation', () => {
     expect(buildCoverPrompt('A cat')).toContain('Do not include any text');
   });
 
-  it('reads PNG dimensions and rejects non-PNG bytes', () => {
+  it('reads PNG dimensions and rejects non-PNG or truncated payloads', () => {
     expect(parsePngDimensions(png)).toEqual({ width: 1024, height: 1024 });
     expect(() => parsePngDimensions(Buffer.from('not a png'))).toThrow(/invalid PNG/);
+    expect(() => parsePngDimensions(png.subarray(0, 24))).toThrow(/invalid PNG/);
+    expect(() => parsePngDimensions(png.subarray(0, -12))).toThrow(/invalid PNG/);
   });
 
   it('generates, uploads, and records an owned asset payload', async () => {
@@ -95,6 +97,15 @@ describe('premium cover generation', () => {
     await expect(generateAndUploadCover(job, 'front', 'A cat')).resolves.toMatchObject({ width: 1024 });
     mocks.download.mockResolvedValue(Buffer.from('different'));
     await expect(generateAndUploadCover(job, 'front', 'A cat')).rejects.toThrow(/did not match/);
+  });
+
+  it('does not persist a truncated provider PNG and uses the default-cover path', async () => {
+    mocks.generate.mockResolvedValue({ data: [{ b64_json: png.subarray(0, 24).toString('base64') }] });
+    const persistSkip = vi.fn(async () => undefined);
+    const result = await prepareCoverAssets(job, null, { persistImage: vi.fn(), persistSkip });
+    expect(mocks.putOnce).not.toHaveBeenCalled();
+    expect(persistSkip).toHaveBeenCalledWith('front', 'generation-unavailable');
+    expect(result.skipped).toEqual({ front: 'generation-unavailable' });
   });
 
   it('persists a policy rejection as a skip and still completes preparation', async () => {

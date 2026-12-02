@@ -296,6 +296,43 @@ it("invalidates stale worker results when configuration changes and releases the
   view.unmount();
   expect(second.terminate).toHaveBeenCalled();
 });
+it("terminates the worker and clears the busy state when setup fails", () => {
+  render(<MarketplacePricingWorkbench {...props} />);
+  const postMessage = vi.fn(() => {
+    throw new Error("worker rejected input");
+  });
+  vi.stubGlobal("Worker", class extends FakeWorker {
+    postMessage = postMessage;
+  });
+  fireEvent.click(button("Calculate custom basket"));
+  expect(postMessage).toHaveBeenCalledTimes(1);
+  expect(FakeWorker.instances[0].terminate).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("alert").textContent).toContain(
+    "worker rejected input",
+  );
+  expect(disabled(button("Calculate quantity ranges"))).toBe(false);
+});
+it("formats additional basis points as percentage points", () => {
+  render(<MarketplacePricingWorkbench {...props} />);
+  fireEvent.click(button("Maximum additional discount"));
+  act(() =>
+    FakeWorker.instances[0].onmessage?.({
+      data: {
+        mode: "MAXIMUM",
+        value: {
+          additionalBps: 1250,
+          totalBasketBps: 1750,
+          result: calculateMarketplace(draft.configuration, pricingInput()),
+        },
+      },
+    })
+  );
+  expect(
+    screen.getByText(
+      "Maximum additional discount: 12.50 percentage points; total physical basket rate 17.50%.",
+    ),
+  ).toBeTruthy();
+});
 it("shows exact contribution and distinct physical/digital metrics from the shared engine", () => {
   render(<MarketplacePricingWorkbench {...props} />);
   fireEvent.click(button("Calculate custom basket"));

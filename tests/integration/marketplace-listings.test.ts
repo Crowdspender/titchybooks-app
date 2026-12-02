@@ -11,6 +11,7 @@ import { catalogBasket, catalogMedia, catalogProduct, catalogSearch } from '@/li
 import * as readiness from '@/lib/marketplace/readiness';
 import { activatePricingVersion, publishPricingVersion, savePricingDraft } from '@/lib/marketplace/pricing/profiles';
 import { syntheticMarketplacePricing } from '../fixtures/marketplace-pricing';
+import { canonicalJson } from '@/lib/pricing/offer';
 
 afterEach(() => vi.restoreAllMocks());
 async function rehearsal(work: (tx: Prisma.TransactionClient) => Promise<void>) {
@@ -152,6 +153,20 @@ it('keeps new drafts private and requires both exact author consent and administ
     expect(await catalogSearch(tx, { page: 2 })).toMatchObject({ products: [] });
     await expect(catalogMedia(tx, f.listing.slug, 'guessed-private-artifact')).rejects.toMatchObject({ status: 404 });
     expect((await catalogMedia(tx, f.listing.slug, f.cover.id)).media.id).toBe(f.cover.id);
+  });
+});
+
+it('database trigger binds author consent to the exact locked draft metadata', async () => {
+  await rehearsal(async tx => {
+    const metadata = { z: ['moon', { b: true, a: null }, 2], a: 'Zoë \\ "quote"', n: -1.5 };
+    const [canonical] = await tx.$queryRaw<{ value: string }[]>`
+      SELECT "marketplace_canonical_json"(${JSON.stringify(metadata)}::jsonb) AS value`;
+    expect(canonical.value).toBe(canonicalJson(metadata));
+    const f = await setup(tx);
+    await rejected(tx, () => tx.rightsAcceptance.create({ data: { listingId: f.listing.id,
+      versionId: f.version.id, listingRevision: 1, metadataDigest: 'f'.repeat(64),
+      policyId: f.policy.id, authorId: f.author.id } }), 'exact draft metadata');
+    await submitListing(tx, f.author.id, f.listing.id, f.consent);
   });
 });
 

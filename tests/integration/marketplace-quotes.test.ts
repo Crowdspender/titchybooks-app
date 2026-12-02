@@ -323,6 +323,35 @@ it.each(['before-expiry', 'during-expiry'] as const)('clean payment %s settles o
   expect(cancellation.cancellation.kind).toBe('PAID_REFUND_REQUESTED');
   expect(await tx.order.findUniqueOrThrow({ where: { id: f.order.id } })).toMatchObject({ status: 'PAID' });
 }));
+it('records PAYMENT_WON when canonical settlement committed before recovery started', async () => rehearsal(async tx => {
+  const f = await recoveryPurchase(tx);
+  // A signed delivery settles the order first, so recovery enters its paid
+  // branch with an existing settlement and reconciliation is a pure replay.
+  vi.spyOn(paymentProvider, 'readCanonicalAttempt').mockImplementation(async a => closureProof(a, 'complete').financialProof);
+  await reconcileOrderPayment(f.order.id, undefined, f.client);
+  const settled = await tx.order.findUniqueOrThrow({ where: { id: f.order.id } });
+  expect(settled).toMatchObject({ status: 'PAID', paymentState: 'PAID', paymentHold: false });
+  expect(await tx.marketplaceSettlement.count({ where: { orderId: f.order.id } })).toBe(1);
+  vi.spyOn(closureProvider, 'readCanonicalCheckoutClosure').mockImplementation(async a => closureProof(a, 'complete'));
+  const expiry = vi.spyOn(stripeService, 'expireCheckoutSession').mockResolvedValue();
+  const reconcile = vi.spyOn(paymentReconciliation, 'recordAdminReconciliation');
+  expect(await recoverCheckoutCancellation(f.request.id, f.admin.id, f.client)).toMatchObject({ status: 'PAYMENT_WON' });
+  // Replay must publish the revision it returns and leave matching canonical
+  // proof on the attempt; otherwise this branch could only retry forever.
+  expect(reconcile).toHaveBeenCalledTimes(1); expect(expiry).not.toHaveBeenCalled();
+  const header = await tx.order.findUniqueOrThrow({ where: { id: f.order.id } });
+  expect(header.paymentRevision).toBe(settled.paymentRevision + 2);
+  expect(header).toMatchObject({ status: 'PAID', paymentState: 'PAID', paymentHold: false });
+  const resolution = await tx.checkoutCancellationResolution.findUniqueOrThrow({ where: { requestId: f.request.id } });
+  expect(resolution.outcome).toBe('PAYMENT_WON');
+  expect(resolution.evidence).toMatchObject({ version: 1, revision: header.paymentRevision });
+  expect(await tx.marketplaceSettlement.count({ where: { orderId: f.order.id } })).toBe(1);
+  expect(await tx.downloadEntitlement.count({ where: { orderItem: { orderId: f.order.id } } })).toBe(1);
+  expect(await tx.refund.count({ where: { orderId: f.order.id } })).toBe(0);
+  expect(await tx.marketplaceCancellation.count({ where: { orderId: f.order.id } })).toBe(0);
+  expect(await recoverCheckoutCancellation(f.request.id, f.admin.id, f.client)).toMatchObject({ status: 'PAYMENT_WON' });
+  expect(reconcile).toHaveBeenCalledTimes(1);
+}));
 it.each(['before-reconciliation', 'after-reconciliation', 'late-dispatch'] as const)('payment-won retries %s changes before publishing retained evidence', async phase => rehearsal(async tx => {
   const f = await recoveryPurchase(tx, phase === 'late-dispatch' ? 'unfinished' : 'tracked');
   let changed = false, reads = 0;
@@ -862,7 +891,10 @@ async function productionAdapter(f: Awaited<ReturnType<typeof leaseFixture>>, op
   });
   const context = { params: Promise.resolve({ id: f.job.id, itemId: f.item.id, ...(operation === 'reservation' ? {} : { claimId }) }) };
   const claimContext = context as { params: Promise<{ id: string; itemId: string; claimId: string }> };
-  if (operation === 'reservation') return (admin ? adminReservationRoute.GET : productionReservationRoute.GET)(request, context);
+  if (operation === 'reservation') {
+    const route = admin ? adminReservationRoute : productionReservationRoute;
+    return method === 'POST' ? route.POST(request, context) : route.GET(request, context);
+  }
   if (operation === 'history') return (admin ? adminHistoryRoute.GET : productionHistoryRoute.GET)(request, claimContext);
   if (operation === 'recovery') return adminRecoveryRoute(request, claimContext);
   return (operation === 'lease' ? admin ? adminLeaseRoute : productionLeaseRoute : admin ? adminExecutionRoute : productionExecutionRoute)(request, claimContext);
@@ -1164,6 +1196,7 @@ it('physical release binds complete original proof and explicit immutable policy
   await expect(reserveAuthorPayout(tx,f.admin.id,f.author.id,{ requestKey: randomUUID(),amountPence: '1' })).rejects.toThrow('exceeds');
   expect((await reserveAuthorPayout(tx,f.admin.id,f.author.id,payoutInput)).created).toBe(false);
   expect((await releasePhysicalCommission(tx,f.admin.id,orderItemId,policy.id,f.delivery.id)).created).toBe(false);
+  await expect(releaseDigitalCommission(tx, f.admin.id, orderItemId, policy.id)).rejects.toThrow('delivered quantities');
   const other = await recordCommissionPolicy(tx,f.admin.id,{ physicalHoldDays: 0,digitalHoldDays: 0,evidenceReference: 'Other synthetic policy' });
   await expect(releasePhysicalCommission(tx,f.admin.id,orderItemId,other.id,f.delivery.id)).rejects.toThrow('original policy');
   expect(await tx.commissionRelease.count({ where: { orderItemId } })).toBe(1);
@@ -1919,6 +1952,18 @@ it('requires matching persisted terminal proof and preserves immutable GBP attem
   expect(second).toMatchObject({ sequence: 2, currency: 'GBP', expectedMinorAmount: quote.chargePence, idempotencyKey: `order:${order.id}:after:${stored.sessionId}` });
   await rejected(tx, () => tx.paymentAttempt.update({ where: { id: first.id }, data: { providerRequest: {} } }), 'immutable');
   await rejected(tx, () => tx.paymentAttempt.update({ where: { id: first.id }, data: { expectedMinorAmount: 1 } }), 'immutable');
+  // A started attempt must never move to another order: the cancellation and
+  // closure guards of the original order would otherwise lose its provider proof.
+  // A legacy header supplies the second order id. Accepting a second marketplace
+  // quote is impossible here: the first acceptance left "Order_marketplace_seal"
+  // IMMEDIATE for the rest of the rehearsal transaction, so the second header's
+  // INSERT would fire the seal before its own items exist.
+  const otherOrder = await tx.order.create({ data: { origin: 'LEGACY_PRINT', userId: f.buyer.id, submissionId: f.source.id,
+    quantity: 1, zone: 'HU', weightGrams: 200, shippingBand: 0, vaultAddOn: false, vaultFeeHuf: 0,
+    unitPriceHuf: 3000, printCostHuf: 3000, shippingCostHuf: 1000, totalHuf: 4000, currency: 'HUF',
+    pricingConfigVersion: 1, recipientName: 'Synthetic Legacy Buyer', line1: '1 Test Lane', city: 'Budapest', postalCode: '1000', countryCode: 'HU' } });
+  await rejected(tx, () => tx.paymentAttempt.update({ where: { id: first.id }, data: { orderId: otherOrder.id } }), 'immutable');
+  expect(await tx.paymentAttempt.findUniqueOrThrow({ where: { id: first.id }, select: { orderId: true } })).toMatchObject({ orderId: order.id });
   await expect(issuePaymentAttempt(first.id, client)).rejects.toMatchObject({ code: 'PAYMENT_REVIEW_REQUIRED' });
 }));
 it('keeps failed account lookup retryable and expires ambiguous recovery conservatively', async () => rehearsal(async tx => {
@@ -1963,6 +2008,20 @@ it('persists buyer-bound GBP mixed quotes and exposes only whitelisted itemized 
   await expect(readCheckoutQuote(tx, f.admin.id, quote.id)).rejects.toMatchObject({ status: 404 });
   await expect(readCheckoutQuote(tx, f.buyer.id, 'unknown-quote')).rejects.toMatchObject({ status: 404 });
   expect((await validateCheckoutQuoteForAcceptance(tx, f.buyer.id, quote.id)).quote.id).toBe(quote.id);
+}));
+it('quotes successfully while the producer clock leads PostgreSQL', async () => rehearsal(async tx => {
+  const f = await setup(tx); enableForTest();
+  // `evaluatedAt` is stamped from the producer clock and compared against the
+  // database `clock_timestamp()`. A one second lead must still yield a quote;
+  // only the producer skew budget moves, every expiry bound stays strict.
+  const realNow = Date.now();
+  vi.useFakeTimers({ toFake: ['Date'] }).setSystemTime(realNow + 1000);
+  try {
+    const quote = await createCheckoutQuote(tx, f.buyer.id, f.input);
+    const stored = await tx.checkoutQuote.findUniqueOrThrow({ where: { id: quote.id } });
+    expect(stored.evaluatedAt.getTime()).toBe(realNow + 1000);
+    expect(Date.parse(quote.expiresAt) - Date.parse(quote.evaluatedAt)).toBe(600000);
+  } finally { vi.useRealTimers(); }
 }));
 
 // Disposable PostgreSQL rehearsal source only. The rollback helper keeps
@@ -2080,7 +2139,7 @@ it.each(['withdraw', 'suspend', 'category', 'metadata', 'pricing', 'control', 'e
   }
   expect(await tx.order.count({ where: { userId: f.buyer.id } })).toBe(0);
   expect(await tx.orderItem.count()).toBe(0);
-  expect(await tx.paymentAttempt.count()).toBe(0);
+  expect(await tx.paymentAttempt.count({ where: { order: { userId: f.buyer.id } } })).toBe(0);
   expect(await tx.downloadEntitlement.count()).toBe(0);
   expect(await tx.marketplaceSettlement.count()).toBe(0);
   expect(await tx.checkoutQuote.findUniqueOrThrow({ where: { id: quote.id } })).toEqual(saved);
@@ -2092,7 +2151,7 @@ it.each(['withdraw', 'suspend', 'category', 'metadata', 'pricing', 'control', 'e
     expect(accepted.created).toBe(true);
     expect(accepted.order.checkoutQuoteId).toBe(fresh.id);
     expect(await tx.order.count({ where: { userId: f.buyer.id } })).toBe(1);
-    expect(await tx.paymentAttempt.count()).toBe(0);
+    expect(await tx.paymentAttempt.count({ where: { orderId: accepted.order.id } })).toBe(0);
   }
 }));
 
@@ -2203,7 +2262,7 @@ it.each(['withdraw', 'expiry'] as const)('retains consumed-quote recovery during
   expect(error).not.toHaveProperty('code', 'QUOTE_REVIEW_REQUIRED');
   expect(await acceptMarketplaceQuote(f.buyer.id, request, transactionClient(tx))).toEqual({ order: first.order, created: false });
   expect(await tx.order.count({ where: { checkoutQuoteId: quote.id } })).toBe(1);
-  expect(await tx.paymentAttempt.count()).toBe(0);
+  expect(await tx.paymentAttempt.count({ where: { orderId: first.order.id } })).toBe(0);
 }));
 
 it('does not let another buyer accept a quote or consume one twice with different keys', async () => rehearsal(async tx => {
@@ -2320,7 +2379,7 @@ function mockRefundProvider(f: Awaited<ReturnType<typeof stripeFinanceFixture>>)
   const create = vi.spyOn(refundProvider, 'createMarketplaceProviderRefund').mockResolvedValue(observed);
   return { account, discover, observed, create };
 }
-it('stages a frozen refund dispatch before provider work and replays its observed identity without financial postings', async () => rehearsal(async tx => {
+it('stages a frozen refund dispatch before provider mutation and replays its observed identity without financial postings', async () => rehearsal(async tx => {
   const f = await stripeFinanceFixture(tx), provider = mockRefundProvider(f), client = financeClient(tx);
   provider.create.mockImplementation(async (request, key) => {
     const dispatch = await tx.refundDispatch.findUniqueOrThrow({ where: { refundId: f.refund.id } });
@@ -2339,6 +2398,15 @@ it('stages a frozen refund dispatch before provider work and replays its observe
   await publishFinanceProof(tx, f.order.id, { ...f.proof, refunds: [fact] });
   await resolveMarketplaceRefund(tx, f.admin.id, f.refund.id, { source: 'STRIPE', providerRefundId: fact.id });
   expect((await issueMarketplaceRefund(f.refund.id, f.admin.id, client)).status).toBe('RESOLVED');
+}));
+it('leaves no recovery marker when initial read-only discovery fails', async () => rehearsal(async tx => {
+  const f = await stripeFinanceFixture(tx), provider = mockRefundProvider(f), client = financeClient(tx);
+  provider.discover.mockRejectedValueOnce(new Error('Synthetic discovery outage'));
+  await expect(issueMarketplaceRefund(f.refund.id, f.admin.id, client)).rejects.toThrow('discovery outage');
+  expect(await tx.refundDispatch.count({ where: { refundId: f.refund.id } })).toBe(0);
+  vi.useFakeTimers(); vi.setSystemTime(Date.now() + REFUND_RECOVERY_WINDOW_MS);
+  expect((await issueMarketplaceRefund(f.refund.id, f.admin.id, client)).providerRefundId).toBe(provider.observed.id);
+  expect(provider.create).toHaveBeenCalledTimes(1);
 }));
 it('keeps uncertain refunds reserved and recovers the same request before any repeat create', async () => rehearsal(async tx => {
   const f = await stripeFinanceFixture(tx), provider = mockRefundProvider(f), client = financeClient(tx);
@@ -2380,9 +2448,11 @@ it.each(['lookup', 'account', 'mode'] as const)('keeps %s failures unstarted and
 }));
 it('rechecks current holds after provider discovery and retains observed identity after a later hold', async () => rehearsal(async tx => {
   const f = await stripeFinanceFixture(tx), provider = mockRefundProvider(f), client = financeClient(tx);
+  provider.create.mockRejectedValueOnce(new Error('Synthetic response lost'));
+  await expect(issueMarketplaceRefund(f.refund.id, f.admin.id, client)).rejects.toThrow('response lost');
   provider.discover.mockImplementationOnce(async () => { await tx.order.update({ where: { id: f.order.id }, data: { paymentHold: true } }); return null; });
   await expect(issueMarketplaceRefund(f.refund.id, f.admin.id, client)).rejects.toThrow('payment hold');
-  expect(provider.create).not.toHaveBeenCalled();
+  expect(provider.create).toHaveBeenCalledTimes(1);
   provider.discover.mockResolvedValue(provider.observed);
   // Lookup-only recovery is allowed under holds; it cannot authorize new money.
   expect((await issueMarketplaceRefund(f.refund.id, f.admin.id, client)).providerRefundId).toBe(provider.observed.id);

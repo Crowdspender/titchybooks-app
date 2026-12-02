@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, expect, it } from 'vitest';
-import type { Prisma } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { db, cleanupFixtures, createDraft, createUser } from '../fixtures/database';
 import { createEmptySubmissionPageSeeds } from '@/lib/editor/validation';
 import { registerPublicationVersion } from '@/lib/marketplace/publications';
@@ -55,6 +55,16 @@ it('binds manual approval to the current administrator and freezes original attr
     expect((await registerPublicationVersion(tx, source.id, { kind: 'IMPORTED_UNKNOWN', requesterId: author.id })).authorNameSnapshot).toBe('Émilie');
     await tx.user.update({ where: { id: admin.id }, data: { role: 'USER' } });
     await expect(registerPublicationVersion(tx, source.id, { kind: 'MANUAL', operatorId: admin.id })).rejects.toMatchObject({ status: 403 });
+  });
+});
+it('binds AI evidence to the validated job rather than caller-supplied evidence', async () => {
+  await rehearsal(async tx => {
+    const { source, author } = await book(tx);
+    const job = await tx.aiBookJob.create({ data: { userId: author.id, submissionId: source.id, concept: 'Synthetic reviewed concept' } });
+    const version = await registerPublicationVersion(tx, source.id, {
+      kind: 'AI', jobId: job.id, evidence: { jobId: 'forged-job', review: 'synthetic' },
+    });
+    expect(version.approvalEvidence).toEqual({ jobId: job.id, review: 'synthetic' });
   });
 });
 it('separates ordinary copies from explicit author-owned revised editions', async () => {
@@ -123,6 +133,42 @@ it('seals exact retained descriptors with qualification and preserves them on re
     await rejected(tx, () => tx.publicationQualification.delete({ where: { versionId: version.id } }), 'append-only');
     await rejected(tx, () => tx.publicationVersion.delete({ where: { id: version.id } }), 'Foreign key');
   });
+});
+it('rejects descriptor deletion from a Repeatable Read snapshot older than the seal', async () => {
+  const { source, author, admin } = await book(db);
+  const version = await db.$transaction(tx => registerPublicationVersion(tx, source.id,
+    { kind: 'IMPORTED_UNKNOWN', requesterId: author.id }));
+  const files = retained(version.id);
+  await db.publicationArtifact.create({ data: { ...files.artifacts[0], versionId: version.id } });
+  const stale = new PrismaClient({ datasources: { db: { url: process.env.TEST_DATABASE_URL! } } });
+  let markStarted!: () => void;
+  const started = new Promise<void>(resolve => { markStarted = resolve; });
+  let release!: () => void;
+  const sealed = new Promise<void>(resolve => { release = resolve; });
+  try {
+    const deletion = stale.$transaction(async tx => {
+      await tx.$queryRaw`SELECT 1`;
+      markStarted();
+      await sealed;
+      await expect(tx.publicationArtifact.deleteMany({ where: { versionId: version.id } }))
+        .rejects.toThrow(/could not serialize|concurrent update|write conflict/i);
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 20000 });
+    await started;
+    await db.publicationQualification.create({ data: {
+      versionId: version.id,
+      sourceDigest: version.sourceDigest,
+      printProfile: qualification.printProfile,
+      qualifiedById: admin.id,
+      evidenceReference: qualification.evidenceReference,
+    } });
+    release();
+    await deletion;
+    expect(await db.publicationArtifact.count({ where: { versionId: version.id } })).toBe(1);
+    expect(await db.publicationQualification.count({ where: { versionId: version.id } })).toBe(1);
+  } finally {
+    release();
+    await stale.$disconnect();
+  }
 });
 it('rechecks current roles and source references after storage I/O', async () => {
   await rehearsal(async tx => {

@@ -169,12 +169,14 @@ it('blocks a localhost lookup that resolves to a non-loopback address', () => {
     import http from 'node:http';
     const remoteLookup = (hostname, options, callback) => callback(null, '203.0.113.1', 4);
     const remoteLookupAll = (hostname, options, callback) => callback(null, [{address: '203.0.113.1', family: 4}]);
-    for (const lookup of [remoteLookup, remoteLookupAll]) {
-      await new Promise((resolve, reject) => {
-        const socket = net.connect({host: 'localhost', port: 443, lookup});
-        socket.once('error', error => error.code === 'TEST_EGRESS_BLOCKED' ? resolve() : reject(error));
-        socket.once('connect', () => reject(new Error('connected to a non-loopback address')));
-      });
+    for(const lookup of [remoteLookup, remoteLookupAll]) {
+      for(const host of ['localhost', 'LOCALHOST', 'LocalHost']) {
+        await new Promise((resolve, reject) => {
+          const socket = net.connect({host, port: 443, lookup});
+          socket.once('error', error => error.code === 'TEST_EGRESS_BLOCKED' ? resolve() : reject(error));
+          socket.once('connect', () => reject(new Error('connected to a non-loopback address')));
+        });
+      }
     }
     await assert.rejects(new Promise((resolve, reject) => {
       const request = http.get({host: 'localhost', port: 443, lookup: remoteLookup}, resolve);

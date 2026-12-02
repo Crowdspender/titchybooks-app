@@ -250,6 +250,7 @@ it.each(['original', 'changed', 'recovered'] as const)('failed %s attempt-fence 
   });
   await expect(executeStorageAcceptance(runId, env, f.store, f.factory, clock)).rejects.toThrow('UNCONFIRMED');
   expect(f.port.put).toHaveBeenCalledTimes(role === 'original' ? 0 : role === 'changed' ? 2 : 3);
+  expect(f.retained().entries[0][field]).toBe(false);
   expect(f.port.close).toHaveBeenCalledTimes(1);
 });
 it.each([['ConditionalRequestConflict', 409], ['AccessDenied', 403], ['PreconditionFailed', 409], ['Unknown', 412]] as const)('conditional replay %s/%i is not treated as established rejection', async (name, status) => {

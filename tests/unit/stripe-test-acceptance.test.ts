@@ -5,7 +5,7 @@ import { readFile, rm, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type Stripe from 'stripe';
-import { acceptanceConfiguration, acceptanceRequest, executeAcceptance, parseArguments, runAcceptanceCli,
+import { acceptanceConfiguration, acceptanceRequest, executeAcceptance, parseArguments, parseRecoveryArguments, runAcceptanceCli,
   withJournal, type Journal, type JournalStore, type TestProvider } from '../../scripts/stripe-test-acceptance.mts';
 import { offlineTestEnvironment } from '../../scripts/test-environment.mts';
 
@@ -13,6 +13,7 @@ const runId = '10000000-0000-4000-8000-000000000001';
 const env = { STRIPE_ACCEPTANCE_SECRET_KEY: 'sk_test_OfflineSyntheticKey0000', STRIPE_ACCEPTANCE_ACCOUNT_ID: 'acct_synthetic01',
   STRIPE_ACCEPTANCE_APPROVAL_REFERENCE: 'Offline synthetic isolated sandbox approval' };
 const clock = () => new Date('2026-11-22T12:00:00.000Z');
+const recover = { provenance: 'SYNTHETIC', mode: 'recover' } as const;
 const ownedFiles: string[] = [];
 afterEach(async () => {
   vi.unstubAllEnvs();
@@ -83,7 +84,7 @@ it('persists intent before provider construction and qualifies only the bounded 
   const f = fixture();
   f.factory.mockImplementation(() => { expect(f.retained().status).toBe('PREPARED'); return f.port; });
   const result = await executeAcceptance(runId, env, f.store, f.factory, clock);
-  expect(result).toMatchObject({ status: 'PASSED', evidence: 'PROVIDER_CONTRACT_ONLY', sessionId: 'cs_test_synthetic01' });
+  expect(result).toMatchObject({ status: 'PASSED', evidence: 'SYNTHETIC_PROVIDER_CONTRACT_ONLY', sessionId: 'cs_test_synthetic01' });
   expect(result.externalGates).toContain('signed webhook delivery and application settlement');
   expect(f.port.create).toHaveBeenCalledTimes(2);
   expect(f.port.create.mock.calls[0]).toEqual(f.port.create.mock.calls[1]);
@@ -157,15 +158,15 @@ it('lost creation response retains exact intent and same-key recovery; provider 
   await expect(executeAcceptance(runId, env, f.store, f.factory, clock)).rejects.toThrow('PROVIDER_OR_JOURNAL_OPERATION_UNCONFIRMED');
   const original = structuredClone(f.retained());
   expect(original.sessionId).toBeNull(); expect(JSON.stringify(original)).not.toContain('private provider');
-  await executeAcceptance(runId, env, f.store, f.factory, clock);
+  await expect(executeAcceptance(runId, env, f.store, f.factory, clock, recover)).rejects.toThrow('RETAINED_SESSION_REQUIRED_FOR_RECOVERY');
+  expect(f.factory).toHaveBeenCalledTimes(2);
+  await expect(executeAcceptance(runId, env, f.store, f.factory, clock)).rejects.toThrow('INITIALIZATION_REQUIRES_ABSENT_JOURNAL');
   expect(f.retained().requestBody).toBe(original.requestBody); expect(f.retained().idempotencyKey).toBe(original.idempotencyKey);
-  expect(f.retained().startedAt).toBe(original.startedAt); expect(f.retained().status).toBe('PASSED');
-  expect(f.port.create.mock.calls[0]).toEqual(f.port.create.mock.calls[1]);
 });
 it('retained successful result is historical evidence and creates no new provider work', async () => {
   const f = fixture(); await executeAcceptance(runId, env, f.store, f.factory, clock);
   const calls = f.factory.mock.calls.length;
-  expect(await executeAcceptance(runId, env, f.store, f.factory, clock)).toMatchObject({ evidence: 'RETAINED_PROVIDER_CONTRACT_RESULT' });
+  expect(await executeAcceptance(runId, env, f.store, f.factory, clock, recover)).toMatchObject({ evidence: 'RETAINED_SYNTHETIC_PROVIDER_CONTRACT_RESULT' });
   expect(f.factory).toHaveBeenCalledTimes(calls);
 });
 it.each(['accountId', 'approvalDigest', 'requestBody', 'idempotencyKey', 'requestSha256'] as const)('rejects changed retained %s before provider work', async field => {
@@ -177,7 +178,7 @@ it.each(['accountId', 'approvalDigest', 'requestBody', 'idempotencyKey', 'reques
 it.each([23 * 3600000, -1])('expired or future-dated unknown intent (%i ms) requires manual review', async delta => {
   const f = fixture(); f.port.create.mockRejectedValueOnce(new Error('unknown'));
   await expect(executeAcceptance(runId, env, f.store, f.factory, clock)).rejects.toThrow(); f.factory.mockClear();
-  await expect(executeAcceptance(runId, env, f.store, f.factory, () => new Date(clock().getTime() + delta))).rejects.toThrow('RECOVERY_WINDOW_CLOSED');
+  await expect(executeAcceptance(runId, env, f.store, f.factory, () => new Date(clock().getTime() + delta), recover)).rejects.toThrow('RECOVERY_WINDOW_CLOSED');
   expect(f.factory).not.toHaveBeenCalled();
 });
 it('rechecks the recovery window after account lookup before creating anything', async () => {
@@ -201,7 +202,7 @@ it.each([
 ])('incomplete retained success %j is not evidence and performs no provider work', async patch => {
   const f = fixture(); await executeAcceptance(runId, env, f.store, f.factory, clock);
   f.seed({ ...f.retained(), ...patch } as Journal); f.factory.mockClear(); f.save.mockClear();
-  await expect(executeAcceptance(runId, env, f.store, f.factory, clock)).rejects.toThrow('INCOMPLETE_RETAINED_RESULT');
+  await expect(executeAcceptance(runId, env, f.store, f.factory, clock, recover)).rejects.toThrow('INCOMPLETE_RETAINED_RESULT');
   expect(f.factory).not.toHaveBeenCalled(); expect(f.save).not.toHaveBeenCalled();
 });
 it('invalid retained session identity is refused before provider construction', async () => {
@@ -220,14 +221,15 @@ it('journal failure after creation stops replay and retains the same session for
   await expect(executeAcceptance(runId, env, f.store, f.factory, clock)).rejects.toThrow('UNCONFIRMED');
   expect(f.port.create).toHaveBeenCalledTimes(1); expect(f.port.expire).not.toHaveBeenCalled();
   expect(f.retained()).toMatchObject({ sessionId: f.open.id, status: 'UNCONFIRMED' });
-  await executeAcceptance(runId, env, f.store, f.factory, clock);
-  expect(f.port.create.mock.calls[0]).toEqual(f.port.create.mock.calls[1]);
+  f.port.retrieve.mockReset().mockResolvedValue(f.expired);
+  await executeAcceptance(runId, env, f.store, f.factory, clock, recover);
+  expect(f.port.create).toHaveBeenCalledTimes(1);
 });
 it('unknown expiration response recovers canonically without a second expiration', async () => {
   const f = fixture(); f.port.expire.mockRejectedValueOnce(new Error('response lost'));
   await expect(executeAcceptance(runId, env, f.store, f.factory, clock)).rejects.toThrow('UNCONFIRMED');
   expect(f.retained()).toMatchObject({ sessionId: f.open.id, status: 'UNCONFIRMED' });
-  expect(await executeAcceptance(runId, env, f.store, f.factory, clock)).toMatchObject({ status: 'PASSED' });
+  expect(await executeAcceptance(runId, env, f.store, f.factory, clock, recover)).toMatchObject({ status: 'PASSED' });
   expect(f.port.expire).toHaveBeenCalledTimes(1);
 });
 it('rechecks the recovery window before same-key replay too', async () => {
@@ -247,8 +249,8 @@ it('real disk journal preserves intent before the mock provider and reopens exac
   expect(saved).toMatchObject({ status: 'PASSED', runId: disk.id });
   expect(JSON.stringify(saved)).not.toMatch(/sk_test_|checkout\.stripe\.com/);
   f.factory.mockClear();
-  expect(await withJournal(disk.id, store => executeAcceptance(disk.id, env, store, f.factory, clock)))
-    .toMatchObject({ evidence: 'RETAINED_PROVIDER_CONTRACT_RESULT' });
+  expect(await withJournal(disk.id, store => executeAcceptance(disk.id, env, store, f.factory, clock, recover)))
+    .toMatchObject({ evidence: 'RETAINED_SYNTHETIC_PROVIDER_CONTRACT_RESULT' });
   expect(f.factory).not.toHaveBeenCalled();
   await expect(readFile(`${disk.path}.lock`)).rejects.toMatchObject({ code: 'ENOENT' });
 });
@@ -277,6 +279,29 @@ it.each(['{truncated', 'null', '{}', '[]'])('corrupt disk journal %s remains unc
   await withJournal(disk.id, async () => undefined); await writeFile(disk.path, content);
   await expect(withJournal(disk.id, store => executeAcceptance(disk.id, env, store, f.factory, clock))).rejects.toThrow();
   expect(f.factory).not.toHaveBeenCalled(); expect(await readFile(disk.path, 'utf8')).toBe(content);
+});
+it('parses explicit read-only recovery separately from initialization', () => {
+  expect(parseRecoveryArguments(['--recover', '--confirm-read-only-recovery', '--run-id', runId]))
+    .toEqual({ execute: true, runId, recovery: true });
+  expect(() => parseRecoveryArguments(['--execute', '--confirm-isolated-test-writes', '--run-id', runId])).toThrow();
+});
+it('recovery cannot bootstrap a missing journal and authenticated execution rejects synthetic evidence', async () => {
+  const f = fixture();
+  await expect(executeAcceptance(runId, env, f.store, f.factory, clock, recover)).rejects.toThrow('RETAINED_JOURNAL_REQUIRED_FOR_RECOVERY');
+  expect(f.factory).not.toHaveBeenCalled(); expect(f.save).not.toHaveBeenCalled();
+  await executeAcceptance(runId, env, f.store, f.factory, clock);
+  expect(f.retained().provenance).toBe('SYNTHETIC');
+  await expect(executeAcceptance(runId, env, f.store, f.factory, clock,
+    { provenance: 'AUTHENTICATED_PROVIDER', mode: 'recover' })).rejects.toThrow('JOURNAL_PROVENANCE_MISMATCH');
+});
+it('authenticated initialization and recovery retain authenticated evidence labels', async () => {
+  const f = fixture();
+  const authenticated = { provenance: 'AUTHENTICATED_PROVIDER', mode: 'initialize' } as const;
+  expect(await executeAcceptance(runId, env, f.store, f.factory, clock, authenticated))
+    .toMatchObject({ evidence: 'PROVIDER_CONTRACT_ONLY', provenance: 'AUTHENTICATED_PROVIDER' });
+  expect(await executeAcceptance(runId, env, f.store, f.factory, clock,
+    { provenance: 'AUTHENTICATED_PROVIDER', mode: 'recover' }))
+    .toMatchObject({ evidence: 'RETAINED_PROVIDER_CONTRACT_RESULT' });
 });
 it('CLI rejects invalid execution before journaling, without exposing inherited secrets', () => {
   const disk = diskRun();

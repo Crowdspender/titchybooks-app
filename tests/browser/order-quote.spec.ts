@@ -96,7 +96,7 @@ for (const viewport of [{ width: 1600, height: 1000 }, { width: 390, height: 844
     await page.evaluate(() => window.scrollTo(0, 0));
     await info.attach('Frozen charge detail', { body: await page.screenshot({ path: `test-results/batch4-detail-${viewport.width}.png`, fullPage: true }), contentType: 'image/png' });
     await page.goto('/dashboard/orders');
-    await expect(page.getByText(exact, { exact: true })).toBeVisible();
+    await expect(page.getByRole('main').getByText(exact, { exact: true })).toBeVisible();
   });
 }
 test('input change disables acceptance immediately while a real server quote is delayed', async ({ page }) => {

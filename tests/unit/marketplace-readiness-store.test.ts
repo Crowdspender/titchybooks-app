@@ -118,6 +118,15 @@ describe('readiness persistence library', () => {
     await approveReadinessCommercialPolicy(f.tx, 'synthetic-commercial-admin', input, f.trust(), f.now);
     expect(f.inserts()).toHaveLength(1);
   });
+  it('samples approval time after the configuration lock and rejects expired authority', async () => {
+    const f = mockStore();
+    const trust = f.trust();
+    vi.spyOn(Date, 'now').mockReturnValue(f.now + 50001);
+    const input = { manifestId: f.bundle.manifest.id, expiresAt: f.iso(20000), reason: 'Synthetic review' };
+    await expect(approveReadinessCommercialPolicy(f.tx, 'synthetic-commercial-admin', input, trust)).rejects.toThrow();
+    expect(f.inserts()).toHaveLength(0);
+    vi.restoreAllMocks();
+  });
   it('records launch review without enabling sales or naming itself in the independent checkpoint', async () => {
     const f = mockStore();
     f.checkpoint.scopes[0].launchApprovalId = null;

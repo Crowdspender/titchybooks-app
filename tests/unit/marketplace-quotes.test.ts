@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MarketplaceListing, PricingProfileVersion, Prisma } from '@prisma/client';
-import { listingMetadata } from '@/lib/marketplace/listings';
+import { listingMetadata, listingMetadataSchema } from '@/lib/marketplace/listings';
 import { PERSONAL_USE_LICENSE } from '@/lib/marketplace/license';
 import { pricingActivationEvidence } from '@/lib/marketplace/pricing/profiles';
 import type { PricingSalesFormat, ScopedPricingDeclaration, ScopedPricingState } from '@/lib/marketplace/pricing/scopes';
@@ -34,6 +34,13 @@ beforeEach(() => {
   mocks.create.mockResolvedValue({ id: 'opaque-quote', currency: 'GBP', chargePence: 1039 });
   mocks.read.mockResolvedValue({ id: 'opaque-quote' });
 });
+it('enforces tag length after canonical Unicode normalization', () => {
+  const input = { versionId: 'edition', title: 'Title', description: '', categoryId: null, tags: [],
+    physicalEnabled: true, digitalEnabled: false, coverMediaId: null, previewMediaId: null };
+  expect(() => listingMetadataSchema.parse({ ...input, tags: ['\ufdfa'.repeat(3)] })).toThrow();
+  expect(listingMetadataSchema.parse({ ...input, tags: ['Ａ'.repeat(40)] }).tags).toEqual(['a'.repeat(40)]);
+});
+
 it('normalizes UK facts, identifiers and duplicates before producing a buyer/origin-bound digest', () => {
   const normalized = normalizeCheckoutInput(input());
   expect(normalized).toMatchObject({ billingCountry: 'GB', code: 'SUMMER', shippingAddress: { postcode: 'SW1A1AA', country: 'GB', name: 'Zoë Reader' } });
@@ -51,6 +58,8 @@ it('requires complete physical addresses, UK billing, and no address on digital-
   expect(() => normalizeCheckoutInput({ ...input(), billingCountry: 'US' })).toThrow('UK billing');
   expect(() => normalizeCheckoutInput({ ...input(), shippingAddress: { ...address, line1: '' } })).toThrow();
   expect(() => normalizeCheckoutInput({ ...input(), shippingAddress: { ...address, name: 'Hidden\nHeader' } })).toThrow();
+  expect(() => normalizeCheckoutInput({ ...input(), shippingAddress: { ...address, name: '\ud800' } })).toThrow('valid Unicode');
+  expect(() => normalizeCheckoutInput({ ...input(), shippingAddress: { ...address, line1: '\udc00' } })).toThrow('valid Unicode');
   expect(() => normalizeCheckoutInput({ ...input(), basket: { version: 1, lines: [] } })).toThrow('Add a book');
   const raw = { ...input(), basket: { version: 1, lines: [digital] } };
   expect(() => normalizeCheckoutInput(raw)).toThrow('Digital-only');

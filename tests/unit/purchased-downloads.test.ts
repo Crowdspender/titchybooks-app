@@ -69,6 +69,14 @@ it.each<[string, string]>([['sec-fetch-site', 'cross-site'], ['sec-fetch-site', 
   ['referer', 'https://evil.invalid/x'], ['referer', 'not a URL']])('rejects cross-origin header %s=%s', async (name, value) => {
   expect((await response('?kind=print', row.buyerId, 'GET', { headers: { [name]: value } })).status).toBe(403); expect(mocks.head).not.toHaveBeenCalled();
 });
+it.each(['sec-fetch-site', 'origin', 'referer'])('does not consume buyer allowances for rejected %s requests', async name => {
+  const result = await response('?kind=print', row.buyerId, 'GET', {
+    headers: { [name]: name === 'sec-fetch-site' ? 'cross-site' : 'https://evil.invalid' },
+  });
+  expect(result.status).toBe(403);
+  expect(mocks.rate.mock.calls.map(([key]) => key)).toEqual([expect.stringMatching(/^purchase-download:ip:/)]);
+  expect(mocks.head).not.toHaveBeenCalled();
+});
 it.each(['user', 'entitlement', 'ip'])('applies the %s durable limit including HEAD with Retry-After', async bucket => {
   mocks.rate.mockImplementation(async key => ({ allowed: !key.startsWith(`purchase-download:${bucket}:`), retryAfterMs: 1250 }));
   const result = await response('?kind=print', row.buyerId, 'HEAD');

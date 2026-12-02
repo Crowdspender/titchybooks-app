@@ -14,6 +14,8 @@ const pricingComponentsMigration = readFileSync('prisma/migrations/2026122412000
 const pricingScopesMigration = readFileSync('prisma/migrations/20261225120000_scoped_pricing_state/migration.sql', 'utf8');
 const pricingDeclarationsMigration = readFileSync('prisma/migrations/20261226120000_scoped_pricing_declarations/migration.sql', 'utf8');
 const pricingIssuanceMigration = readFileSync('prisma/migrations/20261227120000_scoped_pricing_issuance/migration.sql', 'utf8');
+const readinessClockMigration = readFileSync('prisma/migrations/20270103040000_readiness_ingestion_clock_timestamp/migration.sql', 'utf8');
+const scopedDualTimepointMigration = readFileSync('prisma/migrations/20270103050000_scoped_declaration_dual_timepoint/migration.sql', 'utf8');
 const schema = readFileSync('prisma/schema.prisma', 'utf8');
 const models = ['ReadinessPolicyVersion', 'ReadinessPolicyManifest', 'ReadinessPolicyDependency',
   'ReadinessVerificationChallenge', 'ReadinessTechnicalReceipt', 'ReadinessCommercialApproval', 'ReadinessLaunchApproval', 'ReadinessRevocation'];
@@ -29,6 +31,30 @@ describe('offline readiness schema qualification', () => {
         for(const name of ['readFileSync','statSync','openSync']){try{fs[name](p);throw Error('read allowed')}catch(e){if(e.code!=='ENOENT')throw e}}}
       fs.promises.readFile('.env').then(()=>{throw Error('read allowed')},e=>{if(e.code!=='ENOENT')throw e});`;
     const result = isolatedNode(['-e', script]);
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+  });
+  it('resolves relative credential paths and blocks copy/rename/link escapes', () => {
+    const script = `const fs=require('node:fs'); const os=require('node:os'); const path=require('node:path');
+      (async()=>{
+        const dir=fs.mkdtempSync(path.join(os.tmpdir(),'titchybook-credential-guard-'));
+        const original=process.cwd();
+        try {
+          process.chdir(dir); fs.mkdirSync('.aws'); fs.writeFileSync('.aws/config','synthetic'); fs.writeFileSync('.env','synthetic');
+          const absent=error=>error.code==='ENOENT';
+          for(const name of ['readFileSync','statSync','openSync']) {
+            try { fs[name]('config'); throw Error('relative credential read allowed'); } catch(error) { if(!absent(error)) throw error; }
+          }
+          for(const name of ['copyFileSync','cpSync','linkSync','symlinkSync','renameSync']) {
+            try { fs[name]('.env','escaped.txt'); throw Error(name+' credential escape allowed'); } catch(error) { if(!absent(error)) throw error; }
+          }
+          for(const name of ['copyFile','cp','link','symlink','rename']) {
+            await assert.rejects(new Promise((resolve,reject)=>fs[name]('.env','escaped.txt',error=>error?reject(error):resolve())),absent);
+            await assert.rejects(fs.promises[name]('.env','escaped.txt'),absent);
+          }
+        } finally { process.chdir(original); fs.unlinkSync(path.join(dir,'.aws','config')); fs.unlinkSync(path.join(dir,'.env')); fs.rmSync(dir,{recursive:true,force:true}); }
+      })().catch(error=>{console.error(error);process.exitCode=1;});`;
+    const result = isolatedNode(['-e', `const assert=require('node:assert/strict');${script}`]);
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr).toBe(0);
   });
@@ -295,8 +321,14 @@ describe('offline readiness schema qualification', () => {
     expect(current).toContain('s."eventId" = descriptor->>\'eventId\'');
     expect(current).toContain('to_jsonb(e."generation") = descriptor->\'generation\'');
     expect(current).toContain('selected_id IS DISTINCT FROM version_id');
-    expect(current).toContain('checked_at < v."endsAt"');
     expect(current).not.toMatch(/EXCEPTION\s+WHEN/);
+    // The dual-timepoint recheck lands in a forward migration: the declaration
+    // migration is already applied, so editing it in place would diverge prod.
+    const dual = scopedDualTimepointMigration.match(/CREATE OR REPLACE FUNCTION "marketplace_require_current_scoped_declaration"[\s\S]*?\$\$;/)![0];
+    expect(dual).toContain('FOR selection_at IN SELECT unnest(ARRAY[quoted_at, checked_at]) LOOP');
+    expect(dual).toContain('selection_at < v."endsAt"');
+    expect(dual).toContain('selected_id IS DISTINCT FROM version_id');
+    expect(dual).not.toMatch(/EXCEPTION\s+WHEN/);
   });
   it('keeps SQL and application-owned scoped dependencies and enum kinds identical', () => {
     const block = migration.match(/CREATE FUNCTION "readiness_required_policy_kinds"[\s\S]*?\$\$;/)![0];
@@ -309,6 +341,18 @@ describe('offline readiness schema qualification', () => {
     expect(kindBlock.trim().split(/\s+/).sort()).toEqual([...readinessPolicyKindSchema.options].sort());
     const sqlKinds = migration.match(/CREATE TYPE "ReadinessPolicyKind" AS ENUM \(([\s\S]*?)\);/)![1];
     expect([...sqlKinds.matchAll(/'([A-Z_]+)'/g)].map(match => match[1]).sort()).toEqual([...readinessPolicyKindSchema.options].sort());
+  });
+  it('uses a non-keyword actor variable and actual ingestion time in readiness guards', () => {
+    // Both fixes land in a forward migration: the foundation migration is
+    // already applied, so editing it in place would diverge production.
+    const guard = readinessClockMigration.match(/CREATE OR REPLACE FUNCTION "readiness_human_record_guard"[\s\S]*?\$\$;/)![0];
+    expect(guard).toContain('actor_role "UserRole"');
+    expect(guard).toContain('INTO actor_role');
+    expect(guard).toContain("IF actor_role IS DISTINCT FROM 'ADMIN'::\"UserRole\"");
+    expect(guard).not.toContain('current_role');
+    expect(readinessClockMigration).toContain('ALTER COLUMN "ingestedAt" SET DEFAULT clock_timestamp()');
+    expect(migration).toContain('"ingestedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP');
+    expect(schema).toMatch(/ingestedAt\s+DateTime\s+@default\(dbgenerated\("clock_timestamp\(\)"\)\)/);
   });
   it('contains indexed typed FKs, challenge single-use uniqueness and deferred manifest completeness', () => {
     expect(migration).toContain('FOREIGN KEY ("policyId", "kind", "contentDigest")');

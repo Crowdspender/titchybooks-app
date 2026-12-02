@@ -22,6 +22,11 @@ describe('single-profile selection', () => {
     expect(result.profile.id).toBe('code'); expect(result.previewExpiresAt).toBe('2026-07-01T00:00:00.000Z');
     expect(selectPricingProfile([standard], null, new Date('2026-01-01T00:00:00Z')).previewExpiresAt).toBe('2026-01-01T00:10:00.000Z');
   });
+  it('expires a Standard preview when the next automatic schedule starts', () => {
+    const result = selectPricingProfile([standard, automatic], null, new Date('2026-05-31T23:59:00Z'));
+    expect(result.profile.id).toBe('standard');
+    expect(result.previewExpiresAt).toBe('2026-06-01T00:00:00.000Z');
+  });
   it.each(['UNKNOWN', '<SCRIPT>', 'ÜBER', 'A'.repeat(41)])('rejects invalid code %s without falling back', code => {
     expect(() => selectPricingProfile([standard, automatic, coded], code, new Date('2026-06-15T00:00:00Z'))).toThrow(/invalid or expired/);
   });
@@ -94,6 +99,14 @@ describe('format-scoped activation qualification', () => {
     expect(evidence.formats).toEqual(['DIGITAL', 'PHYSICAL']);
     expect(new Set(evidence.scenarios.map(s => s.format))).toEqual(new Set(['DIGITAL', 'PHYSICAL']));
     expect(raw.formats).toEqual(['PHYSICAL', 'DIGITAL']);
+  });
+  it('activates a one-copy physical profile without treating larger presets as invalid', () => {
+    const config = syntheticMarketplacePricing(); config.maxPhysicalCopies = 1;
+    const raw = { ...activation(['PHYSICAL', 'DIGITAL']), destinations: [pricingInput().destination] };
+    const evidence = pricingActivationEvidence(version(config), raw, new Date('2030-01-01T00:00:00Z'));
+    expect(evidence.scenarios.filter(s => s.format === 'PHYSICAL').every(s => s.error === null)).toBe(true);
+    expect(evidence.scenarios.some(s => s.id === '0:one-copy')).toBe(true);
+    expect(evidence.scenarios.some(s => s.id === '0:ten-copies')).toBe(false);
   });
   it('runs digital presets as distinct licenses with no physical shipping, cost or quantity', () => {
     const config = syntheticMarketplacePricing(); config.shipping.services = [];
@@ -285,6 +298,13 @@ describe('same-engine profitability simulation', () => {
     expect(JSON.stringify(config)).toBe(before);
     expect(() => presetLines('ten-titles', [pricingLine('a'), pricingLine('a')])).toThrow(/distinct/);
   });
+  it('avoids synthetic root collisions with supplied publication identities', () => {
+    const supplied = pricingLine('simulation-title-2');
+    const lines = presetLines('ten-titles', [supplied]);
+    expect(lines[0].rootId).toBe(supplied.rootId);
+    expect(new Set(lines.map(line => line.rootId)).size).toBe(lines.length);
+    expect(lines[1].rootId).not.toBe(supplied.rootId);
+  });
   it('retains unsupported scenarios as errors rather than profitable-looking zero results', () => {
     const config = syntheticMarketplacePricing(); config.maxPhysicalCopies = 10;
     const results = simulatePresets(config, pricingInput());
@@ -323,6 +343,7 @@ describe('same-engine profitability simulation', () => {
     const scenarios = activationScenarios(config, pricingInput());
     const ids = scenarios.map(s => s.id); expect(new Set(ids).size).toBe(ids.length);
     for (const quantity of [1, 2, 3, 4, 8, 9, 10, 11, 12, 49, 50, 51, 52, 99, 100, 101, 102, 500]) expect(ids).toContain(`simulation-default-${quantity}`);
+    for (const preset of SIMULATION_PRESETS) expect(ids).toContain(`${preset.id}-digital`);
     expect(scenarios.find(s => s.id === 'special-digital')!.result!.chargeValid).toBe(false);
   });
 });

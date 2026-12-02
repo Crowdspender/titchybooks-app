@@ -7,7 +7,7 @@ import { checkoutMayExpire, checkoutClosedUnpaid, readCanonicalCheckoutClosure }
 
 const sdk = vi.hoisted(() => ({ sessions: { retrieve: vi.fn(), list: vi.fn(), create: vi.fn(), expire: vi.fn() },
   intents: { retrieve: vi.fn(), cancel: vi.fn(), confirm: vi.fn() }, charges: { list: vi.fn(), retrieve: vi.fn() },
-  refunds: { list: vi.fn() }, disputes: { list: vi.fn() } }));
+  refunds: { list: vi.fn(), retrieve: vi.fn() }, disputes: { list: vi.fn() } }));
 vi.mock('@/lib/stripe', async original => ({ ...await original<typeof import('@/lib/stripe')>(),
   getStripeClient: () => ({ checkout: { sessions: sdk.sessions }, paymentIntents: sdk.intents,
     charges: sdk.charges, refunds: sdk.refunds, disputes: sdk.disputes }) }));
@@ -38,6 +38,10 @@ beforeEach(() => {
   sdk.intents.retrieve.mockImplementation(async () => structuredClone(intent));
   sdk.charges.list.mockResolvedValue({ data: [], has_more: false });
   sdk.refunds.list.mockResolvedValue({ data: [], has_more: false }); sdk.disputes.list.mockResolvedValue({ data: [], has_more: false });
+  sdk.refunds.retrieve.mockImplementation(async (id: string) => {
+    const pages = await Promise.all(sdk.refunds.list.mock.results.map(result => result.value));
+    return pages.flatMap(page => page.data).find((refund: Stripe.Refund) => refund.id === id);
+  });
 });
 it.each([false, true])('verifies open expiry and fresh expired closure with an intent: %s', async withIntent => {
   if (withIntent) session.payment_intent = intent.id;
@@ -144,7 +148,7 @@ it.each(['acknowledgment', 'generic-unpaid', 'unknown', 'incomplete-financials']
   if (fault === 'acknowledgment') sdk.sessions.retrieve.mockResolvedValue({ id: session.id, status: 'expired', payment_status: 'unpaid' });
   if (fault === 'generic-unpaid') session.status = null;
   if (fault === 'unknown') sdk.sessions.retrieve.mockResolvedValue(undefined);
-  if (fault === 'incomplete-financials') session.total_details = null;
+  if (fault === 'incomplete-financials') session.amount_subtotal = null;
   let closed = false;
   try { closed = checkoutClosedUnpaid(await readCanonicalCheckoutClosure(attempt, context)); } catch { /* Unknown remains unqualified. */ }
   expect(closed).toBe(false);

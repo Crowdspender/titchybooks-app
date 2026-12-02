@@ -93,7 +93,7 @@ it('concurrent finalizations produce one accepted asset without replacing its so
   expect(await db.asset.count({ where: { userId: state.user!.id } })).toBe(1);
   expect(state.objects.get(assets[0].s3Key)).toEqual(source.bytes);
 });
-it('cleans up the losing canonical object when concurrent completions finalize different bytes', async () => {
+it('retains the losing canonical object when concurrent completions finalize different bytes', async () => {
   const source = await uploaded();
   const green = await sharp({ create: { width: 12, height: 16, channels: 3, background: 'green' } }).png().toBuffer();
   const uploadedA = deferred(); const allowA = deferred(); const uploadedB = deferred();
@@ -110,7 +110,7 @@ it('cleans up the losing canonical object when concurrent completions finalize d
       uploadedB.resolve();
       await vi.waitFor(async () => { expect(await db.asset.findUnique({ where: { id: source.id } })).not.toBeNull(); });
     });
-  vi.mocked(deleteS3Object).mockImplementationOnce(async key => { state.objects.delete(key); });
+  vi.mocked(deleteS3Object).mockClear();
   const first = register(request(source.body));
   await uploadedA.promise;
   const second = register(request(source.body));
@@ -121,13 +121,15 @@ it('cleans up the losing canonical object when concurrent completions finalize d
   const assets = await Promise.all(responses.map(async response => (await response.json()).asset));
   expect(assets[0].id).toBe(assets[1].id);
   expect(assets[0].s3Key).toBe(assets[1].s3Key);
-  // The first accepted object stays immutable; only the loser is removed.
+  // Canonical keys are content-addressed, so a losing completion cannot know
+  // whether another accepted row already references the same bytes. It must not
+  // delete them; the winner stays immutable and the loser is left for lifecycle
+  // cleanup.
   expect(state.objects.get(assets[0].s3Key)).toEqual(source.bytes);
-  expect(deleteS3Object).toHaveBeenCalledTimes(1);
-  const loserKey = vi.mocked(deleteS3Object).mock.calls[0][0];
-  expect(loserKey).toContain('/canonical/');
-  expect(loserKey).not.toBe(assets[0].s3Key);
-  expect(state.objects.has(loserKey)).toBe(false);
+  expect(deleteS3Object).not.toHaveBeenCalled();
+  const canonical = [...state.objects.keys()].filter(key => key.includes('/canonical/'));
+  expect(canonical).toHaveLength(2);
+  expect(canonical).toContain(assets[0].s3Key);
   expect(state.objects.get(source.body.s3Key)).toEqual(green);
   expect(await db.asset.count({ where: { userId: state.user!.id } })).toBe(1);
 });

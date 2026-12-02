@@ -853,6 +853,43 @@ describe('condenseSectionToFrame (discrete-unit list content)', () => {
     expect(fitted.split('\n').length).toBeLessThan(6);
   });
 
+  it('condenses hundreds of short paragraphs well inside the execution budget', { timeout: 20000 }, () => {
+    const manifest = makeManifest({ guided: true, flowHeight: 730 });
+    interiorFlowWindow(manifest); // load the design fonts before measuring
+    const base = interiorFlowPages(manifest)[0].flow;
+    const slot: AiTemplateSlot = {
+      ...base,
+      box: { ...base.box, width: 580, height: 730 },
+      style: { ...base.style, paragraphGap: 0.5 },
+    };
+    const style = styleOfSlot(slot);
+    const lineStep = style.fontSize * style.lineHeight;
+    const text = Array.from({ length: 600 }, (_, index) => `Fact ${index + 1} unique detail`).join('\n');
+    // A fixed wall-clock budget fails whenever a parallel worker starves this
+    // one, so budget the search against one full-block measurement taken in this
+    // same process. Both sides scale with machine load, while a return to
+    // remeasuring every candidate still multiplies the ratio by orders of
+    // magnitude.
+    measureTextBlock(text, slot.box.width, style); // warm fonts and glyph caches
+    const calibratedAt = performance.now();
+    measureTextBlock(text, slot.box.width, style);
+    const singlePass = performance.now() - calibratedAt;
+    const started = performance.now();
+    const fitted = condenseSectionToFrame(text, slot);
+    const elapsed = performance.now() - started;
+    const height = measureTextBlock(fitted, slot.box.width, style).height;
+
+    expect(singlePass).toBeGreaterThan(0);
+    // Observed: about three full-block measurements. The pre-remediation search
+    // remeasured a candidate per paragraph pair and never finished inside the
+    // test timeout, so it lands orders of magnitude above this bound.
+    expect(elapsed).toBeLessThan(singlePass * 8);
+    expect(height).toBeLessThanOrEqual(slot.box.height + 0.01);
+    expect(height + lineStep).toBeGreaterThan(slot.box.height);
+    expect(fitted.length).toBeGreaterThan(0);
+    expect(fitted.length).toBeLessThan(text.length);
+  });
+
   it('flags the over-height section and accepts the joined revision', { timeout: 20000 }, () => {
     const { slot } = listManifest();
     expect(flowSectionOverHeight(slot, ITEMS.slice(0, 6).join('\n'))).toBe(true);

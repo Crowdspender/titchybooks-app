@@ -63,7 +63,9 @@ for (const width of [390, 1440]) {
     const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
     await page.goto('/dashboard/earnings');
     await expect(page.getByRole('heading', { name: 'My Earnings', exact: true })).toBeVisible();
-    await expect(page.getByText('No commission entries on this page. Self-purchases earn no commission.')).toBeVisible();
+    // Streamed server content is parked in a hidden sibling of <main> before it
+    // is revealed, so text and label locators must stay inside the live region.
+    await expect(page.getByRole('main').getByText('No commission entries on this page. Self-purchases earn no commission.')).toBeVisible();
     const response = await page.request.get('/api/marketplace/earnings'); expect(response.status()).toBe(200);
     expect(response.headers()['cache-control']).toContain('private, no-store');
     const data = await response.json(); expect(data.earnedPence).toBe('0'); expect(data.entries).toEqual([]);
@@ -79,8 +81,8 @@ for (const width of [390, 1440]) {
     const user = await login(page, 'ADMIN'); trackFixtureRateLimit(`marketplace:mutation:${user.id}`);
     await page.goto('/admin/marketplace/finance');
     await expect(page.getByRole('heading', { name: 'Finance desk', exact: true })).toBeVisible();
-    await expect(page.getByLabel('Approved digital hold days')).toHaveValue('');
-    await expect(page.getByLabel('Approved physical hold days')).toHaveValue('');
+    await expect(page.getByRole('main').getByLabel('Approved digital hold days')).toHaveValue('');
+    await expect(page.getByRole('main').getByLabel('Approved physical hold days')).toHaveValue('');
     const overview = await page.request.get('/api/admin/marketplace/finance'); expect(overview.status()).toBe(200);
     expect(overview.headers()['cache-control']).toContain('private, no-store');
     const body = { action: 'POLICY', confirmed: false, data: { digitalHoldDays: 0, physicalHoldDays: 0, evidenceReference: 'Unconfirmed synthetic test only' } };
@@ -115,7 +117,10 @@ for (const width of [390, 1440]) {
     await expect(page.getByRole('heading', { name: 'Resolve your original request.' })).toBeVisible();
     expect(requests).toEqual([]);
     await page.getByRole('button', { name: 'Recover original request' }).click();
-    await expect(page.getByRole('main').getByRole('alert')).toContainText('not available');
+    // Exact replay is resolved before the new-sales gates so a genuinely
+    // accepted request can never be stranded by a closure. A synthetic recovery
+    // reference therefore fails on the replay read itself, not on the gate.
+    await expect(page.getByRole('main').getByRole('alert')).toContainText('Quote not found');
     await expect(page.getByRole('button', { name: 'Recover original request' })).toBeEnabled();
     expect(requests).toHaveLength(1); expect(requests[0]).toContain('/api/marketplace/checkout');
     expect(await page.evaluate(key => JSON.parse(sessionStorage.getItem(key)!), key)).toEqual(saved);

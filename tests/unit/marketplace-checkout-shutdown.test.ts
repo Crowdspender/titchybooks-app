@@ -578,7 +578,7 @@ describe('authorized expiry execution and read-only recovery', () => {
   function fixture(options: { loseRunCommit?: boolean; loseDispatchCommit?: boolean; role?: 'USER' | 'ADMIN'; stale?: boolean } = {}) {
     const trace: string[] = [];
     const reservation = { ...selection, id: selection.reservationId, orderId: order.id, providerAccountId: selection.accountId };
-    const runs = new Map<string, { id: string; operatorId: string; kind: string }>();
+    const runs = new Map<string, { id: string; operatorId: string; kind: string; createdAt: Date }>();
     const markers = new Map<string, { proofDigest: string; intentId: string | null }>();
     const results = new Map<string, { observation: unknown; proofDigest: unknown; expiryResponse: unknown; createdAt: Date }>();
     const local = { ...attempt(), order };
@@ -590,9 +590,12 @@ describe('authorized expiry execution and read-only recovery', () => {
       if (sql.includes('AND "requestKey"')) return [runs.get(String(args[1]))].filter(Boolean);
       if (sql.includes('INSERT INTO "CheckoutShutdownExpiryRun"')) {
         const [id, operatorId, key, kind] = args as string[];
-        const hasExecution = [...runs.values()].some(row => row.kind === 'EXECUTE');
-        if (kind === 'EXECUTE' ? hasExecution || state.changed : !hasExecution) return [];
-        const row = { id, operatorId, kind };
+        const executions = [...runs.values()].filter(row => row.kind === 'EXECUTE');
+        const hasExecution = executions.length > 0;
+        const hasUnfinished = executions.some(row => !results.has(row.id));
+        const hasDispatch = executions.some(row => markers.has(row.id));
+        if (kind === 'EXECUTE' ? hasUnfinished || hasDispatch || state.changed : !hasExecution) return [];
+        const row = { id, operatorId, kind, createdAt: new Date() };
         if (!options.loseRunCommit) runs.set(key, row);
         trace.push('run-insert'); return [row];
       }
@@ -604,9 +607,19 @@ describe('authorized expiry execution and read-only recovery', () => {
       }
       throw new Error('Unexpected transaction query');
     });
+    const retire = vi.fn(async (parts: TemplateStringsArray) => {
+      const sql = parts.join('');
+      if (!sql.includes('INSERT INTO "CheckoutShutdownExpiryRunEvent"')) return 1;
+      for (const row of runs.values()) {
+        if (row.kind === 'EXECUTE' && row.createdAt.getTime() < Date.now() - 30_000 && !results.has(row.id) && !markers.has(row.id)) {
+          results.set(row.id, { observation: 'PROVIDER_UNAVAILABLE', proofDigest: null, expiryResponse: 'NOT_ATTEMPTED', createdAt: new Date() });
+        }
+      }
+      return 1;
+    });
     const db = { $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>, options: { isolationLevel: string }) => {
       expect(options.isolationLevel).toBe('ReadCommitted');
-      const result = await fn({ $queryRaw: txQuery, $executeRaw: vi.fn(), user: { findUnique: async () => ({ role: state.role }) } });
+      const result = await fn({ $queryRaw: txQuery, $executeRaw: retire, user: { findUnique: async () => ({ role: state.role }) } });
       trace.push('commit'); return result;
     }), paymentAttempt: { findUnique: vi.fn().mockResolvedValue(local) },
     $queryRaw: vi.fn(async (parts: TemplateStringsArray, ...args: unknown[]) => {
@@ -633,7 +646,7 @@ describe('authorized expiry execution and read-only recovery', () => {
       trace.push('expire'); return { url: 'https://checkout.invalid/private' };
     }) };
     const open = vi.fn(async (_scope: unknown) => { expect(_scope).toBeDefined(); trace.push('bind'); return provider; });
-    return { db: db as unknown as Parameters<typeof executeShutdownExpiry>[0], txQuery, state, runs, markers, results, local, provider, open, trace };
+    return { db: db as unknown as Parameters<typeof executeShutdownExpiry>[0], txQuery, retire, state, runs, markers, results, local, provider, open, trace };
   }
   it('commits and confirms the exact run and dispatch before provider writes, ignores the response body, and verifies closure', async () => {
     const f = fixture();
@@ -648,6 +661,22 @@ describe('authorized expiry execution and read-only recovery', () => {
     expect(f.markers.get(result.runId)?.proofDigest).toMatch(/^[a-f0-9]{64}$/);
     expect(f.results.get(result.runId)?.proofDigest).toMatch(/^[a-f0-9]{64}$/);
     expect(JSON.stringify(result)).not.toContain('checkout.invalid'); expect(f.local.status).toBe('OPEN'); expectNoProvider();
+  });
+  it('persists a provider refusal when the canonical read exceeds the preflight budget', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fixture();
+      f.provider.readCanonicalClosure.mockImplementationOnce(() => new Promise<unknown>(() => {}));
+      const pending = executeShutdownExpiry(f.db, 'operator', selection, f.open);
+      await vi.advanceTimersByTimeAsync(30_001);
+      const result = await pending;
+      expect(result).toMatchObject({ observation: 'PROVIDER_UNAVAILABLE', expiryResponse: 'NOT_ATTEMPTED' });
+      expect(f.provider.expire).not.toHaveBeenCalled();
+      expect(f.markers.size).toBe(0);
+      expect(f.results.get(result.runId)).toMatchObject({ observation: 'PROVIDER_UNAVAILABLE',
+        proofDigest: null, expiryResponse: 'NOT_ATTEMPTED' });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
   });
   it.each([{ confirmedCount: 2 }, { formats: ['PHYSICAL'] }, { sessionId: 'cs_other' }, { accountId: 'acct_other' },
     { livemode: true }, { basisDigest: 'b'.repeat(64) }, { proof: { closed: true } }])('refuses changed or unrecognized confirmation %j', async change => {
@@ -685,6 +714,41 @@ describe('authorized expiry execution and read-only recovery', () => {
     await expect(executeShutdownExpiry(f.db, 'operator', selection, f.open)).resolves.toMatchObject({ repeated: true, observation: 'AWAITING_OBSERVATION' });
     expect(f.open).toHaveBeenCalledOnce(); expect(f.provider.expire).not.toHaveBeenCalled();
     await expect(executeShutdownExpiry(f.db, 'operator', { ...selection, requestKey: 'second-execute' }, f.open)).rejects.toThrow();
+  });
+  it('allows a fresh execution after a terminal no-dispatch refusal', async () => {
+    const f = fixture();
+    f.provider.accountId = 'acct_other';
+    await expect(executeShutdownExpiry(f.db, 'operator', selection, f.open)).resolves.toMatchObject({ observation: 'PROVIDER_UNAVAILABLE' });
+    const firstId = [...f.runs.values()][0].id;
+    expect(f.markers.has(firstId)).toBe(false);
+    f.provider.accountId = selection.accountId;
+    const retry = await executeShutdownExpiry(f.db, 'operator', { ...selection, requestKey: 'execute-after-refusal' }, f.open);
+    expect(retry.runId).not.toBe(firstId);
+    expect(f.markers.has(retry.runId)).toBe(true);
+    expect(f.runs.size).toBe(2);
+  });
+  it('retires only an aging undispatched execution before a fresh retry', async () => {
+    const f = fixture();
+    f.provider.accountId = 'acct_other';
+    await executeShutdownExpiry(f.db, 'operator', selection, f.open);
+    const abandoned = [...f.runs.values()][0];
+    f.results.delete(abandoned.id);
+    await expect(executeShutdownExpiry(f.db, 'operator', { ...selection, requestKey: 'too-soon' }, f.open)).rejects.toThrow();
+    expect(f.runs.size).toBe(1);
+    abandoned.createdAt = new Date(Date.now() - 31_000);
+    f.provider.accountId = selection.accountId;
+    const retry = await executeShutdownExpiry(f.db, 'operator', { ...selection, requestKey: 'retry-after-aging' }, f.open);
+    expect(f.results.get(abandoned.id)).toMatchObject({ observation: 'PROVIDER_UNAVAILABLE', expiryResponse: 'NOT_ATTEMPTED' });
+    expect(retry.runId).not.toBe(abandoned.id);
+    expect(f.markers.has(retry.runId)).toBe(true);
+  });
+  it('never permits another execution after a committed dispatch', async () => {
+    const f = fixture();
+    const first = await executeShutdownExpiry(f.db, 'operator', selection, f.open);
+    await expect(executeShutdownExpiry(f.db, 'operator', { ...selection, requestKey: 'second-execute' }, f.open)).rejects.toThrow();
+    expect(f.runs.size).toBe(1);
+    expect(f.markers.get(first.runId)).toBeDefined();
+    expect(f.provider.expire).toHaveBeenCalledOnce();
   });
   it('treats matching expiry and recovery keys as different commands; a fresh recovery may observe but never write remotely', async () => {
     const f = fixture();
@@ -742,7 +806,9 @@ describe('authorized expiry execution and read-only recovery', () => {
   });
   it('retains only bounded evidence and backs the one-write rule with immediate database guards', () => {
     const sql = readFileSync('prisma/migrations/20261230120000_checkout_shutdown_expiry_runs/migration.sql', 'utf8');
-    expect(sql).toContain('WHERE "kind" = \'EXECUTE\'');
+    // The trigger guards land in a forward migration: the run migration is
+    // already applied, so editing it in place would diverge production.
+    const guards = readFileSync('prisma/migrations/20270103070000_checkout_shutdown_expiry_run_guards/migration.sql', 'utf8');
     expect(sql).toContain('PRIMARY KEY ("runId", "phase")');
     expect(sql).toContain('"marketplace_shutdown_expiry_basis"');
     expect(sql).toContain('FOR SHARE');
@@ -751,6 +817,12 @@ describe('authorized expiry execution and read-only recovery', () => {
     expect(sql).toContain('"CheckoutShutdownExpiryRunEvent_retained" BEFORE TRUNCATE');
     expect(sql).not.toMatch(/(UPDATE|DELETE FROM|INSERT INTO) "(Order|PaymentAttempt|CheckoutCancellationRequest|CheckoutShutdownFence)"/);
     expect(sql).not.toContain('DEFERRABLE');
+    expect(guards).toContain('DROP INDEX IF EXISTS "CheckoutShutdownExpiryRun_one_execution"');
+    expect(guards).toContain('prior."kind" = \'EXECUTE\'');
+    expect(guards).toContain('Checkout shutdown expiry has an unfinished execution');
+    expect(guards).toContain('Checkout shutdown expiry already dispatched');
+    expect(guards).not.toContain('CREATE UNIQUE INDEX');
+    expect(guards).not.toMatch(/(UPDATE|DELETE FROM|INSERT INTO) "(Order|PaymentAttempt|CheckoutCancellationRequest|CheckoutShutdownFence)"/);
   });
 });
 

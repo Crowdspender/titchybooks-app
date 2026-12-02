@@ -1,12 +1,13 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { readFile } from 'node:fs/promises';
+import { readFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import Stripe from 'stripe';
 import { HttpRequest } from '@smithy/protocol-http';
 import { S3Client, PutObjectCommand, HeadObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
 import { compare } from 'bcryptjs';
-import { active, armSyntheticGrant, assertGrantTransition, grantSchema, limits, newSyntheticGrant, SerialGrant, sha256, sameFile, type Grant } from '../../scripts/stripe-digital-rehearsal/journal.mts';
+import { active, armSyntheticGrant, assertGrantTransition, grantSchema, limits, newSyntheticGrant, openPrivateJournal, protectOwnerOnlyAcl, SerialGrant, sha256, sameFile, type Grant } from '../../scripts/stripe-digital-rehearsal/journal.mts';
 import { approvedRequest, assertWire, bindSyntheticRequest, captureSdkWire, createRehearsalStripeClient, syntheticBroker, validateSession, type WireRequest } from '../../scripts/stripe-digital-rehearsal/transport.mts';
 import { FixtureStorage, createRehearsalStorageHandler } from '../../scripts/stripe-digital-rehearsal/storage.mts';
 import { digitalPolicyContents, sandboxPricing, signedSyntheticTrust, syntheticIdentities, syntheticPdf } from '../../scripts/stripe-digital-rehearsal/fixtures.mts';
@@ -86,6 +87,80 @@ describe('OFFLINE UNIT: immutable authority and synthetic transport', () => {
     for (const path of ['/v1/account', '/v1/checkout/sessions/cs_test_synthetic', '/v1/payment_intents/pi_synthetic', '/v1/charges?payment_intent=pi_synthetic&limit=100', '/v1/refunds?charge=ch_synthetic&limit=100&starting_after=re_previous']) expect(() => assertWire(get(path), g)).not.toThrow();
     for (const path of ['/v1/checkout/sessions', '/v1/charges?limit=100', '/v1/refunds?charge=ch_other&limit=100', '/v1/refunds?charge=ch_synthetic&limit=100&starting_after=ch_wrong', '/v1/charges?payment_intent=pi_synthetic&limit=100&limit=100']) expect(() => assertWire(get(path), g)).toThrow();
   });
+  it('uses the canonical authorized route for response validation', async () => {
+    const g = await bound(), m = memory(g);
+    const request = { ...wire(g), method: 'GET', path: '/v1/unused/../account', headers: {}, body: '' };
+    await expect(syntheticBroker(m.ledger, exchange({ id: 'acct_other' }), () => now)(request))
+      .rejects.toThrow('PROVIDER_REQUEST_UNCONFIRMED');
+    expect(m.value()).toMatchObject({ stage: 'STOPPED', pending: true });
+  });
+  it('dispatches the authorized request snapshot after reservation persistence', async () => {
+    const g = await bound(), request = wire(g); let value: Grant = g;
+    const ledger = new SerialGrant({
+      load: async () => value,
+      save: async next => {
+        value = next;
+        if (next.calls === 1) {
+          request.body = 'mutated-after-authorization';
+          request.headers['Idempotency-Key'] = 'mutated-after-authorization';
+        }
+      },
+    });
+    const send = vi.fn(async (authorized: WireRequest) => {
+      expect(authorized.body).toBe(g.wire);
+      expect(authorized.headers['Idempotency-Key']).toBe(g.idempotencyKey);
+      return exchange(response(g))();
+    });
+    await syntheticBroker(ledger, send, () => now)(request);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+  it('does not dispatch when the grant expires while the reservation is being saved', async () => {
+    const g = await bound(); let value: Grant = g, current = now, saves = 0;
+    const ledger = new SerialGrant({
+      load: async () => value,
+      save: async next => {
+        value = next;
+        if (++saves === 1) current = now + limits.lifetimeMs;
+      },
+    });
+    const send = vi.fn(exchange(response(g)));
+    await expect(syntheticBroker(ledger, send, () => current)(wire(g)))
+      .rejects.toThrow('PROVIDER_REQUEST_UNCONFIRMED');
+    expect(send).not.toHaveBeenCalled();
+    expect(value).toMatchObject({ stage: 'STOPPED', pending: true });
+  });
+  it('rejects null financial reads and retains charge IDs from scoped charge lists', async () => {
+    const g = { ...await bound(), creates: 1, calls: 1, sessionId: 'cs_test_synthetic', intentId: 'pi_synthetic',
+      chargeIds: ['ch_synthetic'], stage: 'BOUND' as const };
+    const chargeRequest = { ...wire(g), method: 'GET', path: '/v1/charges/ch_synthetic', headers: {}, body: '' };
+    const failed = memory(g);
+    await expect(syntheticBroker(failed.ledger, exchange(null), () => now)(chargeRequest))
+      .rejects.toThrow('PROVIDER_REQUEST_UNCONFIRMED');
+    expect(failed.value()).toMatchObject({ stage: 'STOPPED', pending: true });
+
+    const listGrant = { ...g, chargeIds: [] as string[] }, m = memory(listGrant);
+    const listRequest = { ...wire(g), method: 'GET', path: '/v1/charges?payment_intent=pi_synthetic&limit=100', headers: {}, body: '' };
+    await syntheticBroker(m.ledger, exchange({ object: 'list', data: [{ object: 'charge', id: 'ch_new', livemode: false, payment_intent: 'pi_synthetic' }], has_more: false }), () => now)(listRequest);
+    expect(m.value().chargeIds).toEqual(['ch_new']);
+    await expect(syntheticBroker(memory(listGrant).ledger, exchange({ object: 'list', data: [{ object: 'charge', id: 'ch_other', livemode: false, payment_intent: 'pi_other' }], has_more: false }), () => now)(listRequest))
+      .rejects.toThrow('PROVIDER_REQUEST_UNCONFIRMED');
+  });
+  it('cannot reuse a create after completion persistence commits but reports failure', async () => {
+    const g = await bound(); let value: Grant = g, saves = 0;
+    const ledger = new SerialGrant({
+      load: async () => value,
+      save: async next => {
+        value = next;
+        if (++saves === 2) throw new Error('disk');
+      },
+    });
+    const send = vi.fn(exchange(response(g)));
+    await expect(syntheticBroker(ledger, send, () => now)(wire(g))).rejects.toThrow('JOURNAL_UNCONFIRMED');
+    expect(send).toHaveBeenCalledTimes(1);
+    const retry = syntheticBroker(new SerialGrant({ load: async () => value, save: async next => { value = next; } }), send, () => now);
+    await expect(retry(wire(g))).rejects.toThrow('CREATE_NOT_AUTHORIZED');
+    expect(send).toHaveBeenCalledTimes(1);
+  });
   it('durably reserves before dispatch and releases only a bound response', async () => {
     const g = await bound(), m = memory(g);
     const broker = syntheticBroker(m.ledger, async () => { expect(m.value()).toMatchObject({ creates: 1, pending: true }); return exchange(response(g))(); }, () => now);
@@ -142,6 +217,20 @@ describe('OFFLINE UNIT: immutable authority and synthetic transport', () => {
     expect(sameFile({ ino: 1, dev: 1, nlink: 1 }, { ino: 1, dev: 1, nlink: 1 })).toBe(true);
     for (const b of [{ ino: 0, dev: 1, nlink: 1 }, { ino: 2, dev: 1, nlink: 1 }, { ino: 1, dev: 1, nlink: 2 }]) expect(sameFile({ ino: 1, dev: 1, nlink: 1 }, b)).toBe(false);
   });
+  it.runIf(process.platform === 'win32')('creates protected journal files before writing and replaces them with a durable Windows rename', async () => {
+    const directory = await mkdtemp(resolve(tmpdir(), 'titchybook-journal-')), path = resolve(directory, 'grant.json');
+    try {
+      protectOwnerOnlyAcl(directory);
+      await writeFile(path, JSON.stringify(fresh()), { mode: 0o600 });
+      protectOwnerOnlyAcl(path);
+      const journal = await openPrivateJournal(path);
+      try {
+        const armed = armSyntheticGrant(fresh(), now);
+        await journal.store.save(armed);
+        expect(await journal.store.load()).toEqual(armed);
+      } finally { await journal.close(); }
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  }, 30_000);
 });
 
 describe('OFFLINE UNIT: TEST-TRUST / fixture storage', () => {
@@ -228,6 +317,34 @@ describe('OFFLINE UNIT: ingress, signed delivery and evidence boundaries', () =>
     expect((await boundary.replay(secret)).evidence).toBe('LOCAL AUTHENTIC-DELIVERY REPLAY');
     expect(m.value().deliveries).toBe(2); expect(() => boundary.replay(secret)).toThrow();
     await expect(boundary.accept(Buffer.from('{}'), signature, secret)).rejects.toThrow(); boundary.stop();
+  });
+  it('rejects a correctly signed delivery outside the timestamp tolerance', async () => {
+    const g = { ...await bound(), creates: 1, calls: 1, sessionId: 'cs_test_synthetic', stage: 'BOUND' as const }, m = memory(g);
+    const event = { id: 'evt_stale', type: 'checkout.session.completed', livemode: false, data: { object: response(g) } };
+    const bytes = Buffer.from(JSON.stringify(event)), secret = 'whsec_syntheticunitonly';
+    const signature = Stripe.webhooks.generateTestHeaderString({ payload: bytes.toString(), secret, timestamp: Math.floor(now / 1000) - 301 });
+    await expect(new SignedDeliveryBoundary(m.ledger, () => now).accept(bytes, signature, secret))
+      .rejects.toThrow('Timestamp outside the tolerance zone');
+    expect(m.value().deliveries).toBe(0);
+  });
+  it('retains and returns only the verified bytes when caller buffers mutate during save', async () => {
+    const g = { ...await bound(), creates: 1, calls: 1, sessionId: 'cs_test_synthetic', stage: 'BOUND' as const };
+    const event = { id: 'evt_immutable', type: 'checkout.session.completed', livemode: false, data: { object: response(g) } };
+    const bytes = Buffer.from(JSON.stringify(event)), supplied = Buffer.from(bytes), secret = 'whsec_syntheticunitonly';
+    const signature = Stripe.webhooks.generateTestHeaderString({ payload: bytes.toString(), secret, timestamp: Math.floor(now / 1000) });
+    let value: Grant = g;
+    const ledger = new SerialGrant({
+      load: async () => value,
+      save: async next => { value = next; supplied.fill(0); },
+    });
+    const boundary = new SignedDeliveryBoundary(ledger, () => now);
+    const accepted = await boundary.accept(supplied, signature, secret);
+    expect(accepted.bytes.equals(bytes)).toBe(true);
+    accepted.bytes.fill(0);
+    const replayed = await boundary.replay(secret);
+    expect(replayed.bytes.equals(bytes)).toBe(true);
+    expect(value.deliveries).toBe(2);
+    boundary.stop();
   });
   it('redacts private fields and refuses qualification without evidence', async () => {
     const g = await bound(), evidence = JSON.stringify(minimizedGrantEvidence(g));

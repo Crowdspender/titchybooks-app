@@ -91,6 +91,11 @@ vi.mock('@/lib/stripe', async original => {
       amount_captured: s.amount_total, amount_refunded: state.refunds.filter(r => r.status === 'succeeded').reduce((n, r) => n + r.amount, 0),
       paid: state.paid, captured: state.paid, status: 'succeeded', disputed: state.dispute !== null };
   };
+  // Canonical reads re-retrieve every listed refund, so remember the charge each
+  // refund was listed under and serve it back unchanged.
+  const refundCharges = new Map<string, string>();
+  const refund = (chargeId: string, record: { id: string; amount: number; status: string }) =>
+    ({ ...record, object: 'refund', charge: chargeId, payment_intent: chargeId.replace(/^ch_/, 'pi_'), currency: charge(chargeId).currency });
   return { ...actual,
     retrieveStripeAccountContext: async () => ({ accountId: 'acct_journey_fixture', livemode: false }),
     retrieveOrderCheckoutSession: async (id: string) => session(id),
@@ -124,8 +129,16 @@ vi.mock('@/lib/stripe', async original => {
       }; } },
       charges: { list: async ({ payment_intent }: { payment_intent: string }) => ({ data: [charge(payment_intent.replace(/^pi_/, 'ch_'))], has_more: false }),
         retrieve: async (id: string) => charge(id) },
-      refunds: { list: async ({ charge: id }: { charge: string }) => ({ data: state.refunds.map(r => ({ ...r,
-        object: 'refund', charge: id, payment_intent: id.replace(/^ch_/, 'pi_'), currency: charge(id).currency })), has_more: false }) },
+      refunds: { list: async ({ charge: id }: { charge: string }) => {
+          for (const record of state.refunds) refundCharges.set(record.id, id);
+          return { data: state.refunds.map(record => refund(id, record)), has_more: false };
+        },
+        retrieve: async (id: string) => {
+          const chargeId = refundCharges.get(id);
+          const record = state.refunds.find(candidate => candidate.id === id);
+          if (!chargeId || !record) throw new Error('Unknown synthetic provider refund');
+          return refund(chargeId, record);
+        } },
       disputes: { list: async ({ charge: id }: { charge: string }) => ({ data: state.dispute ? [{ id: 'dp_journey', object: 'dispute',
         charge: id, payment_intent: id.replace(/^ch_/, 'pi_'), currency: charge(id).currency,
         amount: charge(id).amount_captured, livemode: false, status: state.dispute }] : [], has_more: false }) },
