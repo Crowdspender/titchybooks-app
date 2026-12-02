@@ -12,6 +12,7 @@
  */
 
 import { layoutDesignText, designTextCapacity } from '@/lib/editor/design-text-layout';
+import { faceId, getDesignFont } from '@/lib/editor/design-fonts';
 import type { DesignText } from '@/lib/editor/design-fonts';
 
 export interface TextStyle {
@@ -96,6 +97,32 @@ export interface TextBlockMetrics {
   lineCount: number;
   height: number;
   maxLineWidth: number;
+}
+
+/**
+ * Conservative lower bound for the advance of non-whitespace glyphs. Line wraps
+ * can discard whitespace, and kerning/tracking can reduce advances, so neither
+ * is included. This is for cheap impossibility checks, never fit acceptance.
+ */
+export function measureTextAdvanceLowerBound(text: string, style: TextStyle): number {
+  const chars = Array.from(text).filter((char) => !/\s/.test(char));
+  if (chars.length === 0) return 0;
+  if (!style.typographyVersion) {
+    return measureStringWidth(chars.join(""), { ...style, letterSpacing: 0 });
+  }
+  const faces = getDesignFont(faceId({
+    fontFamily: style.fontFamily ?? 'Lora',
+    fontWeight: style.fontWeight,
+    italic: style.italic,
+  }));
+  let width = 0;
+  for (const char of chars) {
+    const font = faces.find((face) => face.charToGlyphIndex(char) !== 0);
+    if (!font) continue;
+    const glyph = font.charToGlyph(char);
+    width += (glyph.advanceWidth ?? font.unitsPerEm) * style.fontSize / font.unitsPerEm;
+  }
+  return width;
 }
 
 /** Measure a wrapped text block as it would be rendered into a box. */

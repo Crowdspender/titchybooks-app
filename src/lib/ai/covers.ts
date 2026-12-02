@@ -78,11 +78,35 @@ export function buildCoverElement(
   };
 }
 
-/** Read dimensions from a PNG IHDR without adding an image-processing dependency. */
+/** Validate PNG chunk structure and read dimensions without an image dependency. */
 export function parsePngDimensions(bytes: Buffer): { width: number; height: number } {
-  if (bytes.length < 24 || !bytes.subarray(0, 8).equals(PNG_SIGNATURE) || bytes.toString("ascii", 12, 16) !== "IHDR") {
-    throw new CoverImageError("The image provider returned an invalid PNG.", false);
+  const invalid = () => { throw new CoverImageError("The image provider returned an invalid PNG.", false); };
+  if (bytes.length < 45 || !bytes.subarray(0, 8).equals(PNG_SIGNATURE)) invalid();
+  let offset = 8;
+  let sawHeader = false;
+  let sawData = false;
+  let ended = false;
+  while (offset < bytes.length) {
+    if (offset + 12 > bytes.length) invalid();
+    const length = bytes.readUInt32BE(offset);
+    const type = bytes.toString("ascii", offset + 4, offset + 8);
+    const end = offset + 12 + length;
+    if (end > bytes.length || length > 0x7fffffff) invalid();
+    if (!sawHeader) {
+      if (type !== "IHDR" || length !== 13) invalid();
+      sawHeader = true;
+    } else if (type === "IHDR") invalid();
+    if (type === "IDAT") {
+      if (length === 0) invalid();
+      sawData = true;
+    } else if (sawData && type !== "IEND") invalid();
+    if (type === "IEND") {
+      if (length !== 0 || !sawData || end !== bytes.length) invalid();
+      ended = true;
+    }
+    offset = end;
   }
+  if (!sawHeader || !sawData || !ended) invalid();
   const width = bytes.readUInt32BE(16);
   const height = bytes.readUInt32BE(20);
   if (width <= 0 || height <= 0) throw new CoverImageError("The image provider returned invalid dimensions.", false);

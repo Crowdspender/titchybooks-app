@@ -126,20 +126,27 @@ export default function AiCreatePage() {
   useEffect(() => {
     let cancelled = false;
     async function load() {
-      try {
-        const [templateRes, booksRes] = await Promise.all([
-          fetch("/api/templates/public?ai=1"),
-          fetch("/api/ai/books", { cache: "no-store" }),
-        ]);
-        const data = await templateRes.json();
-        if (!cancelled) setTemplates(data.templates || []);
-        if (booksRes.ok) {
-          const account = await booksRes.json();
-          if (!cancelled) setPremiumCovers(account.premiumCovers === true);
+      const loadTemplates = async () => {
+        try {
+          const templateRes = await fetch("/api/templates/public?ai=1");
+          const data = await templateRes.json();
+          if (!cancelled) setTemplates(data.templates || []);
+        } catch {
+          // Optional selector; keep the form usable when it cannot load.
         }
-      } catch {
-        // Optional selector; ignore load failures.
-      }
+      };
+      const loadCoverEligibility = async () => {
+        try {
+          const booksRes = await fetch("/api/ai/books", { cache: "no-store" });
+          if (booksRes.ok) {
+            const account = await booksRes.json();
+            if (!cancelled) setPremiumCovers(account.premiumCovers === true);
+          }
+        } catch {
+          // Cover eligibility is optional and independent of the selector.
+        }
+      };
+      await Promise.all([loadTemplates(), loadCoverEligibility()]);
     }
     void load();
     return () => {
@@ -439,14 +446,6 @@ export default function AiCreatePage() {
             {job?.phase.message ?? "Starting up..."}
           </p>
 
-          {job?.coverArt?.skipped && (
-            <p className="mt-3 rounded-md border px-3 py-2 text-xs" style={{ borderColor: "var(--color-border)", color: "var(--color-text-subtle)" }}>
-              {job.coverArt.skipped.front || job.coverArt.skipped.back
-                ? "A requested cover image could not be generated, so that cover uses the default design. Your book can still be completed."
-                : null}
-            </p>
-          )}
-
           <ol className="mt-5 space-y-3">
             {STAGES.map((stage, index) => {
               const done = currentStageIdx > index;
@@ -673,6 +672,12 @@ export default function AiCreatePage() {
             </Link>
           </div>
         </div>
+      )}
+
+      {job?.coverArt?.skipped && (job.coverArt.skipped.front || job.coverArt.skipped.back) && phase !== "form" && (
+        <p className="mt-3 rounded-md border px-3 py-2 text-xs" style={{ borderColor: "var(--color-border)", color: "var(--color-text-subtle)" }}>
+          A requested cover image could not be generated, so that cover uses the default design. Your book can still be completed.
+        </p>
       )}
     </div>
   );

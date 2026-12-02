@@ -2,7 +2,7 @@ import { PAGE_LABELS, type PageLabel } from "@/lib/constants";
 import type { EditorElement } from "@/lib/editor/schema";
 import { EDITOR_PAGE_HEIGHT_PX } from "@/lib/editor/constants";
 import { loadServerDesignFonts } from "@/lib/pdf/design-fonts-server";
-import { maxCharsForBox, measureTextBlock, type TextStyle } from "@/lib/pdf/text-layout";
+import { maxCharsForBox, measureTextAdvanceLowerBound, measureTextBlock, type TextStyle } from "@/lib/pdf/text-layout";
 import type { PlanIssue } from "./composer";
 import type { AiTemplateManifest, AiTemplateSlot, PinnedTemplate } from "./template-contract";
 
@@ -361,19 +361,13 @@ export function condenseTextToCharBudget(text: string, maxChars: number, minChar
 
 /**
  * Deterministic last-resort fit of a raw section to its MEASURED frame window
- * (capacity - lineStep, capacity]. Unlike the character-budget condenser, this
- * handles discrete-unit content (one vocabulary item or step per line): each
- * paragraph costs lineStep + paragraphGap, so whole-paragraph removal steps
- * over the window and can never land inside it. When removal undershoots, the
- * pre-removal text is restored and adjacent paragraphs are joined with a
- * space - every word preserved, one paragraph gap shaved per join - until the
- * block lands inside the window. Whole-paragraph steps are too coarse for
- * narrative prose (one paragraph is many lines), so a sentence-granularity
- * pass over the full text follows the joins; a word-boundary cut is the final
- * fallback only when neither reaches it. The paginator still decides
- * acceptance; this only guarantees the repair loop converges for structurally
- * complex prompts instead of oscillating expand/condense until the budget runs
- * out, without mangling simple narratives into underfull pages.
+ * (capacity - lineStep, capacity]. Adjacent paragraph joins are tried before
+ * deletion so short facts can be preserved losslessly. Whole-paragraph removal
+ * remains the fallback for discrete-unit content whose line-plus-gap steps skip
+ * the window; one-line lists use measured line counts to avoid remeasuring every
+ * candidate deletion. A sentence-granularity pass follows for narrative prose,
+ * with a word-boundary cut only when neither reaches the window. The paginator
+ * still decides acceptance; this only guarantees the repair loop converges.
  */
 export function condenseSectionToFrame(text: string, slot: AiTemplateSlot): string {
   const normalized = text.trim().replace(/\r\n?/g, "\n");
@@ -385,7 +379,8 @@ export function condenseSectionToFrame(text: string, slot: AiTemplateSlot): stri
     paragraphs.length === 0 ? 0 : measureTextBlock(paragraphs.join("\n"), slot.box.width, style).height;
   const inWindow = (height: number) => height <= capacity + HEIGHT_EPS && height + lineStep > capacity + HEIGHT_EPS;
   let paragraphs = normalized.split("\n").map((paragraph) => paragraph.trim()).filter(Boolean);
-  if (heightOf(paragraphs) <= capacity + HEIGHT_EPS) return paragraphs.join("\n");
+  const initial = paragraphs.length ? measureTextBlock(paragraphs.join("\n"), slot.box.width, style) : null;
+  if ((initial?.height ?? 0) <= capacity + HEIGHT_EPS) return paragraphs.join("\n");
 
   /** Longest word-boundary prefix of the text (any paragraph count) that fits the frame. */
   const trimToFrame = (source: string): string => {
@@ -401,10 +396,72 @@ export function condenseSectionToFrame(text: string, slot: AiTemplateSlot): stri
     return (cut > 0 ? slice.slice(0, cut) : slice).trimEnd();
   };
 
+  // A nonempty paragraph contributes at least one line, so equal totals prove
+  // every paragraph is a single line without measuring each one separately.
+  const listLike = paragraphs.length > 1 && initial?.lineCount === paragraphs.length;
+
+  // Join before deleting anything. Small inputs can search every adjacent join;
+  // large lists use deterministic prefix/suffix searches so hundreds of short
+  // paragraphs do not trigger cubic candidate remeasurement.
+  const joinToFit = (source: string[]): string[] | null => {
+    if (source.length <= 1) return null;
+    if (source.length <= 32) {
+      let merged = [...source];
+      while (heightOf(merged) > capacity + HEIGHT_EPS) {
+        let best: { next: string[]; drop: number } | null = null;
+        for (let index = 0; index + 1 < merged.length; index++) {
+          const next = [...merged.slice(0, index), `${merged[index]} ${merged[index + 1]}`, ...merged.slice(index + 2)];
+          const drop = heightOf(merged) - heightOf(next);
+          if (drop > HEIGHT_EPS && (!best || drop < best.drop)) best = { next, drop };
+        }
+        if (!best) break;
+        merged = best.next;
+      }
+      return heightOf(merged) <= capacity + HEIGHT_EPS ? merged : null;
+    }
+    if (listLike && gapPx > HEIGHT_EPS) {
+      const joinedText = source.join(" ");
+      const minimumLines = Math.ceil(measureTextAdvanceLowerBound(joinedText, style) / slot.box.width);
+      // Even the most aggressive lossless join must fit before searching for a
+      // partial join. Reject impossible sources with a linear advance bound so
+      // hundreds of unchanged paragraphs are not repeatedly laid out.
+      if (minimumLines * lineStep > capacity + HEIGHT_EPS || heightOf([joinedText]) > capacity + HEIGHT_EPS) return null;
+    }
+    const prefix = (joins: number) => [source.slice(0, joins + 1).join(" "), ...source.slice(joins + 1)];
+    const suffix = (joins: number) => [...source.slice(0, source.length - joins - 1), source.slice(source.length - joins - 1).join(" ")];
+    for (const candidate of [prefix, suffix]) {
+      let low = 0, high = source.length - 1, best = -1;
+      while (low <= high) {
+        const middle = Math.floor((low + high) / 2);
+        if (heightOf(candidate(middle)) <= capacity + HEIGHT_EPS) { best = middle; high = middle - 1; }
+        else low = middle + 1;
+      }
+      if (best >= 0) return candidate(best);
+    }
+    return null;
+  };
+  const joined = joinToFit(paragraphs);
+  if (joined && inWindow(heightOf(joined))) return joined.join("\n");
+
+  if (listLike) {
+    // Every paragraph is one line, so each removal drops exactly one line and
+    // one inter-paragraph gap. The old loop measured every candidate; this is
+    // the same deterministic first-paragraph choice without the repeated work.
+    let total = heightOf(paragraphs);
+    while (paragraphs.length > 1 && total > capacity + HEIGHT_EPS) {
+      paragraphs = paragraphs.slice(1);
+      total -= lineStep + gapPx;
+    }
+    const height = heightOf(paragraphs);
+    if (height > capacity + HEIGHT_EPS) return trimToFrame(paragraphs[0] ?? normalized);
+    if (inWindow(height)) return paragraphs.join("\n");
+    const trimmed = trimToFrame(normalized);
+    return heightOf([trimmed]) > height ? trimmed : paragraphs.join("\n");
+  }
+
   // Remove the shortest whole paragraph that clears the excess, mirroring the
   // sentence-level condenser so the result lands as close to the cap as whole
-  // units allow. Keep the pre-removal state for the join pass below.
-  let beforeRemoval: string[] | null = null;
+  // units allow.
   while (paragraphs.length > 1 && heightOf(paragraphs) > capacity + HEIGHT_EPS) {
     const total = heightOf(paragraphs);
     const excess = total - capacity;
@@ -417,36 +474,11 @@ export function condenseSectionToFrame(text: string, slot: AiTemplateSlot): stri
     }
     const pick = shortestSufficient ?? largest;
     if (!pick) break;
-    beforeRemoval = paragraphs;
     paragraphs = paragraphs.filter((_, i) => i !== pick.index);
   }
-  let height = heightOf(paragraphs);
+  const height = heightOf(paragraphs);
   if (height > capacity + HEIGHT_EPS) return trimToFrame(paragraphs[0] ?? normalized);
   if (inWindow(height)) return paragraphs.join("\n");
-
-  // Whole-unit removal undershot the window: restore the over-cap state and
-  // shave paragraph gaps instead of words. Each join removes one gap (and
-  // possibly a wrapped line), the smallest steps available, so the block can
-  // land inside the window that whole-item steps skipped over.
-  if (beforeRemoval && gapPx > HEIGHT_EPS) {
-    let merged = [...beforeRemoval];
-    while (heightOf(merged) > capacity + HEIGHT_EPS) {
-      let best: { next: string[]; drop: number } | null = null;
-      for (let index = 0; index + 1 < merged.length; index++) {
-        const next = [...merged.slice(0, index), `${merged[index]} ${merged[index + 1]}`, ...merged.slice(index + 2)];
-        const drop = heightOf(merged) - heightOf(next);
-        if (drop > HEIGHT_EPS && (!best || drop < best.drop)) best = { next, drop };
-      }
-      if (!best) break;
-      merged = best.next;
-    }
-    const mergedHeight = heightOf(merged);
-    if (inWindow(mergedHeight)) return merged.join("\n");
-    if (mergedHeight <= capacity + HEIGHT_EPS && mergedHeight > height) {
-      paragraphs = merged;
-      height = mergedHeight;
-    }
-  }
   // Whole-paragraph steps are too coarse for narrative prose: removing one
   // long paragraph undershoots the window by hundreds of pixels and the few
   // available joins cannot recover. Retry from the FULL text at sentence
