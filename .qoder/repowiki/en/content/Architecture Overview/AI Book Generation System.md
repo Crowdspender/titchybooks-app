@@ -30,12 +30,10 @@
 
 ## Update Summary
 **Changes Made**
-- Enhanced with structured section handling for improved list-like content processing
-- Improved page-fit repair convergence with new condenseSectionToFrame algorithm
-- Upgraded prompts to v9-structured-sections version with enhanced guidance
-- Enhanced flow measurement with listLike detection for better repair targeting
-- Added comprehensive telemetry logging for repair loop behavior and convergence tracking
-- Improved deterministic text condensation capabilities with sentence-level precision
+- Enhanced text condensation algorithm in condenseSectionToFrame function now uses sentence-granularity height-guided processing instead of paragraph-level condensation
+- Resolved pagination issues where narrative prose was being improperly condensed, causing half-empty pages that exhausted repair budgets
+- New approach measures actual rendered height against target frame capacity and intelligently removes shortest sufficient sentences while preserving list formatting through fallback mechanisms
+- Improved convergence guarantees for both discrete-unit content (vocabulary lists) and narrative prose sections
 
 ## Table of Contents
 1. [Introduction](#introduction)
@@ -92,8 +90,8 @@ Dashboard --> CancelAPI
 - [book status route.ts:1-36](file://src/app/api/ai/books/[id]/route.ts#L1-L36)
 - [cancel route.ts:1-42](file://src/app/api/ai/books/[id]/cancel/route.ts#L1-L42)
 - [ai-book-job.ts:1-519](file://src/lib/ai/ai-book-job.ts#L1-L519)
-- [pipeline.ts:1-964](file://src/lib/ai/pipeline.ts#L1-L964)
-- [flow.ts:1-562](file://src/lib/ai/flow.ts#L1-L562)
+- [pipeline.ts:1-1004](file://src/lib/ai/pipeline.ts#L1-L1004)
+- [flow.ts:1-725](file://src/lib/ai/flow.ts#L1-L725)
 - [ai-create page.tsx:1-386](file://src/app/(protected)/create/ai/page.tsx#L1-L386)
 - [AiBookJobs.tsx:1-243](file://src/components/dashboard/AiBookJobs.tsx#L1-L243)
 
@@ -116,7 +114,7 @@ Dashboard --> CancelAPI
 - **New**: Separate failure and repair budgets with independent budget tracking.
 - **New**: Resumable per-stage output processing with stageOutput persistence.
 - **Updated**: Enhanced page-fit convergence logic with deterministic text condensation and improved flow repair targeting.
-- **Updated**: New structured section handling with improved list-like content processing and condenseSectionToFrame algorithm.
+- **Updated**: New structured section handling with improved list-like content processing and condenseSectionToFrame algorithm using sentence-granularity height-guided processing.
 - **Updated**: Comprehensive telemetry logging for repair loop behavior and convergence tracking.
 
 Key responsibilities by file:
@@ -142,14 +140,14 @@ Key responsibilities by file:
 **Section sources**
 - [ai-book-job.ts:1-519](file://src/lib/ai/ai-book-job.ts#L1-L519)
 - [job-status.ts:1-170](file://src/lib/ai/job-status.ts#L1-L170)
-- [pipeline.ts:1-964](file://src/lib/ai/pipeline.ts#L1-L964)
+- [pipeline.ts:1-1004](file://src/lib/ai/pipeline.ts#L1-L1004)
 - [content-plan.ts:1-30](file://src/lib/ai/content-plan.ts#L1-L30)
 - [composer.ts:1-68](file://src/lib/ai/composer.ts#L1-L68)
 - [qa.ts:1-589](file://src/lib/ai/qa.ts#L1-L589)
 - [book-contract.ts:1-164](file://src/lib/ai/book-contract.ts#L1-L164)
 - [book-prompts.ts:1-188](file://src/lib/ai/book-prompts.ts#L1-L188)
 - [template-readiness.ts:1-58](file://src/lib/ai/template-readiness.ts#L1-L58)
-- [flow.ts:1-562](file://src/lib/ai/flow.ts#L1-L562)
+- [flow.ts:1-725](file://src/lib/ai/flow.ts#L1-L725)
 - [render-job.ts:1-141](file://src/lib/pdf/render-job.ts#L1-L141)
 - [ai-book-worker.ts:1-34](file://src/workers/ai-book-worker.ts#L1-L34)
 - [render-worker.ts:1-33](file://src/workers/render-worker.ts#L1-L33)
@@ -206,22 +204,22 @@ end
 - [book status route.ts:1-36](file://src/app/api/ai/books/[id]/route.ts#L1-L36)
 - [cancel route.ts:1-42](file://src/app/api/ai/books/[id]/cancel/route.ts#L1-L42)
 - [ai-book-job.ts:1-519](file://src/lib/ai/ai-book-job.ts#L1-L519)
-- [pipeline.ts:1-964](file://src/lib/ai/pipeline.ts#L1-L964)
-- [flow.ts:1-562](file://src/lib/ai/flow.ts#L1-L562)
+- [pipeline.ts:1-1004](file://src/lib/ai/pipeline.ts#L1-L1004)
+- [flow.ts:1-725](file://src/lib/ai/flow.ts#L1-L725)
 - [ai-create page.tsx:61-105](file://src/app/(protected)/create/ai/page.tsx#L61-L105)
 - [AiBookJobs.tsx:75-93](file://src/components/dashboard/AiBookJobs.tsx#L75-L93)
 
 ## Detailed Component Analysis
 
-### Enhanced Page-Fit Convergence Logic with Structured Section Handling
-**Updated** The flow pagination system now includes enhanced convergence logic with structured section handling for better page fitting:
+### Enhanced Page-Fit Convergence Logic with Sentence-Granularity Height-Guided Processing
+**Updated** The flow pagination system now includes enhanced convergence logic with sentence-granularity height-guided processing for better page fitting:
 - Deterministic last-resort condensation removes shortest sentences that clear excess while preserving reading order.
 - Improved repair target calculation measures raw sections independently to guide balanced repairs.
 - Text condensation at sentence boundaries ensures the repair loop converges instead of exhausting repair budgets.
 - Word-boundary fallback when whole sentences undershoot minimum character requirements.
 - Enhanced flow repair targets provide precise min/max character ranges for each section.
-- **New**: Structured section handling with improved list-like content processing that detects vocabulary lists, steps, and items.
-- **New**: condenseSectionToFrame algorithm handles discrete-unit content where whole-item removal cannot land inside fill windows.
+- **Updated**: condenseSectionToFrame algorithm now uses sentence-granularity height-guided processing instead of paragraph-level condensation, resolving pagination issues where narrative prose was being improperly condensed.
+- **Updated**: The new approach measures actual rendered height against target frame capacity and intelligently removes shortest sufficient sentences while preserving list formatting through fallback mechanisms.
 
 ```mermaid
 flowchart TD
@@ -231,7 +229,7 @@ Analyze --> |Overflow| Condense["Condense overlong sections<br/>at sentence boun
 Analyze --> |Underfull| Expand["Expand short sections<br/>toward capacity"]
 Analyze --> |Balanced| Accept["Accept current layout"]
 Condense --> ListDetection{"List-like content?"}
-ListDetection --> |Yes| FrameCondense["Use condenseSectionToFrame<br/>for discrete units"]
+ListDetection --> |Yes| FrameCondense["Use condenseSectionToFrame<br/>with sentence-granularity height-guided processing"]
 ListDetection --> |No| SentenceCheck{"Whole sentences fit?"}
 SentenceCheck --> |Yes| KeepSentences["Keep complete sentences"]
 SentenceCheck --> |No| WordFallback["Fall back to word-boundary cut"]
@@ -243,54 +241,23 @@ TargetCalc --> Validate
 Validate --> Result["Return repair targets"]
 ```
 
-**Updated** Enhanced with structured section handling, improved repair targeting, and better convergence guarantees
+**Updated** Enhanced with sentence-granularity height-guided processing in condenseSectionToFrame, improved repair targeting, and better convergence guarantees for both narrative prose and discrete-unit content
 
 **Diagram sources**
-- [flow.ts:291-336](file://src/lib/ai/flow.ts#L291-L336)
-- [flow.ts:236-284](file://src/lib/ai/flow.ts#L236-L284)
-- [flow.ts:375-451](file://src/lib/ai/flow.ts#L375-L451)
+- [flow.ts:378-499](file://src/lib/ai/flow.ts#L378-L499)
+- [flow.ts:243-295](file://src/lib/ai/flow.ts#L243-L295)
+- [flow.ts:326-360](file://src/lib/ai/flow.ts#L326-L360)
 
 **Section sources**
-- [flow.ts:1-677](file://src/lib/ai/flow.ts#L1-L677)
+- [flow.ts:1-725](file://src/lib/ai/flow.ts#L1-L725)
 
-### New Deterministic Text Condensation Capabilities
-**New** The `condenseTextToCharBudget` function provides deterministic text condensation:
-- Removes shortest sentences that clear excess while maintaining reading order.
-- Preserves complete sentences when they land inside the fill window.
-- Falls back to word-boundary cuts when whole sentences undershoot minimum requirements.
-- Never returns empty sections and maintains proper paragraph structure.
-- Integrates with the repair loop to ensure convergence without exhausting budgets.
-
-```mermaid
-flowchart TD
-Input["Text + maxChars + minChars"] --> Normalize["Normalize whitespace"]
-Normalize --> Check{"Length <= maxChars?"}
-Check --> |Yes| ReturnOriginal["Return original text"]
-Check --> |No| SplitSentences["Split into paragraphs and sentences"]
-SplitSentences --> FindShortest["Find shortest sufficient sentence"]
-FindShortest --> Remove["Remove sentence"]
-Remove --> Recheck{"Still over budget?"}
-Recheck --> |Yes| FindShortest
-Recheck --> |No| WindowCheck{"Within min/max window?"}
-WindowCheck --> |Yes| ReturnCondensed["Return condensed text"]
-WindowCheck --> |No| WordFallback["Fall back to word-boundary cut"]
-WordFallback --> ReturnCondensed
-```
-
-**New** Added deterministic text condensation with sentence-level precision
-
-**Diagram sources**
-- [flow.ts:291-336](file://src/lib/ai/flow.ts#L291-L336)
-
-**Section sources**
-- [flow.ts:291-336](file://src/lib/ai/flow.ts#L291-L336)
-
-### New condenseSectionToFrame Algorithm for Discrete Units
-**New** The `condenseSectionToFrame` algorithm handles structurally complex content where whole-item removal cannot land inside fill windows:
+### Enhanced condenseSectionToFrame Algorithm with Sentence-Granularity Height-Guided Processing
+**Updated** The `condenseSectionToFrame` algorithm now handles structurally complex content with sentence-granularity height-guided processing:
 - Handles discrete-unit content (one vocabulary item or step per line) where each paragraph costs lineStep + paragraphGap.
 - Removes shortest whole paragraphs that clear excess, mirroring sentence-level condenser behavior.
 - Restores pre-removal state and shaves paragraph gaps instead of words when removal undershoots.
 - Uses binary search for frame-finding and preserves all words while removing paragraph gaps.
+- **Updated**: Now includes a sentence-granularity pass over the full text driven by measured height rather than characters, which prevents narrative prose from being improperly condensed into half-empty pages.
 - Returns closest fitting text when joins cannot reach the window, letting paginator report gaps for expansion.
 
 ```mermaid
@@ -302,17 +269,20 @@ Check --> |No| RemoveParagraphs["Remove shortest paragraphs<br/>that clear exces
 RemoveParagraphs --> JoinPass["Join adjacent paragraphs<br/>to shave gaps"]
 JoinPass --> WindowCheck{"In fill window?"}
 WindowCheck --> |Yes| ReturnMerged["Return merged text"]
-WindowCheck --> |No| TrimFrame["Trim to frame boundary"]
+WindowCheck --> |No| SentencePass["Sentence-granularity height-guided processing<br/>measures actual rendered height"]
+SentencePass --> SentenceWindowCheck{"Within fill window?"}
+SentenceWindowCheck --> |Yes| ReturnSentence["Return sentence-condensed text"]
+SentenceWindowCheck --> |No| TrimFrame["Trim to frame boundary"]
 TrimFrame --> ReturnTrimmed["Return trimmed text"]
 ```
 
-**New** Added discrete-unit condensation for list-like content
+**Updated** Enhanced with sentence-granularity height-guided processing that resolves pagination issues for narrative prose while preserving list formatting
 
 **Diagram sources**
-- [flow.ts:375-451](file://src/lib/ai/flow.ts#L375-L451)
+- [flow.ts:378-499](file://src/lib/ai/flow.ts#L378-L499)
 
 **Section sources**
-- [flow.ts:375-451](file://src/lib/ai/flow.ts#L375-L451)
+- [flow.ts:378-499](file://src/lib/ai/flow.ts#L378-L499)
 
 ### Enhanced Flow Measurement with listLike Detection
 **Updated** Flow measurement now includes sophisticated list-like detection:
@@ -425,11 +395,11 @@ Validation --> |Fail| Refine["Refine targets and retry"]
 
 **Diagram sources**
 - [book-prompts.ts:154-182](file://src/lib/ai/book-prompts.ts#L154-L182)
-- [flow.ts:236-284](file://src/lib/ai/flow.ts#L236-L284)
+- [flow.ts:243-295](file://src/lib/ai/flow.ts#L243-L295)
 
 **Section sources**
 - [book-prompts.ts:1-191](file://src/lib/ai/book-prompts.ts#L1-L191)
-- [flow.ts:236-284](file://src/lib/ai/flow.ts#L236-L284)
+- [flow.ts:243-295](file://src/lib/ai/flow.ts#L243-L295)
 
 ### Enhanced Lease Management and Error Handling
 The job lifecycle ensures safe concurrent execution across multiple workers with enhanced lease fencing:
@@ -467,7 +437,7 @@ CancelCheck --> |No| Done["Job completed"]
 
 **Diagram sources**
 - [ai-book-job.ts:33-519](file://src/lib/ai/ai-book-job.ts#L33-L519)
-- [pipeline.ts:317-964](file://src/lib/ai/pipeline.ts#L317-L964)
+- [pipeline.ts:317-1004](file://src/lib/ai/pipeline.ts#L317-L1004)
 
 **Section sources**
 - [ai-book-job.ts:1-519](file://src/lib/ai/ai-book-job.ts#L1-L519)
@@ -500,10 +470,10 @@ CancelCheck --> |No| Terminal["Terminal failure"]
 
 **Diagram sources**
 - [pipeline.ts:50-56](file://src/lib/ai/pipeline.ts#L50-L56)
-- [pipeline.ts:179-964](file://src/lib/ai/pipeline.ts#L179-L964)
+- [pipeline.ts:179-1004](file://src/lib/ai/pipeline.ts#L179-L1004)
 
 **Section sources**
-- [pipeline.ts:1-964](file://src/lib/ai/pipeline.ts#L1-L964)
+- [pipeline.ts:1-1004](file://src/lib/ai/pipeline.ts#L1-L1004)
 
 ### Enhanced UI with Worker Status Tracking
 The AI book creation UI now provides enhanced status tracking with worker state awareness:
@@ -941,15 +911,15 @@ JobStatus --> Dashboard
 DBModel["schema.prisma"] --> All["All components"]
 ```
 
-**Updated** Added dependencies for cancellation system, job status handling, dashboard UI, CI/CD workflows, and enhanced flow pagination
+**Updated** Added dependencies for cancellation system, job status handling, dashboard UI, CI/CD workflows, and enhanced flow pagination with sentence-granularity height-guided processing
 
 **Diagram sources**
 - [books route.ts:1-53](file://src/app/api/ai/books/route.ts#L1-L53)
 - [book status route.ts:1-36](file://src/app/api/ai/books/[id]/route.ts#L1-L36)
 - [cancel route.ts:1-42](file://src/app/api/ai/books/[id]/cancel/route.ts#L1-L42)
 - [ai-book-worker.ts:1-34](file://src/workers/ai-book-worker.ts#L1-L34)
-- [pipeline.ts:1-964](file://src/lib/ai/pipeline.ts#L1-L964)
-- [flow.ts:1-677](file://src/lib/ai/flow.ts#L1-L677)
+- [pipeline.ts:1-1004](file://src/lib/ai/pipeline.ts#L1-L1004)
+- [flow.ts:1-725](file://src/lib/ai/flow.ts#L1-L725)
 - [composer.ts:1-68](file://src/lib/ai/composer.ts#L1-L68)
 - [content-plan.ts:1-30](file://src/lib/ai/content-plan.ts#L1-L30)
 - [qa.ts:1-589](file://src/lib/ai/qa.ts#L1-L589)
@@ -980,10 +950,10 @@ DBModel["schema.prisma"] --> All["All components"]
 - **New**: Atomic cancellation operations prevent race conditions between cancellation and job completion.
 - **New**: Two-step confirmation workflow reduces accidental cancellations and improves user experience.
 - **New**: Hardened CI/CD workflows with bounded execution times and comprehensive error handling.
-- **Updated**: Enhanced page-fit convergence logic reduces unnecessary repairs through deterministic condensation.
+- **Updated**: Enhanced page-fit convergence logic reduces unnecessary repairs through deterministic condensation with sentence-granularity height-guided processing.
 - **Updated**: Improved content moderation filtering reduces false positives and unnecessary rejections.
 - **Updated**: Refined prompt system with measured repair targets improves AI accuracy and reduces iteration cycles.
-- **Updated**: New condenseSectionToFrame algorithm improves convergence for list-like content by handling discrete units.
+- **Updated**: New condenseSectionToFrame algorithm with sentence-granularity height-guided processing improves convergence for both narrative prose and discrete-unit content by measuring actual rendered height against target frame capacity.
 - **Updated**: Comprehensive telemetry logging enables better diagnosis of repair loop behavior without job replay.
 - **Updated**: Enhanced flow measurement with listLike detection prevents oscillating expand/condense cycles.
 
@@ -1009,6 +979,7 @@ Common issues and diagnostics:
 - **New**: Repair loop stalls can be diagnosed using ai-book-flow-repair telemetry logs showing which pages remain over/under full.
 - **New**: List-like content issues may require checking listLike flags in repair targets and ensuring prose conversion guidance.
 - **New**: condenseSectionToFrame failures indicate discrete-unit content that cannot be resolved through simple paragraph removal.
+- **Updated**: Narrative prose condensation issues are now resolved with sentence-granularity height-guided processing that prevents half-empty pages from exhausting repair budgets.
 
 Operational tips:
 - Monitor worker logs for claimed and finished events.
@@ -1026,18 +997,19 @@ Operational tips:
 - **New**: Analyze ai-book-flow-repair telemetry logs to diagnose stalled repair loops and convergence issues.
 - **New**: Check listLike flags in repair targets to identify sections requiring prose conversion instead of line manipulation.
 - **New**: Monitor condenseSectionToFrame usage for discrete-unit content that requires special handling.
+- **Updated**: The sentence-granularity height-guided processing in condenseSectionToFrame now provides better convergence for narrative prose, preventing the improper condensation that previously caused half-empty pages.
 
 **Section sources**
 - [ai-book-job.ts:27-519](file://src/lib/ai/ai-book-job.ts#L27-L519)
-- [pipeline.ts:357-964](file://src/lib/ai/pipeline.ts#L357-L964)
+- [pipeline.ts:357-1004](file://src/lib/ai/pipeline.ts#L357-L1004)
 - [qa.ts:22-25](file://src/lib/ai/qa.ts#L22-L25)
 - [ai-book-worker.ts:18-33](file://src/workers/ai-book-worker.ts#L18-L33)
 - [render-worker.ts:17-32](file://src/workers/render-worker.ts#L17-L32)
 - [ai-create page.tsx:68-76](file://src/app/(protected)/create/ai/page.tsx#L68-L76)
 - [cancel route.ts:29-41](file://src/app/api/ai/books/[id]/cancel/route.ts#L29-L41)
 - [drain.yml:32-78](file://.github/workflows/drain.yml#L32-L78)
-- [flow.ts:291-336](file://src/lib/ai/flow.ts#L291-L336)
-- [flow.ts:375-451](file://src/lib/ai/flow.ts#L375-L451)
+- [flow.ts:378-499](file://src/lib/ai/flow.ts#L378-L499)
+- [flow.ts:243-295](file://src/lib/ai/flow.ts#L243-L295)
 - [qa.ts:164-211](file://src/lib/ai/qa.ts#L164-L211)
 - [book-prompts.ts:154-182](file://src/lib/ai/book-prompts.ts#L154-L182)
 - [pipeline.ts:578-596](file://src/lib/ai/pipeline.ts#L578-L596)
@@ -1049,4 +1021,4 @@ The AI book generation system combines robust job leasing with enhanced transact
 
 **Updated** The latest improvements include enhanced page-fit convergence logic with deterministic text condensation capabilities via the `condenseTextToCharBudget` function, improved content moderation filtering that reduces false positives for factual content by excluding non-graphic violence flags, and a refined prompt system that provides better server limit communication through measured repair targets. These enhancements significantly improve the reliability and efficiency of the AI book generation pipeline while maintaining backward compatibility and preserving the system's core architectural principles.
 
-**Updated** The most recent additions include structured section handling with improved list-like content processing, the new `condenseSectionToFrame` algorithm for discrete-unit content, upgraded prompts to v9-structured-sections version, enhanced flow measurement with listLike detection, and comprehensive telemetry logging for repair loop behavior. These features provide better convergence guarantees, improved handling of vocabulary lists and step-by-step content, enhanced diagnostic capabilities, and more precise repair targeting for complex content structures.
+**Updated** The most recent additions include structured section handling with improved list-like content processing, the new `condenseSectionToFrame` algorithm with sentence-granularity height-guided processing that resolves pagination issues where narrative prose was being improperly condensed, upgraded prompts to v9-structured-sections version, enhanced flow measurement with listLike detection, and comprehensive telemetry logging for repair loop behavior. These features provide better convergence guarantees, improved handling of vocabulary lists and step-by-step content, enhanced diagnostic capabilities, more precise repair targeting for complex content structures, and prevent half-empty pages from exhausting repair budgets through intelligent sentence-level condensation that measures actual rendered height against target frame capacity.
