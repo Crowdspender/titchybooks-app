@@ -301,9 +301,12 @@ it("terminates the worker and clears the busy state when setup fails", () => {
   const postMessage = vi.fn(() => {
     throw new Error("worker rejected input");
   });
-  vi.stubGlobal("Worker", class extends FakeWorker {
-    postMessage = postMessage;
-  });
+  vi.stubGlobal(
+    "Worker",
+    class extends FakeWorker {
+      postMessage = postMessage;
+    },
+  );
   fireEvent.click(button("Calculate custom basket"));
   expect(postMessage).toHaveBeenCalledTimes(1);
   expect(FakeWorker.instances[0].terminate).toHaveBeenCalledTimes(1);

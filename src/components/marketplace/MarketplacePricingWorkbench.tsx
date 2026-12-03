@@ -258,7 +258,7 @@ export function MarketplacePricingWorkbench(
                 billingCountry: "GB",
                 shippingCountry: "GB",
                 postcode,
-              })
+              }),
             )
             : [],
           acknowledgeWarnings: warnings,
@@ -456,7 +456,9 @@ export function MarketplacePricingWorkbench(
                       setReviewedFormats((current) =>
                         e.target.checked
                           ? [...current, format]
-                          : current.filter((value) => value !== format)
+                          : current.filter((value) =>
+                            value !== format
+                          )
                       )}
                   />
                   {format === "DIGITAL"

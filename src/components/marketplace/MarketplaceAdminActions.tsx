@@ -35,7 +35,9 @@ export function MarketplaceAdminForm(
     if (lock.current || !confirmed) return;
     if (confirmedDefaults.current !== JSON.stringify(defaults)) {
       setConfirmed(false);
-      setMessage("The current state changed. Reload and review it before authorizing this action.");
+      setMessage(
+        "The current state changed. Reload and review it before authorizing this action.",
+      );
       setReloadRequired(true);
       return;
     }
@@ -145,7 +147,9 @@ export function MarketplaceAdminForm(
             checked={confirmed}
             onChange={(event) => {
               event.stopPropagation();
-              confirmedDefaults.current = event.target.checked ? JSON.stringify(defaults) : null;
+              confirmedDefaults.current = event.target.checked
+                ? JSON.stringify(defaults)
+                : null;
               setConfirmed(event.target.checked);
             }}
           />I have checked the details and authorize this recorded action.

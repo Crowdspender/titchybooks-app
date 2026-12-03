@@ -317,7 +317,11 @@ export default function OrderModeration() {
             // A page response is not a new census; only a queue refresh can
             // replace the total and the first-page snapshot.
         } catch {
-            if (generation === queueGeneration.current) toast.error("Older events could not be loaded. Reload the queue.");
+            if (generation === queueGeneration.current) {
+                toast.error(
+                    "Older events could not be loaded. Reload the queue.",
+                );
+            }
         } finally {
             setLoadingOlder(false);
         }

@@ -381,7 +381,10 @@ export default function AiCreatePage() {
 
           {premiumCovers && (
             <>
-              <label className="block text-sm font-medium mt-4 mb-2" style={{ color: "var(--color-text)" }}>
+              <label
+                className="block text-sm font-medium mt-4 mb-2"
+                style={{ color: "var(--color-text)" }}
+              >
                 Front cover image (optional)
               </label>
               <textarea
@@ -391,9 +394,16 @@ export default function AiCreatePage() {
                 maxLength={500}
                 placeholder="Describe the artwork for the front cover."
                 className="w-full rounded-md border px-3 py-2 text-sm"
-                style={{ borderColor: "var(--color-border)", background: "var(--color-bg)", color: "var(--color-text)" }}
+                style={{
+                  borderColor: "var(--color-border)",
+                  background: "var(--color-bg)",
+                  color: "var(--color-text)",
+                }}
               />
-              <label className="block text-sm font-medium mt-4 mb-2" style={{ color: "var(--color-text)" }}>
+              <label
+                className="block text-sm font-medium mt-4 mb-2"
+                style={{ color: "var(--color-text)" }}
+              >
                 Back cover image (optional)
               </label>
               <textarea
@@ -403,10 +413,18 @@ export default function AiCreatePage() {
                 maxLength={500}
                 placeholder="Describe the artwork for the back cover."
                 className="w-full rounded-md border px-3 py-2 text-sm"
-                style={{ borderColor: "var(--color-border)", background: "var(--color-bg)", color: "var(--color-text)" }}
+                style={{
+                  borderColor: "var(--color-border)",
+                  background: "var(--color-bg)",
+                  color: "var(--color-text)",
+                }}
               />
-              <p className="mt-1 text-xs" style={{ color: "var(--color-text-subtle)" }}>
-                Premium cover art is generated from your descriptions. Leave a field blank to keep the default cover.
+              <p
+                className="mt-1 text-xs"
+                style={{ color: "var(--color-text-subtle)" }}
+              >
+                Premium cover art is generated from your descriptions. Leave a
+                field blank to keep the default cover.
               </p>
             </>
           )}
@@ -655,8 +673,9 @@ export default function AiCreatePage() {
               className="mt-2 text-xs"
               style={{ color: "var(--color-text-subtle)" }}
             >
-              Content revisions used: {job.repairs.used} of {job.repairs.allowed}.
-              {" "}Execution failures recorded: {job.attempts.used} (limit: {job.attempts.allowed}).
+              Content revisions used: {job.repairs.used} of{" "}
+              {job.repairs.allowed}. Execution failures recorded:{" "}
+              {job.attempts.used} (limit: {job.attempts.allowed}).
             </p>
           )}
           <div className="mt-6 flex items-center gap-2">
@@ -674,9 +693,18 @@ export default function AiCreatePage() {
         </div>
       )}
 
-      {job?.coverArt?.skipped && (job.coverArt.skipped.front || job.coverArt.skipped.back) && phase !== "form" && (
-        <p className="mt-3 rounded-md border px-3 py-2 text-xs" style={{ borderColor: "var(--color-border)", color: "var(--color-text-subtle)" }}>
-          A requested cover image could not be generated, so that cover uses the default design. Your book can still be completed.
+      {job?.coverArt?.skipped &&
+        (job.coverArt.skipped.front || job.coverArt.skipped.back) &&
+        phase !== "form" && (
+        <p
+          className="mt-3 rounded-md border px-3 py-2 text-xs"
+          style={{
+            borderColor: "var(--color-border)",
+            color: "var(--color-text-subtle)",
+          }}
+        >
+          A requested cover image could not be generated, so that cover uses the
+          default design. Your book can still be completed.
         </p>
       )}
     </div>

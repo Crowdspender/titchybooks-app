@@ -355,7 +355,10 @@ it.each(["null", "{}", "not-json"])(
 it("clears the saved request on a definitive offer rejection and unlocks a fresh order", async () => {
   await ready();
   create.mockImplementation(async () =>
-    Response.json({ error: "Definitive rejection", code: "OFFER_REVIEW_REQUIRED" }, { status: 409 })
+    Response.json({
+      error: "Definitive rejection",
+      code: "OFFER_REVIEW_REQUIRED",
+    }, { status: 409 })
   );
   fireEvent.click(place());
   await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
@@ -372,7 +375,10 @@ it("clears the saved request on a definitive offer rejection and unlocks a fresh
 it("preserves a conflicted request key for existing-order review instead of creating fresh terms", async () => {
   await ready();
   create.mockImplementation(async () =>
-    Response.json({ error: "Request key conflict", code: "REQUEST_KEY_CONFLICT" }, { status: 409 })
+    Response.json({
+      error: "Request key conflict",
+      code: "REQUEST_KEY_CONFLICT",
+    }, { status: 409 })
   );
   fireEvent.click(place());
   await waitFor(() =>
