@@ -1,8 +1,6 @@
 // Queue operability: persist one record per drain invocation and derive a
-// health report from queue depth, failure counts, and scheduler freshness.
-// The drain endpoints are invoked by .github/workflows/drain.yml every five
-// minutes; the health endpoint lets an external monitor (or the workflow
-// itself) fail loudly when the scheduler stops or work backs up.
+// health report from queue depth, failure counts, and drain freshness.
+// Application-triggered drains keep work moving; the GitHub workflow is a backup.
 
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
@@ -84,8 +82,9 @@ function envDurationMs(name: string, fallback: number, minimum: number): number 
 }
 
 /**
- * How long may the scheduler be silent before the queue is unhealthy?
- * The workflow runs every 5 minutes, so the default tolerates two missed runs.
+ * How long may any drain be silent before the queue is unhealthy?
+ * The GitHub backup workflow runs every 5 minutes, so the default tolerates
+ * two missed runs even when the application-triggered chain is idle.
  */
 export function drainStaleMs(): number {
   return envDurationMs("QUEUE_STALE_DRAIN_MS", 15 * 60_000, 60_000);

@@ -6,6 +6,7 @@ import { enqueueAiBookJob, AiBookError } from "@/lib/ai/ai-book-job";
 import { deriveAiBookPhase } from "@/lib/ai/job-status";
 import { restoreCoverArt } from "@/lib/ai/covers";
 import { consumeRateLimit, tooManyRequests } from "@/lib/rate-limit";
+import { wakeQueue } from "@/lib/queue-trigger";
 
 export const dynamic = "force-dynamic";
 
@@ -159,6 +160,8 @@ export async function POST(request: Request) {
       coverFrontPrompt: body.covers?.front,
       coverBackPrompt: body.covers?.back,
     });
+    // Start work immediately after the response; do not wait for GitHub cron.
+    wakeQueue("ai");
     return NextResponse.json({ jobId, duplicate }, { status: duplicate ? 200 : 202 });
   } catch (err) {
     if (err instanceof AiBookError) {

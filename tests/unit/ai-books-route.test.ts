@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   findUser: vi.fn(),
   enqueue: vi.fn(),
   rateLimit: vi.fn(),
+  wakeQueue: vi.fn(),
 }));
 
 vi.mock('@/auth', () => ({ auth: mocks.auth }));
@@ -27,6 +28,8 @@ vi.mock('@/lib/rate-limit', () => ({
   tooManyRequests: () => new Response('Too many requests', { status: 429 }),
 }));
 
+vi.mock('@/lib/queue-trigger', () => ({ wakeQueue: mocks.wakeQueue }));
+
 import { POST } from '@/app/api/ai/books/route';
 
 function request(body: Record<string, unknown>) {
@@ -41,6 +44,23 @@ beforeEach(() => {
   mocks.findUser.mockReset().mockResolvedValue({ aiCoverPremium: false });
   mocks.enqueue.mockReset().mockResolvedValue({ jobId: 'job1', duplicate: false });
   mocks.rateLimit.mockReset().mockResolvedValue({ allowed: true });
+  mocks.wakeQueue.mockReset();
+});
+
+describe('POST /api/ai/books queue wake-up', () => {
+  it.each([false, true])('wakes the AI queue after enqueue (duplicate: %s)', async (duplicate) => {
+    mocks.enqueue.mockResolvedValue({ jobId: 'job1', duplicate });
+    const response = await POST(request({ concept: 'A story' }));
+    expect(response.status).toBe(duplicate ? 200 : 202);
+    expect(mocks.wakeQueue).toHaveBeenCalledExactlyOnceWith('ai');
+  });
+
+  it('does not wake the queue when enqueue is rejected', async () => {
+    const { AiBookError } = await import('@/lib/ai/ai-book-job');
+    mocks.enqueue.mockRejectedValue(new AiBookError(409, 'Too many active jobs'));
+    expect((await POST(request({ concept: 'A story' }))).status).toBe(409);
+    expect(mocks.wakeQueue).not.toHaveBeenCalled();
+  });
 });
 
 describe('POST /api/ai/books premium covers', () => {

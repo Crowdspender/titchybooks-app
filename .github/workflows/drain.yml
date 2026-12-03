@@ -1,7 +1,8 @@
 name: Drain background queues
 
 # Vercel (serverless) cannot host the long-lived `worker:ai` / `worker:render`
-# processes, so this workflow drives the bounded drain endpoints on a schedule.
+# processes, so this workflow is a backup for the application-triggered
+# drains. Job submission and each drain wake the next invocation directly.
 # Each run advances due jobs as far as the function budget allows; unfinished
 # work resumes on the next run via lease expiry.
 #

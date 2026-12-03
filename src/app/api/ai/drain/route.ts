@@ -1,12 +1,12 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { claimAiBookJob } from "@/lib/ai/ai-book-job";
 import { processAiBookJob } from "@/lib/ai/pipeline";
 import { drainBudgetMs, isCronAuthorized, runDrain } from "@/lib/queue-drain";
 import { recordDrainRun } from "@/lib/queue-health";
+import { continueQueue, wakeQueue } from "@/lib/queue-trigger";
 
-// Serverless drain for the AI book queue. Invoked on a schedule (see
-// .github/workflows/drain.yml) because Vercel cannot host the long-lived
-// `npm run worker:ai` process.
+// Serverless drain for the AI book queue. Job submission and each drain wake
+// the next invocation directly; .github/workflows/drain.yml remains a backup.
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -25,6 +25,10 @@ async function drain(req: Request) {
   );
   // Persist the run as the scheduler heartbeat; never blocks the response.
   await recordDrainRun("ai", summary);
+  // Keep advancing retries, yielded stages, and expired leases without relying
+  // on GitHub's throttled cron. An empty queue stops the continuation chain.
+  after(() => continueQueue("ai"));
+  if (summary.claimed > 0) wakeQueue("render");
   return NextResponse.json({ queue: "ai", ...summary });
 }
 
