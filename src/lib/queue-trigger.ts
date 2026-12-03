@@ -37,9 +37,10 @@ export function wakeQueue(
   deadlineMs?: number,
 ): void {
   after(async () => {
-    const dispatchDeadline = deadlineMs ?? Date.now() + delayMs + DISPATCH_ACK_MS;
+    const now = Date.now();
+    const dispatchDeadline = deadlineMs ?? now + delayMs + DISPATCH_ACK_MS;
     const latestStart = dispatchDeadline - DISPATCH_ACK_MS;
-    if (Date.now() + delayMs > latestStart) {
+    if (now + delayMs > latestStart) {
       console.error(JSON.stringify({ event: "queue-wake-skipped", queue, reason: "insufficient-dispatch-budget" }));
       return;
     }

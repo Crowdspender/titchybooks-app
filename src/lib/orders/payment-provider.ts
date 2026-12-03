@@ -157,8 +157,13 @@ export async function readCanonicalAttempt(attempt: PaymentAttempt, context: Pro
     if ((current.amount_refunded !== refunded && current.amount_refunded !== refunded + pendingRefunded) ||
         current.amount_captured !== charge.amount_captured || current.disputed !== charge.disputed) throw new ProviderSnapshotChanged();
   }
-  // A pending refund can become succeeded without changing amount_refunded. Read
-  // every refund once more so a status transition cannot leave stale proof.
+  if (providerId(intent.latest_charge) && !chargeIds.has(providerId(intent.latest_charge)!)) reasons.push('missing-latest-charge');
+  if (captured !== intent.amount_received) reasons.push('capture-total-mismatch');
+  if (intentStamp(intent) !== intentStamp(await client.paymentIntents.retrieve(intentId)) ||
+      sessionStamp(session) !== sessionStamp(await client.checkout.sessions.retrieve(session.id))) throw new ProviderSnapshotChanged();
+  // A pending refund can become succeeded without changing amount_refunded. Make
+  // the refund re-read the final provider check so transitions during charge,
+  // dispute, intent, or session validation cannot leave stale proof.
   for (const refund of proof.refunds) {
     const fresh = await client.refunds.retrieve(refund.id);
     if (fresh.id !== refund.id || providerId(fresh.charge) !== refund.chargeId ||
@@ -166,10 +171,6 @@ export async function readCanonicalAttempt(attempt: PaymentAttempt, context: Pro
         fresh.currency.toUpperCase() !== refund.currency ||
         (fresh.status ?? 'unknown') !== refund.status) throw new ProviderSnapshotChanged();
   }
-  if (providerId(intent.latest_charge) && !chargeIds.has(providerId(intent.latest_charge)!)) reasons.push('missing-latest-charge');
-  if (captured !== intent.amount_received) reasons.push('capture-total-mismatch');
-  if (intentStamp(intent) !== intentStamp(await client.paymentIntents.retrieve(intentId)) ||
-      sessionStamp(session) !== sessionStamp(await client.checkout.sessions.retrieve(session.id))) throw new ProviderSnapshotChanged();
   if (context.accountId !== attempt.providerAccountId) reasons.push('account-mismatch');
   return proof;
 }

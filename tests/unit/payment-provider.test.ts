@@ -171,6 +171,19 @@ it('rejects a refund that changes from pending to succeeded during canonical ret
   charge.amount_refunded = 1000;
   await expect(projection()).rejects.toThrow('Canonical provider state changed');
 });
+it('re-reads refunds after final session validation so a late status transition is rejected', async () => {
+  let refund = { id: 're_one', charge: 'ch_one', payment_intent: 'pi_one', currency: 'eur', amount: 1000, status: 'pending' };
+  sdk.refunds.list.mockResolvedValue({ data: [refund], has_more: false });
+  sdk.refunds.retrieve.mockImplementation(async () => ({ ...refund }));
+  let sessionReads = 0;
+  sdk.sessions.retrieve.mockImplementation(async () => {
+    if (++sessionReads === 2) refund = { ...refund, status: 'succeeded' };
+    return { ...session };
+  });
+  charge.amount_refunded = 1000;
+  await expect(projection()).rejects.toThrow('Canonical provider state changed');
+  expect(sdk.refunds.retrieve).toHaveBeenCalledTimes(1);
+});
 it.each([
   ['charge', 'ch_other', 'pi_one'], ['payment intent', 'ch_one', 'pi_other'],
 ] as const)('rejects refund %s references rather than trusting delivered amounts', async (_name, chargeId, intentId) => {

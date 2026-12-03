@@ -94,6 +94,17 @@ describe('wakeQueue', () => {
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining('queue-wake-failed'));
   });
 
+  it('uses one clock reading for an explicit deadline and its guard', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-03T00:00:00Z'));
+    vi.stubEnv('NEXTAUTH_URL', 'https://app.example.com');
+    vi.stubEnv('CRON_SECRET', 'test-secret');
+    vi.spyOn(Date, 'now').mockReturnValueOnce(1_000).mockReturnValue(1_100);
+    wakeQueue('ai', 0, 6_000);
+    await runAfter();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it('skips dispatch when the callback starts after its absolute deadline', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-03T00:00:00Z'));

@@ -26,9 +26,9 @@ function isolatedNode(args: string[]) {
 }
 describe('offline readiness schema qualification', () => {
   it('prevents dotenv/credential reads at the filesystem boundary', () => {
-    const script = `const fs=require('node:fs'); const paths=['.env','.env.local','C:/synthetic/.aws/config','.npmrc'];
+    const script = `const fs=require('node:fs'); const paths=['.env','.env.local','C:/synthetic/.aws/credentials','.npmrc'];
       for(const p of paths){if(fs.existsSync(p))throw Error('credential exists');
-        for(const name of ['readFileSync','statSync','openSync']){try{fs[name](p);throw Error('read allowed')}catch(e){if(e.code!=='ENOENT')throw e}}}
+        for(const name of ['readFileSync','statSync','openSync','createReadStream']){try{fs[name](p);throw Error('read allowed')}catch(e){if(e.code!=='ENOENT')throw e}}}
       fs.promises.readFile('.env').then(()=>{throw Error('read allowed')},e=>{if(e.code!=='ENOENT')throw e});`;
     const result = isolatedNode(['-e', script]);
     expect(result.error).toBeUndefined();
