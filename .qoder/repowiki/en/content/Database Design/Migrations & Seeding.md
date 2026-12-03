@@ -775,8 +775,8 @@ controls:
   requirements
 - **Payout Balance Errors**: Confirm clean commission balances and no
   outstanding refunds
-- **Conservation Violations**: Check that refund totals equal shipping plus
-  allocation sums
+- **Conservation Violations**: Check that refund totals match shipping plus
+  allocation sums (payout totals match their allocation sums)
 
 ### Marketplace Operations
 

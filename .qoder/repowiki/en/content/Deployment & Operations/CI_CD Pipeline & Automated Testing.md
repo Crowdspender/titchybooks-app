@@ -24,6 +24,9 @@
 - [marketplace-acceptance.test.ts](file://tests/unit/marketplace-acceptance.test.ts)
 - [marketplace-pricing-workbench.test.tsx](file://tests/unit/marketplace-pricing-workbench.test.tsx)
 - [queue-health.test.ts](file://tests/unit/queue-health.test.ts)
+- [flow.test.ts](file://tests/unit/flow.test.ts)
+- [payment-provider.test.ts](file://tests/unit/payment-provider.test.ts)
+- [checkout-cancellation-provider.test.ts](file://tests/unit/checkout-cancellation-provider.test.ts)
 - [route.ts](file://src/app/api/ai/drain/route.ts)
 - [route.ts](file://src/app/api/render/drain/route.ts)
 - [route.ts](file://src/app/api/queue/health/route.ts)
@@ -40,16 +43,16 @@
 
 **Changes Made**
 
-- Updated GitHub Actions drain workflow documentation to reflect its role as a
-  backup trigger mechanism rather than primary scheduler
-- Added comprehensive coverage of the dual-trigger approach where
-  application-triggered drains create self-sustaining chains
-- Enhanced queue processing documentation to explain the automatic continuation
-  mechanism via `continueQueue` and `wakeQueue` functions
-- Updated troubleshooting guide with new information about the backup workflow
-  behavior and self-sustaining chain mechanics
-- Revised architecture diagrams to show the dual-trigger relationship between
-  application drains and GitHub Actions backup
+- Updated paragraph condensation test timeout from 20s to 120s to handle worker
+  starvation under parallel load conditions
+- Added comprehensive coverage of payment provider metadata.orderId change
+  scenario test for session validation robustness
+- Enhanced browser automation timeout configuration with increased web server
+  startup timeout (120s)
+- Updated test suite robustness documentation to reflect improved handling of
+  parallel execution scenarios
+- Expanded payment provider testing documentation to include new metadata
+  validation scenarios
 
 ## Table of Contents
 
@@ -75,7 +78,10 @@ test files covering marketplace acceptance testing, payment reconciliation
 scenarios, AI book recovery paths, queue health validation, and rate limiting
 behavior. Additionally, it documents the dual-trigger background job processing
 system that handles AI book generation and PDF rendering queues through both
-application-triggered drains and a GitHub Actions backup workflow.
+application-triggered drains and a GitHub Actions backup workflow. **Updated**
+Recent improvements include enhanced test suite robustness with increased
+timeouts for computationally intensive operations and expanded payment provider
+validation scenarios.
 
 ## Project Structure
 
@@ -98,7 +104,8 @@ The testing and CI infrastructure is organized around:
 - **Updated** Comprehensive test coverage spanning marketplace flows, payment
   reconciliation, queue health monitoring, and rate limiting with real Postgres
   database integration, now including enhanced browser automation with proper
-  layout-aware locators.
+  layout-aware locators and improved timeout handling for parallel execution
+  scenarios.
 
 ```mermaid
 graph TB
@@ -121,7 +128,7 @@ Q --> R["wakeQueue()"]
 R --> N
 P --> |No| S["Stop Chain"]
 T["GitHub Actions Backup<br/>.github/workflows/drain.yml"] --> U["Schedule: Every 5 min"]
-T --> V["Manual Dispatch"]
+T --> V["Manual Dispatch (workflow_dispatch)"]
 U --> W["AI Queue Drain Endpoint"]
 U --> X["Render Queue Drain Endpoint"]
 V --> W
@@ -134,6 +141,7 @@ S2 --> T4["AI Book Recovery"]
 S2 --> T5["Queue Health Validation"]
 S2 --> T6["Rate Limiting Behavior"]
 S2 --> T7["Enhanced Browser Automation"]
+S2 --> T8["Improved Timeout Handling"]
 ```
 
 **Diagram sources**
@@ -168,7 +176,8 @@ S2 --> T7["Enhanced Browser Automation"]
   test database.
 - Browser test runner: Playwright configured to start a Next.js server on port
   3100, run Chromium tests, capture traces/screenshots on failure, and enforce
-  forbidOnly in CI.
+  forbidOnly in CI. **Updated** Now includes increased web server startup
+  timeout (120s) to handle slower environments.
 - Test environment helper: validates TEST_DATABASE_URL format and hostname,
   forces test-only credentials, and ensures application DATABASE_URL is never
   used by tests.
@@ -181,7 +190,9 @@ S2 --> T7["Enhanced Browser Automation"]
   reconciliation tests ensure atomic payment processing with Stripe events;
   queue health monitoring provides operational visibility; rate limiting tests
   verify durable fixed-window throttling; browser automation tests now handle
-  layout-aware locators and defensive programming patterns.
+  layout-aware locators and defensive programming patterns; **enhanced timeout
+  handling** for computationally intensive operations like paragraph
+  condensation under parallel load.
 
 **Section sources**
 
@@ -204,7 +215,9 @@ application-triggered drains create self-sustaining chains for immediate
 processing, while GitHub Actions serves as a reliable backup mechanism. The
 expanded test suite now covers critical business domains including marketplace
 operations, payment reconciliation, queue health monitoring, and rate limiting
-behavior. The flow below maps directly to the workflow steps and scripts.
+behavior. **Updated** Recent enhancements include improved timeout handling for
+parallel execution scenarios and expanded payment provider validation. The flow
+below maps directly to the workflow steps and scripts.
 
 ```mermaid
 sequenceDiagram
@@ -232,7 +245,7 @@ OS->>VITEST : vitest run (unit - 50+ tests)
 OS->>NPM : test : integration
 OS->>NPM : build (app)
 OS->>PW : install browsers
-OS->>NEXT : start server on 3100
+OS->>NEXT : start server on 3100 (timeout : 120s)
 OS->>PW : playwright test (browser)
 PW-->>GH : Upload artifacts on failure
 APP->>API : POST /api/ai/drain (application-triggered)
@@ -466,6 +479,9 @@ Server --> |Yes| NextStart["Next start -p 3100"]
 - Example coverage includes rendering logic, PDF generation, snapshot parsing,
   marketplace acceptance testing, queue health assessment, and rate limiting
   behavior.
+- **Updated** Enhanced timeout handling for computationally intensive operations
+  like paragraph condensation tests that require extended execution time under
+  parallel load conditions.
 
 ```mermaid
 graph LR
@@ -474,6 +490,7 @@ B --> C["Mocks & Snapshots"]
 C --> D["Marketplace Acceptance"]
 C --> E["Queue Health Assessment"]
 C --> F["Rate Limit Buckets"]
+C --> G["Enhanced Timeout Handling"]
 ```
 
 **Diagram sources**
@@ -529,6 +546,8 @@ D --> G["Rate Limiting"]
 - Tests cover authentication guards, public vs protected routes, session
   handling, editor workflows, save failures, AI assistant interactions, recovery
   after reload, marketplace flows, order settlement, and submission moderation.
+- **Updated** Increased web server startup timeout to 120 seconds to handle
+  slower environments and improve test reliability under various CI conditions.
 
 ```mermaid
 sequenceDiagram
@@ -536,7 +555,7 @@ participant PW as "Playwright"
 participant S as "Next.js Server : 3100"
 participant DB as "Test Database"
 participant P as "Page"
-PW->>S : Start server via test-db.ts server
+PW->>S : Start server via test-db.ts server (timeout : 120s)
 PW->>P : Launch Chromium
 P->>S : Navigate to /login
 P->>S : Authenticate
@@ -644,14 +663,17 @@ atomic database operations.
 
 **Updated** Browser automation tests now handle the new layout structure where
 streamed server content is parked in a hidden sibling of `<main>` before
-revelation, requiring strict-mode locators to resolve twice.
+revelation, so strict-mode locators must be scoped to resolve to exactly one
+element (an unscoped locator matching both the hidden and revealed copies raises
+a strict-mode violation).
 
 - **Layout-Aware Locators**: Tests now use `page.getByRole('main').getByText()`
   pattern to properly locate elements within the revealed main content area,
   avoiding issues with hidden pre-rendered content.
-- **Strict Mode Compliance**: All locators must stay inside the live region to
-  ensure they resolve against the final rendered DOM rather than intermediate
-  states.
+- **Strict Mode Compliance**: All locators must stay scoped inside the live
+  `<main>` region so each resolves to exactly one element against the final
+  rendered DOM; matching the hidden pre-rendered copy as well would trigger a
+  strict-mode violation.
 - **Responsive Design Validation**: Tests validate UI behavior across multiple
   viewport sizes (390px, 820px, 1280px, 1440px) with mobile menu support and
   proper navigation fitting.
@@ -678,7 +700,7 @@ than deleted during financial operations.
 ```mermaid
 flowchart TD
 LayoutChange["Streamed Content in Hidden Sibling"] --> LocatorUpdate["Update Locators to Use Main Context"]
-LocatorUpdate --> StrictMode["Strict-Mode Locators Resolve Twice"]
+LocatorUpdate --> StrictMode["Strict-Mode Locators Resolve To One Element"]
 StrictMode --> ResponsiveValidation["Validate Multiple Viewports"]
 ResponsiveValidation --> DefensivePatterns["Implement Defensive Programming"]
 DefensivePatterns --> CanonicalRetention["Assert Canonical Object Retention"]
@@ -695,6 +717,77 @@ CanonicalRetention --> RefundRetrieval["Exercise Refunds.Retrieve Flow"]
 - [marketplace.spec.ts:1-241](file://tests/browser/marketplace.spec.ts#L1-L241)
 - [auth.spec.ts:1-179](file://tests/browser/auth.spec.ts#L1-L179)
 - [layout.tsx:1-52](file://src/app/layout.tsx#L1-L52)
+
+### Improved Timeout Handling for Parallel Execution
+
+**New** Enhanced timeout configuration addresses worker starvation scenarios
+under parallel load conditions, particularly for computationally intensive
+operations like paragraph condensation.
+
+- **Paragraph Condensation Test**: Increased timeout from 20s to 120s to handle
+  cases where parallel workers starve CPU-intensive operations, ensuring
+  reliable test execution under full suite load.
+- **Execution Budget Strategy**: Tests now use relative performance ratios
+  rather than absolute timeouts, scaling with machine load while preventing
+  hangs.
+- **Web Server Startup**: Playwright web server timeout increased to 120s to
+  accommodate slower CI environments and improve test reliability.
+- **Load Scaling Assertions**: Performance assertions now scale proportionally
+  with measured baseline operations rather than using fixed thresholds.
+
+```mermaid
+flowchart TD
+ParallelLoad["Parallel Test Execution"] --> WorkerStarvation["Worker Starvation Risk"]
+WorkerStarvation --> ExtendedTimeout["Extended Timeout (120s)"]
+ExtendedTimeout --> RelativeScaling["Relative Performance Ratios"]
+RelativeScaling --> LoadAdaptive["Load-Adaptive Assertions"]
+LoadAdaptive --> ReliableExecution["Reliable Test Execution"]
+```
+
+**Diagram sources**
+
+- [flow.test.ts:859-894](file://tests/unit/flow.test.ts#L859-L894)
+- [playwright.config.ts:22](file://playwright.config.ts#L22)
+
+**Section sources**
+
+- [flow.test.ts:859-894](file://tests/unit/flow.test.ts#L859-L894)
+- [playwright.config.ts:1-25](file://playwright.config.ts#L1-L25)
+
+### Enhanced Payment Provider Validation
+
+**New** Expanded payment provider testing includes comprehensive metadata
+validation scenarios for session reference robustness.
+
+- **Metadata OrderId Change Detection**: Tests verify that changes to
+  `metadata.orderId` during refund retrieval are properly detected and handled,
+  preventing attribution drift between sessions and orders.
+- **Session Reference Validation**: Enhanced validation ensures that session
+  references remain stable throughout the payment lifecycle, even when provider
+  metadata changes.
+- **Canonical State Preservation**: Tests confirm that canonical attempt state
+  is preserved even when underlying provider metadata changes, maintaining data
+  integrity.
+- **Reference Mismatch Detection**: New scenarios detect when `metadata.orderId`
+  points to foreign orders, triggering appropriate review workflows.
+
+```mermaid
+flowchart TD
+MetadataChange["metadata.orderId Change"] --> SessionValidation["Session Reference Validation"]
+SessionValidation --> ReferenceCheck["Reference Attribution Check"]
+ReferenceCheck --> CanonicalPreservation["Canonical State Preservation"]
+CanonicalPreservation --> ReviewWorkflow["Review Workflow Trigger"]
+```
+
+**Diagram sources**
+
+- [payment-provider.test.ts:187-206](file://tests/unit/payment-provider.test.ts#L187-L206)
+- [checkout-cancellation-provider.test.ts:176](file://tests/unit/checkout-cancellation-provider.test.ts#L176)
+
+**Section sources**
+
+- [payment-provider.test.ts:1-253](file://tests/unit/payment-provider.test.ts#L1-L253)
+- [checkout-cancellation-provider.test.ts:170-196](file://tests/unit/checkout-cancellation-provider.test.ts#L170-L196)
 
 ## Dependency Analysis
 
@@ -726,6 +819,9 @@ RATE_TESTS["tests/integration/rate-limit.test.ts"]
 MARKETPLACE_BROWSER["tests/browser/marketplace.spec.ts"]
 AUTH_BROWSER["tests/browser/auth.spec.ts"]
 LAYOUT["src/app/layout.tsx"]
+FLOW_TESTS["tests/unit/flow.test.ts"]
+PAYMENT_PROVIDER_TESTS["tests/unit/payment-provider.test.ts"]
+CHECKOUT_TESTS["tests/unit/checkout-cancellation-provider.test.ts"]
 CI --> PKG
 DRAIN --> AIDRAIN
 DRAIN --> RENDERDRAIN
@@ -748,6 +844,9 @@ RATE_TESTS --> RLIMIT
 MARKETPLACE_BROWSER --> FIX
 MARKETPLACE_BROWSER --> LAYOUT
 AUTH_BROWSER --> FIX
+FLOW_TESTS --> TENV
+PAYMENT_PROVIDER_TESTS --> TENV
+CHECKOUT_TESTS --> TENV
 ```
 
 **Diagram sources**
@@ -770,6 +869,9 @@ AUTH_BROWSER --> FIX
 - [marketplace.spec.ts:1-241](file://tests/browser/marketplace.spec.ts#L1-L241)
 - [auth.spec.ts:1-179](file://tests/browser/auth.spec.ts#L1-L179)
 - [layout.tsx:1-52](file://src/app/layout.tsx#L1-L52)
+- [flow.test.ts:859-894](file://tests/unit/flow.test.ts#L859-L894)
+- [payment-provider.test.ts:187-206](file://tests/unit/payment-provider.test.ts#L187-L206)
+- [checkout-cancellation-provider.test.ts:176](file://tests/unit/checkout-cancellation-provider.test.ts#L176)
 
 **Section sources**
 
@@ -791,6 +893,9 @@ AUTH_BROWSER --> FIX
 - [marketplace.spec.ts:1-241](file://tests/browser/marketplace.spec.ts#L1-L241)
 - [auth.spec.ts:1-179](file://tests/browser/auth.spec.ts#L1-L179)
 - [layout.tsx:1-52](file://src/app/layout.tsx#L1-L52)
+- [flow.test.ts:859-894](file://tests/unit/flow.test.ts#L859-L894)
+- [payment-provider.test.ts:187-206](file://tests/unit/payment-provider.test.ts#L187-L206)
+- [checkout-cancellation-provider.test.ts:176](file://tests/unit/checkout-cancellation-provider.test.ts#L176)
 
 ## Performance Considerations
 
@@ -819,6 +924,11 @@ AUTH_BROWSER --> FIX
   to balance test reliability with execution speed.
 - **Updated** Browser tests now account for layout changes with proper locator
   scoping to avoid unnecessary re-renders and improve test stability.
+- **New** Enhanced timeout handling for parallel execution scenarios prevents
+  worker starvation issues with computationally intensive operations like
+  paragraph condensation.
+- **New** Web server startup timeout increased to 120s to accommodate slower CI
+  environments and improve test reliability.
 
 [No sources needed since this section provides general guidance]
 
@@ -877,6 +987,17 @@ AUTH_BROWSER --> FIX
 - **Updated** Strict-mode locator issues: Ensure all locators stay inside the
   live region context. Direct element selection may fail if the element is still
   in its hidden pre-rendered state.
+- **New** Paragraph condensation test timeouts: If paragraph condensation tests
+  timeout under parallel load, verify that the test is using the extended 120s
+  timeout configuration and that relative performance ratios are being used
+  instead of absolute timeouts.
+- **New** Payment provider metadata validation failures: When payment provider
+  tests fail with metadata.orderId mismatch errors, verify that session
+  reference validation is properly detecting attribute changes during refund
+  retrieval operations.
+- **New** Web server startup timeouts: If Playwright web server fails to start
+  within the 120s timeout, check system resources, database connectivity, and
+  application initialization logs for bottlenecks.
 
 **Section sources**
 
@@ -895,6 +1016,9 @@ AUTH_BROWSER --> FIX
 - [queue-health.test.ts:127-132](file://tests/integration/queue-health.test.ts#L127-L132)
 - [rate-limit.test.ts:130-145](file://tests/integration/rate-limit.test.ts#L130-L145)
 - [marketplace.spec.ts:66-68](file://tests/browser/marketplace.spec.ts#L66-L68)
+- [flow.test.ts:859-894](file://tests/unit/flow.test.ts#L859-L894)
+- [payment-provider.test.ts:187-206](file://tests/unit/payment-provider.test.ts#L187-L206)
+- [checkout-cancellation-provider.test.ts:176](file://tests/unit/checkout-cancellation-provider.test.ts#L176)
 
 ## Conclusion
 
@@ -907,14 +1031,19 @@ validation, and rate limiting behavior. The addition of a dual-trigger queue
 draining system provides reliable background job processing where
 application-triggered drains create self-sustaining chains for immediate
 processing, while GitHub Actions serves as a resilient backup mechanism running
-every 5 minutes. By enforcing strict database targeting, serializing integration
-tests, capturing detailed artifacts on failure, implementing bounded queue
-processing with lease-based recovery, adding comprehensive coverage for critical
-business domains, updating browser automation to handle layout-aware locators
-and defensive programming patterns, and establishing a robust dual-trigger
-system with automatic continuation mechanisms, the system maintains high
-reliability and fast feedback for contributors while supporting complex
-background workloads and financial operations. The enhanced browser tests now
-properly handle the new layout structure where streamed server content is parked
-in hidden siblings before revelation, ensuring robust test execution across
-different rendering states.
+every 5 minutes. **Updated** Recent enhancements include improved test suite
+robustness with extended timeout handling for parallel execution scenarios,
+enhanced payment provider validation for metadata change detection, and
+increased browser automation timeouts for better reliability. By enforcing
+strict database targeting, serializing integration tests, capturing detailed
+artifacts on failure, implementing bounded queue processing with lease-based
+recovery, adding comprehensive coverage for critical business domains, updating
+browser automation to handle layout-aware locators and defensive programming
+patterns, establishing a robust dual-trigger system with automatic continuation
+mechanisms, implementing enhanced timeout strategies for computationally
+intensive operations, and expanding payment provider validation scenarios, the
+system maintains high reliability and fast feedback for contributors while
+supporting complex background workloads and financial operations. The enhanced
+browser tests now properly handle the new layout structure where streamed server
+content is parked in hidden siblings before revelation, ensuring robust test
+execution across different rendering states and parallel execution conditions.

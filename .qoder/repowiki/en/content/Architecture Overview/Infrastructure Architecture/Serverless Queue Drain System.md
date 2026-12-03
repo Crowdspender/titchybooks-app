@@ -26,18 +26,17 @@
 
 **Changes Made**
 
-- Added deadline-aware dispatch mechanisms through `drainDispatchDeadline()` and
-  absolute deadline propagation across continuation chains.
-- Enhanced `wakeQueue()` with optional deadline parameter, budget validation,
-  and bounded dispatch acknowledgement.
-- Refactored `drainBudgetMs()` to accept `maxDurationMs` parameter for
-  consistent budget calculations.
-- Updated both AI and render drain route handlers to propagate dispatch
-  deadlines through continuation chains.
-- Added `DRAIN_COMPLETION_RESERVE_MS` constant for consistent timing
-  calculations across the system.
-- Expanded test coverage with 70+ lines covering deadline functionality, budget
-  validation, and edge cases.
+- Hardened queue dispatch timing logic by capturing a single clock reading at
+  the start of the wake function rather than calling Date.now() multiple times.
+- Prevented race conditions where time could advance between deadline
+  calculation and guard check, ensuring consistent timing behavior across the
+  queue dispatch system.
+- Added test coverage for explicit deadlines using one clock reading to validate
+  the hardened timing logic.
+- Enhanced `drainDispatchDeadline()` function with optional `startedAt`
+  parameter for consistent deadline calculations.
+- Improved budget validation in `wakeQueue()` to use atomic clock readings for
+  reliable timing checks.
 
 ## Table of Contents
 
@@ -148,7 +147,7 @@ QUEUE_MONITOR --> ADMIN_API
 
 **Diagram sources**
 
-- [queue-trigger.ts:1-99](file://src/lib/queue-trigger.ts#L1-L99)
+- [queue-trigger.ts:1-100](file://src/lib/queue-trigger.ts#L1-L100)
 - [route.ts (AI drain):1-44](file://src/app/api/ai/drain/route.ts#L1-L44)
 - [route.ts (Render drain):1-35](file://src/app/api/render/drain/route.ts#L1-L35)
 - [route.ts (AI books):1-174](file://src/app/api/ai/books/route.ts#L1-L174)
@@ -157,7 +156,7 @@ QUEUE_MONITOR --> ADMIN_API
 
 **Section sources**
 
-- [queue-trigger.ts:1-99](file://src/lib/queue-trigger.ts#L1-L99)
+- [queue-trigger.ts:1-100](file://src/lib/queue-trigger.ts#L1-L100)
 - [route.ts (AI drain):1-44](file://src/app/api/ai/drain/route.ts#L1-L44)
 - [route.ts (Render drain):1-35](file://src/app/api/render/drain/route.ts#L1-L35)
 - [route.ts (AI books):1-174](file://src/app/api/ai/books/route.ts#L1-L174)
@@ -213,7 +212,7 @@ Key responsibilities:
 **Section sources**
 
 - [queue-drain.ts:1-125](file://src/lib/queue-drain.ts#L1-L125)
-- [queue-trigger.ts:1-99](file://src/lib/queue-trigger.ts#L1-L99)
+- [queue-trigger.ts:1-100](file://src/lib/queue-trigger.ts#L1-L100)
 - [queue-health.ts:1-383](file://src/lib/queue-health.ts#L1-L383)
 - [route.ts (AI drain):1-44](file://src/app/api/ai/drain/route.ts#L1-L44)
 - [route.ts (Render drain):1-35](file://src/app/api/render/drain/route.ts#L1-L35)
@@ -258,8 +257,8 @@ Enhanced health monitoring provides:
 ```mermaid
 sequenceDiagram
 participant App as "Application"
-participant API_BOOKS as "/api/ai/books"
 participant GH as "GitHub Actions"
+participant API_BOOKS as "/api/ai/books"
 participant API_AI as "/api/ai/drain"
 participant API_RENDER as "/api/render/drain"
 participant API_HEALTH as "/api/queue/health"
@@ -342,7 +341,7 @@ API_HEALTH-->>ADMIN_UI : Health report with status
 
 **Diagram sources**
 
-- [queue-trigger.ts:24-99](file://src/lib/queue-trigger.ts#L24-L99)
+- [queue-trigger.ts:24-100](file://src/lib/queue-trigger.ts#L24-L100)
 - [route.ts (AI drain):14-44](file://src/app/api/ai/drain/route.ts#L14-L44)
 - [route.ts (Render drain):13-35](file://src/app/api/render/drain/route.ts#L13-L35)
 - [route.ts (AI books):157-174](file://src/app/api/ai/books/route.ts#L157-L174)
@@ -357,17 +356,21 @@ The new `queue-trigger.ts` module provides application-driven queue processing
 that eliminates dependency on scheduled triggers with enhanced deadline
 awareness:
 
-**drainDispatchDeadline() function**:
+**Updated** `drainDispatchDeadline()` function with hardened timing logic:
 
 - Calculates absolute deadline for drain operations based on max duration and
   safety margin
 - Uses `INVOCATION_SAFETY_MS` (2 seconds) to reserve time for cleanup and
   continuation
-- Provides consistent deadline calculation across all drain operations
+- Provides consistent deadline calculation across all drain operations with
+  optional `startedAt` parameter
 - Ensures sufficient time for heartbeat, pending count checks, and continuation
   delays
+- **Hardened**: Now accepts optional `startedAt` parameter to prevent race
+  conditions where time could advance between deadline calculation and guard
+  check
 
-**wakeQueue() function with deadline support**:
+**Updated** `wakeQueue()` function with hardened timing logic:
 
 - Uses Next.js `after()` API to dispatch drain requests asynchronously without
   delaying responses
@@ -378,12 +381,16 @@ awareness:
   chains
 - Implements safe origin validation preventing malicious Host header attacks
 - Includes budget validation to skip dispatch when insufficient time remains
-- Logs `insufficient-dispatch-budget`; pending work remains durable for the
-  GitHub backup or a later submission wake-up
+- **Hardened**: Captures a single clock reading (`now = Date.now()`) at the
+  start of the wake function rather than calling `Date.now()` multiple times
+- **Hardened**: Uses atomic timing checks to prevent race conditions where time
+  could advance between deadline calculation and guard check
+- Logs detailed error information for debugging including
+  `insufficient-dispatch-budget` events
 - Bounded dispatch acknowledgement with 5-second timeout to prevent hanging
   callbacks
 
-**continueQueue() function with deadline propagation**:
+**Updated** `continueQueue()` function with deadline propagation:
 
 - Checks for pending work in specified queue (QUEUED status or expired leases)
 - Automatically chains continuation calls when work remains with deadline
@@ -398,18 +405,17 @@ awareness:
 ```mermaid
 flowchart TD
 Start(["Application Trigger"]) --> Wake["wakeQueue(queue, delay, deadline)"]
-Wake --> After["after() registers callback"]
-After --> Response["Return application response without waiting"]
-After --> ValidateOrigin{"Valid NEXTAUTH_URL?"}
+Wake --> CaptureClock["Capture single clock reading: now = Date.now()"]
+CaptureClock --> ValidateOrigin{"Valid NEXTAUTH_URL?"}
 ValidateOrigin --> |No| LogSkip["Log 'invalid-app-url'"]
 ValidateOrigin --> |Yes| CheckSecret{"CRON_SECRET exists?"}
 CheckSecret --> |No| LogMissing["Log 'missing-cron-secret'"]
-CheckSecret --> |Yes| CheckBudget{"Sufficient dispatch budget?"}
+CheckSecret --> |Yes| CheckBudget{"Sufficient dispatch budget?<br/>(using atomic now)"}
 CheckBudget --> |No| LogInsufficient["Log 'insufficient-dispatch-budget'"]
 CheckBudget --> |Yes| Dispatch["Background POST /api/{queue}/drain"]
 Dispatch --> Success{"HTTP 200?"}
 Success --> |No| LogFailed["Log 'queue-wake-failed'"]
-Success --> |Yes| Complete["Response headers acknowledge dispatch"]
+Success --> |Yes| Complete["Request completed"]
 LogSkip --> End(["End"])
 LogMissing --> End
 LogInsufficient --> End
@@ -425,12 +431,12 @@ StopChain --> End
 
 **Diagram sources**
 
-- [queue-trigger.ts:24-99](file://src/lib/queue-trigger.ts#L24-L99)
+- [queue-trigger.ts:24-100](file://src/lib/queue-trigger.ts#L24-L100)
 
 **Section sources**
 
-- [queue-trigger.ts:1-99](file://src/lib/queue-trigger.ts#L1-L99)
-- [queue-trigger.test.ts:1-169](file://tests/unit/queue-trigger.test.ts#L1-L169)
+- [queue-trigger.ts:1-100](file://src/lib/queue-trigger.ts#L1-L100)
+- [queue-trigger.test.ts:1-180](file://tests/unit/queue-trigger.test.ts#L1-L180)
 
 ### Shared Drain Runtime
 
@@ -639,7 +645,6 @@ alt AI queue with claimed jobs
 Route->>Trigger : wakeQueue("render", 0, dispatchDeadline)
 end
 Route-->>Client : {queue, claimed, finished, yielded}
-Note over Route,Trigger : after() callbacks dispatch continuations independently of the response
 end
 ```
 
@@ -681,16 +686,14 @@ flowchart TD
 AppStart(["Application Request"]) --> Enqueue["Enqueue Job"]
 Enqueue --> Success{"Enqueue Success?"}
 Success --> |No| ErrorResponse["Return Error Response"]
-Success --> |Yes| Wake["wakeQueue(queue)"]
-Wake --> After["after() registers background callback"]
-After --> Response["Return application response without waiting"]
-After -.-> Background["Background Processing"]
+Success --> |Yes| Wake["wakeQueue(queue) via after()"]
+Wake --> Response["Return Success Response"]
+Wake -.-> Background["Background, after response"]
 Background --> Drain["POST /api/{queue}/drain"]
 Drain --> Process["Process Jobs"]
-Process --> Result["Child drain returns its own response"]
-Response --> End(["End"])
-Result --> End
-ErrorResponse --> End
+ErrorResponse --> End(["End"])
+Response --> End
+Process --> End
 ```
 
 **Diagram sources**
@@ -920,6 +923,8 @@ deadline awareness:
   queue processing
 - Fallback to scheduled triggers if application triggers fail
 - Budget validation prevents dispatch when insufficient time remains
+- **Hardened**: Single clock reading capture prevents race conditions in
+  timing-sensitive operations
 
 ### Scheduled Backup Triggers
 
@@ -940,6 +945,8 @@ The system implements intelligent continuation logic with deadline propagation:
 - Prevents resource waste while ensuring timely processing
 - Propagates dispatch deadlines through continuation chains for consistent
   timing
+- **Hardened**: Consistent timing behavior across continuation chains prevents
+  race conditions
 
 ```mermaid
 flowchart TD
@@ -949,7 +956,7 @@ Primary --> Immediate["Immediate Processing"]
 Secondary --> Backup["Backup Processing"]
 Immediate --> Chain["Continuation Chain"]
 Chain --> CheckWork{"Pending Work?"}
-CheckWork --> |Yes| CheckBudget{"Sufficient budget?"}
+CheckWork --> |Yes| CheckBudget{"Sufficient budget?<br/>(atomic timing)"}
 CheckBudget --> |No| Skip["Skip dispatch"]
 CheckBudget --> |Yes| Delay["15s Delay"]
 Delay --> Chain
@@ -962,7 +969,7 @@ Healthy --> |No| Alert["Alert & Investigate"]
 
 **Diagram sources**
 
-- [queue-trigger.ts:24-99](file://src/lib/queue-trigger.ts#L24-L99)
+- [queue-trigger.ts:24-100](file://src/lib/queue-trigger.ts#L24-L100)
 - [route.ts (AI drain):28-33](file://src/app/api/ai/drain/route.ts#L28-L33)
 - [route.ts (Render drain):20-24](file://src/app/api/render/drain/route.ts#L20-L24)
 
@@ -1059,7 +1066,7 @@ ENV_VALIDATION["env-validation.ts"] --> DRAIN
 **Diagram sources**
 
 - [queue-drain.ts:1-125](file://src/lib/queue-drain.ts#L1-L125)
-- [queue-trigger.ts:1-99](file://src/lib/queue-trigger.ts#L1-L99)
+- [queue-trigger.ts:1-100](file://src/lib/queue-trigger.ts#L1-L100)
 - [queue-health.ts:1-383](file://src/lib/queue-health.ts#L1-L383)
 - [route.ts (AI drain):1-44](file://src/app/api/ai/drain/route.ts#L1-L44)
 - [route.ts (Render drain):1-35](file://src/app/api/render/drain/route.ts#L1-L35)
@@ -1072,7 +1079,7 @@ ENV_VALIDATION["env-validation.ts"] --> DRAIN
 **Section sources**
 
 - [queue-drain.ts:1-125](file://src/lib/queue-drain.ts#L1-L125)
-- [queue-trigger.ts:1-99](file://src/lib/queue-trigger.ts#L1-L99)
+- [queue-trigger.ts:1-100](file://src/lib/queue-trigger.ts#L1-L100)
 - [queue-health.ts:1-383](file://src/lib/queue-health.ts#L1-L383)
 - [route.ts (AI drain):1-44](file://src/app/api/ai/drain/route.ts#L1-L44)
 - [route.ts (Render drain):1-35](file://src/app/api/render/drain/route.ts#L1-L35)
@@ -1105,6 +1112,8 @@ ENV_VALIDATION["env-validation.ts"] --> DRAIN
   - Deadline-aware dispatch prevents wasteful operations when insufficient time
     remains
   - Bounded dispatch acknowledgement (5 seconds) prevents hanging callbacks
+  - **Hardened**: Single clock reading capture eliminates race conditions in
+    timing-sensitive operations
 - Health monitoring overhead:
   - Drain run recording is non-blocking and best-effort
   - Health queries use efficient database aggregations
@@ -1159,6 +1168,10 @@ Common issues and resolutions:
   events indicating deadline violations
 - **Bounded dispatch timeout**: Monitor for `queue-wake-failed` events with
   timeout messages indicating 5-second dispatch acknowledgement exceeded
+- **Timing-related issues**: The hardened timing logic now captures a single
+  clock reading to prevent race conditions. If you experience timing
+  inconsistencies, verify that the `startedAt` parameter is properly passed
+  through continuation chains.
 
 **Updated** CI/CD workflow troubleshooting:
 
@@ -1192,12 +1205,14 @@ Operational checks:
   functioning as part of the dual-trigger architecture.
 - **Updated** Check for `insufficient-dispatch-budget` events indicating
   deadline-related issues in continuation chains.
+- **Updated** Verify timing consistency by checking that single clock readings
+  are being used consistently across the queue dispatch system.
 
 **Section sources**
 
 - [queue-drain.ts:37-43](file://src/lib/queue-drain.ts#L37-L43)
 - [queue-drain.ts:57-124](file://src/lib/queue-drain.ts#L57-L124)
-- [queue-trigger.ts:24-99](file://src/lib/queue-trigger.ts#L24-L99)
+- [queue-trigger.ts:24-100](file://src/lib/queue-trigger.ts#L24-L100)
 - [queue-health.ts:80-101](file://src/lib/queue-health.ts#L80-L101)
 - [queue-health.ts:334-382](file://src/lib/queue-health.ts#L334-L382)
 - [route.ts (Queue health):11-23](file://src/app/api/queue/health/route.ts#L11-L23)
@@ -1215,25 +1230,32 @@ GitHub Actions serves as a resilient backup scheduler. The enhanced
 `queue-trigger.ts` module introduces `drainDispatchDeadline()` for consistent
 deadline calculation, `wakeQueue()` with deadline awareness and budget
 validation for immediate background dispatch, and `continueQueue()` with
-deadline propagation for self-sustaining queue processing chains. The refactored
-`drainBudgetMs()` function now accepts `maxDurationMs` parameter for accurate
-budget calculation, and the `DRAIN_COMPLETION_RESERVE_MS` constant ensures
-consistent timing calculations across the system. Both AI and render drain route
-handlers now propagate dispatch deadlines through continuation chains, ensuring
-consistent timing throughout the processing pipeline. The enhanced system
-includes comprehensive health monitoring, queue health validation, real-time
-visibility into drain status, failed jobs, and backlog conditions through
-dedicated queue monitoring endpoints, plus significantly improved CI/CD
-workflows with explicit HTTP status code validation and enhanced error reporting
-for Vercel SSO protection and secret drift scenarios. It supports both
-serverless-driven drains and long-lived workers, ensuring consistent behavior
-across deployment targets. Proper configuration of secrets, budgets, and
-environment variables is essential for stable operation. The integrated health
-monitoring system provides operational insights through structured logging,
-database-backed history, and administrative dashboards, helping maintain healthy
-throughput and quick recovery from interruptions. The enhanced CI/CD workflows
-now fail fast and provide detailed diagnostic information, preventing silent
-failures and enabling rapid resolution of deployment protection and credential
-drift issues. The dual-trigger architecture with deadline awareness ensures high
-availability and responsiveness while maintaining operational simplicity and
-reliability.
+deadline propagation for self-sustaining queue processing chains.
+
+**Updated** The system now features hardened timing logic that captures a single
+clock reading at the start of the wake function rather than calling `Date.now()`
+multiple times, preventing race conditions where time could advance between
+deadline calculation and guard check. This ensures consistent timing behavior
+across the queue dispatch system. The refactored `drainBudgetMs()` function now
+accepts `maxDurationMs` parameter for accurate budget calculation, and the
+`DRAIN_COMPLETION_RESERVE_MS` constant ensures consistent timing calculations
+across the system. Both AI and render drain route handlers now propagate
+dispatch deadlines through continuation chains, ensuring consistent timing
+throughout the processing pipeline.
+
+The enhanced system includes comprehensive health monitoring, queue health
+validation, real-time visibility into drain status, failed jobs, and backlog
+conditions through dedicated queue monitoring endpoints, plus significantly
+improved CI/CD workflows with explicit HTTP status code validation and enhanced
+error reporting for Vercel SSO protection and secret drift scenarios. It
+supports both serverless-driven drains and long-lived workers, ensuring
+consistent behavior across deployment targets. Proper configuration of secrets,
+budgets, and environment variables is essential for stable operation. The
+integrated health monitoring system provides operational insights through
+structured logging, database-backed history, and administrative dashboards,
+helping maintain healthy throughput and quick recovery from interruptions. The
+enhanced CI/CD workflows now fail fast and provide detailed diagnostic
+information, preventing silent failures and enabling rapid resolution of
+deployment protection and credential drift issues. The dual-trigger architecture
+with deadline awareness and hardened timing logic ensures high availability and
+responsiveness while maintaining operational simplicity and reliability.

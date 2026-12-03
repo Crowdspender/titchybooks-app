@@ -150,7 +150,8 @@ their roles.
   - Purpose: Prisma datasource URL for PostgreSQL
   - Type: String (URL)
   - Required: Yes
-  - Validation: Must be set; Prisma uses the PostgreSQL provider declared in `prisma/schema.prisma`
+  - Validation: Must be a valid PostgreSQL connection URL (postgresql:// or
+    postgres://)
   - Notes: Used in Prisma schema via environment variable substitution
 
 ### AWS S3 Integration
@@ -465,7 +466,8 @@ Note over Email : Password reset/welcome emails sent via Resend API
 - Variable: DATABASE_URL
 - Role: Provides the Prisma datasource URL for PostgreSQL
 - Behavior: Loaded via Prisma schema environment substitution
-- Validation: Must be set; the schema and migration provider are PostgreSQL
+- Validation: Must be a valid PostgreSQL URL; misconfiguration leads to startup
+  failures
 
 ```mermaid
 flowchart TD
@@ -947,7 +949,7 @@ development, staging, and production environments.
 
 ```bash
 # Database
-DATABASE_URL=postgresql://user:password@localhost:5432/titchybook
+DATABASE_URL="postgresql://USER:PASSWORD@HOST:PORT/DATABASE?sslmode=require"
 
 # AWS S3
 AWS_REGION=us-east-1
@@ -1030,8 +1032,8 @@ TEST_EMAIL=test@example.com
 
 ### Local Development vs Production Differences
 
-- Local: Use local PostgreSQL via DATABASE_URL; ensure AWS credentials are valid for
-  testing
+- Local: Use a local PostgreSQL database via DATABASE_URL; ensure AWS
+  credentials are valid for testing
 - Production: Use managed database and S3; restrict IAM policies; enforce HTTPS
   for NEXTAUTH_URL and NEXT_PUBLIC_AWS_BUCKET_URL
 - Local development can run without email service; production should always have

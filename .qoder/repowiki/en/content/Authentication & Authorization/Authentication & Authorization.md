@@ -318,10 +318,9 @@ flowchart TD
 A["Incoming Request"] --> MethodCheck{"SAFE_METHOD?"}
 MethodCheck --> |Yes| Allow["Allow request"]
 MethodCheck --> |No| PathCheck{"Path starts with /api/?"}
-PathCheck --> |No| AuthCheck["Check NextAuth session"]
-AuthCheck --> SessionValid{"Authenticated user?"}
-SessionValid --> |No| Redirect["Redirect to /login with callbackUrl"]
-SessionValid --> |Yes| Allow
+PathCheck --> |No| AuthCheck{"Has NextAuth session?"}
+AuthCheck --> |Yes| Allow
+AuthCheck --> |No| Redirect["Redirect to /login with callbackUrl"]
 PathCheck --> |Yes| AuthExempt{"Is /api/auth/* or /api/stripe/webhook?"}
 AuthExempt --> |Yes| Allow
 AuthExempt --> |No| FetchSite["Check sec-fetch-site header"]
@@ -382,7 +381,7 @@ KeepLimits --> Deny
 
 - Session strategy: JWT with role claims and secret rotation support
 - Token storage: Browser cookies managed by NextAuth
-- Secret rotation: AUTH_SECRET_3 > AUTH_SECRET_2 > AUTH_SECRET_1 when AUTH_SECRET and NEXTAUTH_SECRET are unset
+- Secret rotation: AUTH_SECRET_3 > AUTH_SECRET_2 > AUTH_SECRET_1 priority
 - Environment validation: Weak secret detection and rotation warnings
 - Token population: jwt callback attaches id and role
 - Session exposure: session callback exposes id, email, name, and role to
@@ -829,12 +828,12 @@ Enhanced CSRF protection through multiple layers of defense:
 
 Environment validation and session secret rotation capabilities:
 
-**Numbered Rotation Priority (only when AUTH_SECRET and NEXTAUTH_SECRET are unset):**
+**Rotation Priority:**
 
 - AUTH_SECRET_3 (highest priority)
 - AUTH_SECRET_2 (medium priority)
 - AUTH_SECRET_1 (lowest priority)
-- AUTH_SECRET or NEXTAUTH_SECRET takes precedence when either is set
+- Falls back to AUTH_SECRET or NEXTAUTH_SECRET if no numbered secrets exist
 
 **Validation and Security:**
 
@@ -925,8 +924,11 @@ AD["Admin Components"] --> AA
 
 ### Session Management
 
-- Numbered-secret rotation (`AUTH_SECRET_1..3`, with `AUTH_SECRET` and `NEXTAUTH_SECRET` unset) preserves overlap: Auth.js verifies with all configured numbered secrets and signs with the newest
-- Setting `AUTH_SECRET` or `NEXTAUTH_SECRET` selects a single secret; replacing it invalidates cookies signed with the previous secret
+- Secret rotation via the numbered list: when neither `AUTH_SECRET` nor
+  `NEXTAUTH_SECRET` is set, `@auth/core` builds a verification list from
+  `AUTH_SECRET_1..3` and signs with the newest present entry, so a rotation that
+  keeps the old secret in the list decodes existing sessions; replacing a single
+  `AUTH_SECRET`/`NEXTAUTH_SECRET` value does invalidate existing cookies.
 - Weak secret detection prevents insecure configurations
 - Environment validation catches misconfigurations at boot time
 - Graceful degradation maintains session availability during failures

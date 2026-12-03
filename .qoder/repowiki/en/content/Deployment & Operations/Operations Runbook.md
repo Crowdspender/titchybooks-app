@@ -103,6 +103,7 @@ EnvValidation["Environment Validation"]
 OfflineGuard["Offline Credential Guard"]
 NetworkGuard["Test Network Guard"]
 RehearsalHarness["Stripe Rehearsal Harness"]
+GuardedProcs["Guarded Test / Offline Tool Runners"]
 end
 subgraph "Persistence"
 Postgres["PostgreSQL (Neon)"]
@@ -119,8 +120,8 @@ NextApp --> Email
 HealthEndpoint --> Postgres
 QueueHealth --> Postgres
 EnvValidation --> NextApp
-OfflineGuard --> NextApp
-NetworkGuard --> NextApp
+OfflineGuard --> GuardedProcs
+NetworkGuard --> GuardedProcs
 RehearsalHarness --> Journal
 ```
 

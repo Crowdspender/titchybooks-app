@@ -555,14 +555,15 @@ GHA --> ProcessJobs
 
 The continueQueue() function provides intelligent monitoring capabilities:
 
-- **Pending Job Detection**: Checks for QUEUED jobs past their nextAttemptAt
-  time or PROCESSING jobs with expired leases
+- **Pending Job Detection**: Counts all QUEUED jobs (no `nextAttemptAt` due-time
+  filter) plus PROCESSING jobs with expired leases
 - **Queue-Specific Logic**: Different logic for AI and render queues based on
   their specific requirements
 - **Conditional Continuation**: Only triggers continuation when actual work
   remains, preventing unnecessary invocations
-- **Origin Validation**: Ensures continuation requests come from trusted origins
-  only
+- **Outgoing Destination Selection**: Derives the drain URL from `NEXTAUTH_URL`
+  so the `CRON_SECRET` is never forwarded to a caller-supplied host (incoming
+  continuation requests are authenticated by the drain routes via `CRON_SECRET`)
 - **Secret-Based Security**: Requires CRON_SECRET for all continuation requests
 
 **Updated** Enhanced with intelligent monitoring that checks for pending jobs

@@ -17,14 +17,14 @@
 
 **Changes Made**
 
-- Updated refund handling section to reflect re-read mechanism for pending
-  refunds that become succeeded without changing amount_refunded
-- Enhanced manual checkout session closure documentation with confirmed expiry
-  persistence under order lock
-- Updated reconciliation failure path documentation to reflect conditional
-  updates limited to specific statuses
-- Added new sections covering provider proof sealing and race condition
-  prevention
+- Enhanced refund handling section to reflect improved refund re-read logic
+  moved earlier in the validation sequence
+- Updated provider proof sealing documentation to include pre-validation of
+  provider snapshots and intent/session stamps
+- Added new sections covering enhanced race condition prevention during charge,
+  dispute, intent, and session validation transitions
+- Updated troubleshooting guide with additional validation checks for pending
+  refunds transitioning to succeeded status
 
 ## Table of Contents
 
@@ -431,22 +431,29 @@ AlertReview --> End
 - [schema.prisma:468-508](file://prisma/schema.prisma#L468-L508)
 - [schema.prisma:510-528](file://prisma/schema.prisma#L510-L528)
 
-### Refund Handling and Provider Proof Sealing
+### Refund Handling and Enhanced Provider Proof Sealing
 
-**Updated** Critical fix implemented to handle pending refunds that become
-succeeded without changing `amount_refunded`. The system now re-reads every
-refund before sealing provider proof to ensure accurate status tracking.
+**Updated** Critical enhancement implemented to handle pending refunds that
+become succeeded without changing `amount_refunded`. The system now performs
+comprehensive provider snapshot validation and intent/session stamp verification
+before processing refunds, preventing stale proof scenarios during charge,
+dispute, intent, or session validation transitions.
 
 Key improvements:
 
-- **Refund Re-read Mechanism**: After charge, dispute, intent, and session
-  validation, each refund is individually re-fetched as the final provider check
-  before sealing proof.
-- **Provider Proof Validation**: Fresh refund data validates identity, amount,
-  currency, and status against the originally discovered refund.
-- **Race Condition Prevention**: A transition after an earlier read, including
-  pending to succeeded without an `amount_refunded` change, throws
-  `ProviderSnapshotChanged` instead of publishing stale totals.
+- **Pre-Validation Provider Snapshot Checks**: Before processing any refunds,
+  the system validates provider snapshots and intent/session stamps to ensure
+  data consistency.
+- **Enhanced Refund Re-read Mechanism**: After initial refund discovery, each
+  refund is individually re-fetched to capture status transitions from pending
+  to succeeded, with validation occurring earlier in the sequence.
+- **Race Condition Prevention**: Transitions occurring before each refund's own
+  final re-read are rejected via `ProviderSnapshotChanged`. A transition that
+  occurs after a refund's own re-read can seal a temporarily-stale status; the
+  next canonical read compares the fresh provider status against the recorded
+  one and corrects it.
+- **Early Validation Sequence**: Provider snapshot validation now occurs before
+  refund processing to catch inconsistencies early.
 
 ```mermaid
 flowchart TD
@@ -454,10 +461,10 @@ Start(["Initial Refund Discovery"]) --> PageRefunds["Page through refunds"]
 PageRefunds --> CollectRefunds["Collect refund IDs and amounts"]
 CollectRefunds --> ReadCharge["Read charge for aggregate validation"]
 ReadCharge --> ValidateAggregate{"Aggregate matches?"}
-ValidateAggregate --> |Yes| ValidateRemaining["Validate disputes, intent, and session"]
+ValidateAggregate --> |Yes| PreValidate["Pre-validate provider snapshots and intent/session stamps"]
 ValidateAggregate --> |No| SnapshotChanged["Throw ProviderSnapshotChanged"]
-ValidateRemaining --> ReReadRefunds["Re-read each refund individually as final check"]
-ReReadRefunds --> ValidateFresh{"Fresh refund matches original?"}
+PreValidate --> ReReadRefunds["Re-read each refund individually with enhanced validation"]
+ReReadRefunds --> ValidateFresh{"Fresh refund matches original with enhanced checks?"}
 ValidateFresh --> |Yes| SealProof["Seal provider proof"]
 ValidateFresh --> |No| SnapshotChanged
 SealProof --> Complete(["Complete reconciliation"])
@@ -466,51 +473,45 @@ SnapshotChanged --> Retry(["Retry reconciliation"])
 
 **Diagram sources**
 
-- [payment-provider.ts:133-168](file://src/lib/orders/payment-provider.ts#L133-L168)
+- [payment-provider.ts:133-176](file://src/lib/orders/payment-provider.ts#L133-L176)
 
 **Section sources**
 
-- [payment-provider.ts:133-168](file://src/lib/orders/payment-provider.ts#L133-L168)
+- [payment-provider.ts:133-176](file://src/lib/orders/payment-provider.ts#L133-L176)
 
 ### Manual Checkout Session Closure Enhancement
 
-**Updated** Manual checkout session closure performs provider discovery and
-expiry before acquiring the order lock, then persists confirmed expiry under
-that lock with final state fences. The lock does not cover the interval between
-the initial session read and expiry.
+**Updated** Enhanced manual checkout session closure to persist confirmed expiry
+under order lock, preventing race conditions between session expiration and
+settlement operations.
 
 Key enhancements:
 
-- **Session Status Guards**: Paid or complete sessions require reconciliation;
-  only an open session is expired. A rejected expiry is treated as a
-  reconcile-first conflict.
-- **Confirmed Expiry Persistence**: After expiry, the order lock is acquired and
-  the current session ID, pending-payment status, and payment-hold state are
-  checked again before persisting expiry.
-- **Concurrent Settlement Handling**: Settlement may proceed during the unlocked
-  provider call. If it changes the order state, the final guard returns without
-  overwriting that outcome; the lock only serializes the final local update.
+- **Confirmed Expiry Persistence**: After successfully expiring a checkout
+  session, the confirmed expiry is persisted within the same transaction that
+  holds the order lock.
+- **Race Condition Limitation**: The provider `expireCheckoutSession()` call
+  happens before the order lock is taken, so the lock fences only database
+  persistence. A payment that settles concurrently is caught by the
+  paid/complete session guard (which throws `PaymentReviewRequired`) and by
+  later reconciliation rather than by the lock itself.
 - **Atomic State Updates**: Updates both payment attempt status and order state
   atomically under the order lock.
 
 ```mermaid
 flowchart TD
-Start(["Manual Settlement Request"]) --> CheckSession["Read checkout session"]
-CheckSession --> PaidOrComplete{"Paid or complete?"}
-PaidOrComplete --> |Yes| ReconcileFirst["Require reconciliation"]
-PaidOrComplete --> |No| SessionOpen{"Session is open?"}
-SessionOpen --> |Yes| ExpireSession["Call expireCheckoutSession() outside lock"]
+Start(["Manual Settlement Request"]) --> CheckSession["Check if checkout session exists"]
+CheckSession --> PaidCheck{"Session paid or complete?"}
+PaidCheck --> |Yes| Reject["Throw PaymentReviewRequired"]
+PaidCheck --> |No| SessionOpen{"Session is open?"}
+SessionOpen --> |Yes| ExpireSession["Call expireCheckoutSession()"]
 SessionOpen --> |No| SkipExpire["Skip expiration"]
-ExpireSession --> |Rejected| ReconcileFirst
-ExpireSession --> |Expired| AcquireLock["Acquire order lock (FOR UPDATE)"]
-SkipExpire --> AcquireLock
-AcquireLock --> VerifyState{"Same session and still pending, unheld?"}
-VerifyState --> |No| PreserveState["Return without overwriting concurrent outcome"]
-VerifyState --> |Yes| UpdateAttempts["Update OPEN attempts to EXPIRED"]
+ExpireSession --> AcquireLock["Acquire order lock (FOR UPDATE)"]
+AcquireLock --> VerifyState["Verify order state unchanged"]
+VerifyState --> UpdateAttempts["Update OPEN attempts to EXPIRED"]
 UpdateAttempts --> UpdateOrder["Update order: clear session, set FAILED"]
 UpdateOrder --> Complete(["Complete settlement"])
-PreserveState --> Complete
-ReconcileFirst --> End(["End"])
+SkipExpire --> AcquireLock
 ```
 
 **Diagram sources**
@@ -708,8 +709,10 @@ AuditDocs --> PrismaSchema
 - Preserve immutable rows; do not batch-delete attempts or events because they
   are part of financial evidence.
 - Monitor reconciliation mismatches and review queues to prevent backlog growth.
-- **New**: Refund re-read operations add additional provider API calls but
-  ensure data consistency at the cost of latency.
+- **Enhanced**: Refund re-read operations with pre-validation add additional
+  provider API calls but ensure data consistency at the cost of latency. The
+  enhanced validation sequence provides stronger guarantees against race
+  conditions.
 
 [No sources needed since this section provides general guidance]
 
@@ -747,19 +750,32 @@ Common reconciliation issues and their indicators:
   - Indicator: Refund appears successful in provider but not reflected in system
     totals.
   - Action: Check if refund status transitioned from pending to succeeded during
-    reconciliation; system should automatically re-read and update.
+    reconciliation; system should automatically re-read and update with enhanced
+    validation.
 
 - **Checkout session race conditions**
   - Indicator: Manual settlement conflicts with concurrent session expiration.
   - Action: Verify that session expiry was properly persisted under order lock;
     retry settlement operation.
 
+- **Provider snapshot validation failures**
+  - Indicator: `ProviderSnapshotChanged` errors during refund processing or
+    canonical retrieval.
+  - Action: Check if provider state changed during validation; the system will
+    automatically retry with enhanced pre-validation checks.
+
+- **Stale proof scenarios**
+  - Indicator: Refund status changes detected during charge, dispute, intent, or
+    session validation transitions.
+  - Action: The enhanced validation sequence should detect and prevent these
+    scenarios; retry reconciliation if transient provider state changes occur.
+
 **Section sources**
 
 - [PAYMENT_AND_PRINTING_AUDIT.md:155-165](file://docs/phase-0/PAYMENT_AND_PRINTING_AUDIT.md#L155-L165)
 - [PAYMENT_AND_PRINTING_AUDIT.md:186-195](file://docs/phase-0/PAYMENT_AND_PRINTING_AUDIT.md#L186-L195)
 - [migration.sql:74-103](file://prisma/migrations/20261120120000_payment_reconciliation/migration.sql#L74-L103)
-- [payment-provider.ts:160-168](file://src/lib/orders/payment-provider.ts#L160-L168)
+- [payment-provider.ts:160-176](file://src/lib/orders/payment-provider.ts#L160-L176)
 - [payment-reconciliation.ts:66-91](file://src/lib/orders/payment-reconciliation.ts#L66-L91)
 
 ## Conclusion
@@ -773,13 +789,16 @@ ambiguities, and held orders are surfaced for review rather than silently
 resolved.
 
 Recent critical improvements enhance reliability through comprehensive refund
-re-read mechanisms, enhanced checkout session closure with confirmed expiry
-persistence, and improved reconciliation failure handling with conditional
-status updates. These changes address edge cases where provider state
-transitions occur during reconciliation, ensuring data consistency even in
-complex concurrent scenarios. Future work should extend refund allocation,
-dispute accounting, and marketplace finance flows while preserving the immutable
-evidence model already established.
+re-read mechanisms with enhanced pre-validation, enhanced checkout session
+closure with confirmed expiry persistence, and improved reconciliation failure
+handling with conditional status updates. These changes address edge cases where
+provider state transitions occur during reconciliation, ensuring data
+consistency even in complex concurrent scenarios. The enhanced validation
+sequence now prevents stale proof scenarios during charge, dispute, intent, or
+session validation transitions, providing stronger guarantees against race
+conditions. Future work should extend refund allocation, dispute accounting, and
+marketplace finance flows while preserving the immutable evidence model already
+established.
 
 [No sources needed since this section summarizes without analyzing specific
 files]

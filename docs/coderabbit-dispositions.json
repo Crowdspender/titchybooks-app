@@ -1626,5 +1626,181 @@
   "00fee3c0-13a8-45ab-b0ae-2fac90d44d75": {
     "disposition": "false-positive",
     "reason": "`cleanupFixtures` deletes publication versions before submissions: `tests/fixtures/database.ts:94` runs `tx.publicationVersion.deleteMany({ where: { authorId: { in: users }, qualification: null } })`, scoped to users registered through `createUser`/`trackFixtureUser`. Qualified or sold editions are deliberately excluded and, per the adjacent comment, \"must be tested using transaction rollback\" - which is what `tests/integration/publication-registry.test.ts` does via `rehearsal()`, so those rows never reach the cleanup path."
+  },
+  "cf40dfa1-d2ce-4161-81c1-e6ae92526384": {
+    "disposition": "fixed",
+    "reason": "Kerning verified against design renderer; AI doc rewritten to the measured full-join rejection and the unkerned lower bound was removed from flow.ts/text-layout.ts (commit 0e629ff)."
+  },
+  "201bf6d6-264d-4ab4-9266-32f105b7991a": {
+    "disposition": "fixed",
+    "reason": "Guard now resolves symlink/junction targets via untouched realpathSync before the protected-name check; regression test added; runbook claim updated (commit 0e629ff)."
+  },
+  "66788efc-c547-4936-a770-3089e6c4988f": {
+    "disposition": "already-resolved",
+    "reason": "Guard wraps stream and promise filesystem APIs (createReadStream throws ENOENT synchronously, verified in batch B); runbook Offline Credential Guards section states all filesystem APIs are covered."
+  },
+  "e60152d0-ddbb-470a-bdf3-0671ef1f7e53": {
+    "disposition": "already-resolved",
+    "reason": "Same as 66788efc: sync/callback/promise/stream wrappers verified; createReadStream ENOENT behavior proven by marketplace-readiness-schema test."
+  },
+  "7619ec7e-253e-4446-a59f-fad5fbccbefe": {
+    "disposition": "fixed",
+    "reason": "Runbook harness-journal sequence updated: pending call with budget+idempotency key persisted before dispatch; UNCONFIRMED_REQUEST refusal documented (commit 0e629ff)."
+  },
+  "c9c1987e-5def-434f-b8d8-5ae85f37f98c": {
+    "disposition": "fixed",
+    "reason": "Duplicate of 7619ec7e from a parallel run; same durable pre-call pending sequence applied to the runbook."
+  },
+  "ba6a8323-1b59-4a4a-aee8-d1ed35209903": {
+    "disposition": "fixed",
+    "reason": "Runbook Network Guards now states guarded runners cannot issue a real Stripe request (preloads + cleared key + synthetic transport) and names the only live test-mode processes (--execute/--recover)."
+  },
+  "47d8ac83-d066-49a7-8702-6ac99f9bf07b": {
+    "disposition": "fixed",
+    "reason": "Verified stamp re-read covers metadata before refunds and attribution is DB-keyed; focused metadata-drift test added to payment-provider.test.ts proving the later reference check holds the drifted proof (commit 0e629ff)."
+  },
+  "006738c6-e3ef-4924-845c-a98893200e82": {
+    "disposition": "skipped",
+    "reason": "Guard throws ENOENT synchronously for createReadStream (verified against offline-credential-guard.mjs), so the existing synchronous assertion is correct; no stream-error split needed."
+  },
+  "51e55429-b5c7-4bc5-8098-0e939a574393": {
+    "disposition": "fixed",
+    "reason": "Marketplace System.md checkout text now states a shipping address is required for any basket containing physical copies, including mixed baskets (commit 0e629ff)."
+  },
+  "f8175d19-7fb6-4b4a-9b0f-91ea2e7fa840": {
+    "disposition": "fixed",
+    "reason": "Downloads diagram gained an ItemLimit rejection branch returning 429; success continues to Authorize (commit 0e629ff)."
+  },
+  "4405354a-213c-4029-be7a-dcde314d2f62": {
+    "disposition": "fixed",
+    "reason": "Duplicate-as-draft troubleshooting entry now separates a failed request (no copy exists; resolve and retry) from a successful duplication (copy reopenable) (commit 0e629ff)."
+  },
+  "54d406d8-39de-41a2-9988-7b8368060189": {
+    "disposition": "already-resolved",
+    "reason": "Current regenerated Operations Runbook renders the element as backticked code (<main>); nothing left to change."
+  },
+  "c60596e4-6118-4c06-beda-bd97c3805b87": {
+    "disposition": "already-resolved",
+    "reason": "Verified: the skipped-cover notice is rendered outside the running branch, gated on phase !== form, so completed jobs show the skip reason."
+  },
+  "43446616-e61c-4d3f-a4d6-2b9a5ce34256": {
+    "disposition": "fixed",
+    "reason": "Doc: replaced the single secret-rotation claim with the AUTH_SECRET/NEXTAUTH_SECRET precedence + rotation nuance."
+  },
+  "abe721d0-230d-4127-97fe-a276bcc89e43": {
+    "disposition": "fixed",
+    "reason": "Doc: qualified the stale-proof prevention claim to transitions before each refund's own final re-read; later transitions corrected on the next canonical read."
+  },
+  "9ac93f63-a6d9-4d02-a92a-027ebc89633b": {
+    "disposition": "fixed",
+    "reason": "Doc: added the paid/complete reject branch (throws PaymentReviewRequired) to the manual-closure diagram before SessionOpen."
+  },
+  "a238bf77-f11b-41cf-8008-9e2a6b1712d9": {
+    "disposition": "fixed",
+    "reason": "Doc: limited the lock claim; expireCheckoutSession precedes the order lock, so the lock fences only DB persistence; concurrent settlements caught by the paid/complete guard and later reconciliation."
+  },
+  "e4724408-75de-47e4-8a66-5847bbe96472": {
+    "disposition": "already-resolved",
+    "reason": "Regenerated doc now describes the budget-skip guard (insufficient-dispatch-budget) and deadline propagation; near-deadline skip is by-design and the scheduled backup picks work up."
+  },
+  "f752bfb2-72f2-4769-aaf4-fa91691449c4": {
+    "disposition": "fixed",
+    "reason": "Doc: added a separate /api/ai/books participant so the enqueue caller is distinct from the /api/ai/drain route."
+  },
+  "9f6b11df-1b03-4230-9a63-b94e86c7de33": {
+    "disposition": "fixed",
+    "reason": "Doc: split the flow so the app returns success immediately after enqueue while the drain runs on a separate async after() path."
+  },
+  "56943e8f-9202-457a-9768-e24af58f9a33": {
+    "disposition": "fixed",
+    "reason": "Duplicate of the auth rotation finding; same fix applied."
+  },
+  "a7ce0009-a38c-4cec-af59-cd380dac4fea": {
+    "disposition": "fixed",
+    "reason": "Doc: proxy diagram now branches on session with Redirect to /login with callbackUrl."
+  },
+  "1f8a68a4-2536-4b76-847b-298a10108467": {
+    "disposition": "fixed",
+    "reason": "Duplicate auth diagram finding; same fix applied."
+  },
+  "055bc730-13a5-4c3f-b3a7-ccf3c20c22fb": {
+    "disposition": "fixed",
+    "reason": "Doc: corrected DATABASE_URL/architecture claims from SQLite to PostgreSQL."
+  },
+  "4fc9713d-92c2-4ca6-9c58-fded8afe6cd9": {
+    "disposition": "fixed",
+    "reason": "Duplicate env SQLite finding; corrected to PostgreSQL."
+  },
+  "9139d307-d14c-4ef9-a483-3766d75fd52f": {
+    "disposition": "fixed",
+    "reason": "Duplicate env SQLite finding; corrected to PostgreSQL."
+  },
+  "9bbadb63-64eb-4fab-844b-bddc77d0c7f2": {
+    "disposition": "fixed",
+    "reason": "Duplicate env SQLite finding; corrected to PostgreSQL."
+  },
+  "d24e4ac3-9611-4f6c-aa39-923acda7bad0": {
+    "disposition": "fixed",
+    "reason": "Duplicate env SQLite finding; corrected to PostgreSQL."
+  },
+  "37e27b88-7e64-4824-800c-cfad4d8bb39a": {
+    "disposition": "already-resolved",
+    "reason": "The env-doc SQLite claims that created this cross-doc conflict are now corrected to PostgreSQL; migration_lock.toml and schema.prisma already state PostgreSQL."
+  },
+  "74efe3d2-a840-44b2-b526-a4c5a15cf054": {
+    "disposition": "fixed",
+    "reason": "Doc: conservation troubleshooting now states refund totals match shipping plus allocation sums."
+  },
+  "add270eb-4154-49ef-8237-a3d3926e0f9b": {
+    "disposition": "fixed",
+    "reason": "Duplicate conservation finding; same fix applied."
+  },
+  "a8753883-8e3d-49d8-bdf4-b67b01eb56ae": {
+    "disposition": "already-resolved",
+    "reason": "Regenerated condense diagram routes all content through condenseSectionToFrame with a listLike branch; no single-paragraph narrative is routed away."
+  },
+  "7f70746d-05e7-43a3-a044-29f72de4a5ae": {
+    "disposition": "fixed",
+    "reason": "Doc: pending-job detection description no longer claims a nextAttemptAt due-time filter (continueQueue counts all QUEUED)."
+  },
+  "8f544459-9ae7-48d4-a599-5f514f5331b3": {
+    "disposition": "fixed",
+    "reason": "Doc: reframed to outgoing destination selection from NEXTAUTH_URL; incoming requests authenticated by drain routes via CRON_SECRET."
+  },
+  "f8956dbb-7105-49d4-848d-c500cf10ddf6": {
+    "disposition": "fixed",
+    "reason": "Doc: schedule and workflow_dispatch are now independent edges into both drain endpoints."
+  },
+  "3ab411d2-cf37-4c72-89c7-461008339914": {
+    "disposition": "fixed",
+    "reason": "Doc: strict-mode locators described as resolving to exactly one element; unscoped duplicate matches raise a strict-mode violation."
+  },
+  "a0ddf9b9-bacb-45b0-9911-3b95f7498d77": {
+    "disposition": "fixed",
+    "reason": "Doc: credential/network guards now connect to guarded test/offline runner node instead of the production Next.js app."
+  },
+  "f7f6d71d-e818-4fa3-b2bc-f3ca2acbfa93": {
+    "disposition": "fixed",
+    "reason": "Duplicate runbook guards finding; same fix applied."
+  },
+  "fe98547b-027e-4290-ae4f-7bb8627ed9b8": {
+    "disposition": "already-resolved",
+    "reason": "queue-trigger.ts was rewritten after review: wakeQueue captures a single clock reading and skips on insufficient budget; findings target commit 9303356."
+  },
+  "11d9ed7c-d250-41d3-a50e-85ee07db3089": {
+    "disposition": "already-resolved",
+    "reason": "Superseded by the current deadline-guard implementation in queue-trigger.ts."
+  },
+  "14ad5d2d-6a66-4697-b984-5a626aca8a4a": {
+    "disposition": "already-resolved",
+    "reason": "Current code awaits tracked dispatch with a 5s ack bound and 25s reserve; finding targets the pre-rewrite revision."
+  },
+  "3c2ccf7c-7634-48f3-9843-8e8c19b1c27b": {
+    "disposition": "already-resolved",
+    "reason": "Parent abort intentionally does not kill the child invocation; current design supersedes the reviewed revision."
+  },
+  "8a6e4211-df1b-4aa1-801a-f06bdd04b408": {
+    "disposition": "already-resolved",
+    "reason": "Each loader in page.tsx has its own try/catch, so Promise.all cannot reject; finding already addressed at HEAD."
   }
 }
