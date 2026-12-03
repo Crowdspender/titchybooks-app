@@ -29,20 +29,30 @@
 - [route.ts](file://src/app/api/queue/health/route.ts)
 - [queue-drain.ts](file://src/lib/queue-drain.ts)
 - [queue-health.ts](file://src/lib/queue-health.ts)
+- [queue-trigger.ts](file://src/lib/queue-trigger.ts)
 - [rate-limit.ts](file://src/lib/rate-limit.ts)
 - [ai-book-worker.ts](file://src/workers/ai-book-worker.ts)
 - [render-worker.ts](file://src/workers/render-worker.ts)
+- [layout.tsx](file://src/app/layout.tsx)
 </cite>
 
 ## Update Summary
+
 **Changes Made**
-- Expanded test suite documentation to cover over 50 new test files across marketplace acceptance testing, payment reconciliation scenarios, AI book recovery paths, queue health validation, and rate limiting behavior
-- Added comprehensive coverage of browser automation tests for marketplace flows including basket management, checkout gating, finance desk access control, and responsive UI validation
-- Enhanced integration test documentation with real Postgres database scenarios covering payment reconciliation, event deduplication, dispute handling, and admin audit trails
-- Updated unit test coverage to include marketplace pricing workbench interactions, queue health assessment logic, and rate limit bucket atomicity
-- Added new sections documenting the expanded test matrix and its relationship to production business logic
+
+- Updated GitHub Actions drain workflow documentation to reflect its role as a
+  backup trigger mechanism rather than primary scheduler
+- Added comprehensive coverage of the dual-trigger approach where
+  application-triggered drains create self-sustaining chains
+- Enhanced queue processing documentation to explain the automatic continuation
+  mechanism via `continueQueue` and `wakeQueue` functions
+- Updated troubleshooting guide with new information about the backup workflow
+  behavior and self-sustaining chain mechanics
+- Revised architecture diagrams to show the dual-trigger relationship between
+  application drains and GitHub Actions backup
 
 ## Table of Contents
+
 1. [Introduction](#introduction)
 2. [Project Structure](#project-structure)
 3. [Core Components](#core-components)
@@ -55,17 +65,40 @@
 10. [Conclusion](#conclusion)
 
 ## Introduction
-This document explains the CI/CD pipeline and automated testing strategy for the application. It covers how continuous integration runs reliability checks, how unit, integration, and browser tests are configured and executed, and how a secure test environment isolates databases and external services during CI and local runs. The test suite has been massively expanded to include over 50 new test files covering marketplace acceptance testing, payment reconciliation scenarios, AI book recovery paths, queue health validation, and rate limiting behavior. Additionally, it documents the automated background job processing system that handles AI book generation and PDF rendering queues through scheduled GitHub Actions workflows.
+
+This document explains the CI/CD pipeline and automated testing strategy for the
+application. It covers how continuous integration runs reliability checks, how
+unit, integration, and browser tests are configured and executed, and how a
+secure test environment isolates databases and external services during CI and
+local runs. The test suite has been massively expanded to include over 50 new
+test files covering marketplace acceptance testing, payment reconciliation
+scenarios, AI book recovery paths, queue health validation, and rate limiting
+behavior. Additionally, it documents the dual-trigger background job processing
+system that handles AI book generation and PDF rendering queues through both
+application-triggered drains and a GitHub Actions backup workflow.
 
 ## Project Structure
+
 The testing and CI infrastructure is organized around:
-- GitHub Actions workflows that orchestrate dependency installation, database setup, migrations, linting, type checking, and all test suites.
-- A separate automated queue draining workflow that processes background jobs every 5 minutes with manual dispatch capability.
-- A unified test entry script that delegates to Prisma, Vitest, and Playwright with consistent environment variables.
-- Separate configurations for unit and integration tests, plus a Playwright configuration that starts a Next.js server on a dedicated port for end-to-end scenarios.
-- A strict test environment helper that enforces safe database targets and overrides sensitive provider credentials.
-- Background job processing infrastructure supporting both long-lived worker processes and serverless queue draining.
-- **New** Comprehensive test coverage spanning marketplace flows, payment reconciliation, queue health monitoring, and rate limiting with real Postgres database integration.
+
+- GitHub Actions workflows that orchestrate dependency installation, database
+  setup, migrations, linting, type checking, and all test suites.
+- A dual-trigger queue draining system where application-triggered drains create
+  self-sustaining chains, with GitHub Actions serving as a backup mechanism
+  running every 5 minutes.
+- A unified test entry script that delegates to Prisma, Vitest, and Playwright
+  with consistent environment variables.
+- Separate configurations for unit and integration tests, plus a Playwright
+  configuration that starts a Next.js server on a dedicated port for end-to-end
+  scenarios.
+- A strict test environment helper that enforces safe database targets and
+  overrides sensitive provider credentials.
+- Background job processing infrastructure supporting both long-lived worker
+  processes and serverless queue draining with automatic continuation.
+- **Updated** Comprehensive test coverage spanning marketplace flows, payment
+  reconciliation, queue health monitoring, and rate limiting with real Postgres
+  database integration, now including enhanced browser automation with proper
+  layout-aware locators.
 
 ```mermaid
 graph TB
@@ -79,52 +112,99 @@ E --> H["Build app"]
 H --> I["Playwright install"]
 I --> J["Browser tests (Playwright)"]
 J --> K["Artifacts on failure"]
-L["Queue Draining<br/>.github/workflows/drain.yml"] --> M["Schedule: Every 5 min"]
-M --> N["Manual Dispatch"]
-N --> O["AI Queue Drain Endpoint"]
-N --> P["Render Queue Drain Endpoint"]
-O --> Q["Serverless Job Processing"]
-P --> R["Serverless Job Processing"]
-S["Expanded Test Suite<br/>50+ New Tests"] --> T["Marketplace Acceptance"]
-S --> U["Payment Reconciliation"]
-S --> V["AI Book Recovery"]
-S --> W["Queue Health Validation"]
-S --> X["Rate Limiting Behavior"]
+L["Application-Triggered Drains<br/>Primary Mechanism"] --> M["Job Submission"]
+M --> N["Drain Endpoint"]
+N --> O["Process Jobs"]
+O --> P{"Work Remains?"}
+P --> |Yes| Q["continueQueue()"]
+Q --> R["wakeQueue()"]
+R --> N
+P --> |No| S["Stop Chain"]
+T["GitHub Actions Backup<br/>.github/workflows/drain.yml"] --> U["Schedule: Every 5 min"]
+T --> V["Manual Dispatch"]
+U --> W["AI Queue Drain Endpoint"]
+U --> X["Render Queue Drain Endpoint"]
+V --> W
+V --> X
+W --> Y["Serverless Job Processing"]
+X --> Z["Serverless Job Processing"]
+S2["Expanded Test Suite<br/>50+ New Tests"] --> T2["Marketplace Acceptance"]
+S2 --> T3["Payment Reconciliation"]
+S2 --> T4["AI Book Recovery"]
+S2 --> T5["Queue Health Validation"]
+S2 --> T6["Rate Limiting Behavior"]
+S2 --> T7["Enhanced Browser Automation"]
 ```
 
 **Diagram sources**
+
 - [ci.yml:1-58](file://.github/workflows/ci.yml#L1-L58)
-- [drain.yml:1-44](file://.github/workflows/drain.yml#L1-L44)
-- [package.json:5-25](file://package.json#L5-L25)
+- [drain.yml:1-80](file://.github/workflows/drain.yml#L1-L80)
+- [route.ts:1-42](file://src/app/api/ai/drain/route.ts#L1-L42)
+- [route.ts:1-33](file://src/app/api/render/drain/route.ts#L1-L33)
+- [queue-trigger.ts:1-74](file://src/lib/queue-trigger.ts#L1-L74)
 
 **Section sources**
+
 - [ci.yml:1-58](file://.github/workflows/ci.yml#L1-L58)
-- [drain.yml:1-44](file://.github/workflows/drain.yml#L1-L44)
+- [drain.yml:1-80](file://.github/workflows/drain.yml#L1-L80)
 - [package.json:5-25](file://package.json#L5-L25)
 
 ## Core Components
-- CI pipeline job: provisions a PostgreSQL service, sets test-only environment variables, runs migrations, lints, typechecks, executes unit and integration tests, builds the app, installs Playwright browsers, and runs browser tests. Artifacts are uploaded on failure.
-- **New** Queue draining workflow: automated background job processor running every 5 minutes via GitHub Actions schedule, with manual dispatch capability for immediate processing.
-- Test scripts: a single CLI wrapper that invokes Prisma, Vitest, and Playwright with shared environment variables.
-- Unit test runner: Vitest configured for Node environment with alias resolution and isolated mocks.
-- Integration test runner: Vitest configured for serial execution against a live test database.
-- Browser test runner: Playwright configured to start a Next.js server on port 3100, run Chromium tests, capture traces/screenshots on failure, and enforce forbidOnly in CI.
-- Test environment helper: validates TEST_DATABASE_URL format and hostname, forces test-only credentials, and ensures application DATABASE_URL is never used by tests.
-- **New** Queue processing infrastructure: bounded, resume-based queue drain system for serverless hosts that claims due jobs and processes them within wall-clock budgets, with lease-based recovery for unfinished work.
-- **New** Comprehensive test coverage: marketplace acceptance testing validates order creation, quote validation, and settlement flows; payment reconciliation tests ensure atomic payment processing with Stripe events; queue health monitoring provides operational visibility; rate limiting tests verify durable fixed-window throttling.
+
+- CI pipeline job: provisions a PostgreSQL service, sets test-only environment
+  variables, runs migrations, lints, typechecks, executes unit and integration
+  tests, builds the app, installs Playwright browsers, and runs browser tests.
+  Artifacts are uploaded on failure.
+- **Updated** Dual-trigger queue draining system: application-triggered drains
+  create self-sustaining chains that automatically continue processing when work
+  remains, with GitHub Actions serving as a backup mechanism running every 5
+  minutes for resilience.
+- Test scripts: a single CLI wrapper that invokes Prisma, Vitest, and Playwright
+  with shared environment variables.
+- Unit test runner: Vitest configured for Node environment with alias resolution
+  and isolated mocks.
+- Integration test runner: Vitest configured for serial execution against a live
+  test database.
+- Browser test runner: Playwright configured to start a Next.js server on port
+  3100, run Chromium tests, capture traces/screenshots on failure, and enforce
+  forbidOnly in CI.
+- Test environment helper: validates TEST_DATABASE_URL format and hostname,
+  forces test-only credentials, and ensures application DATABASE_URL is never
+  used by tests.
+- **Updated** Queue processing infrastructure: bounded, resume-based queue drain
+  system for serverless hosts that claims due jobs and processes them within
+  wall-clock budgets, with lease-based recovery for unfinished work and
+  automatic continuation via `continueQueue` and `wakeQueue` functions.
+- **Updated** Comprehensive test coverage: marketplace acceptance testing
+  validates order creation, quote validation, and settlement flows; payment
+  reconciliation tests ensure atomic payment processing with Stripe events;
+  queue health monitoring provides operational visibility; rate limiting tests
+  verify durable fixed-window throttling; browser automation tests now handle
+  layout-aware locators and defensive programming patterns.
 
 **Section sources**
+
 - [ci.yml:1-58](file://.github/workflows/ci.yml#L1-L58)
-- [drain.yml:1-44](file://.github/workflows/drain.yml#L1-L44)
+- [drain.yml:1-80](file://.github/workflows/drain.yml#L1-L80)
 - [test-db.ts:1-27](file://scripts/test-db.ts#L1-L27)
 - [vitest.config.mts:1-13](file://vitest.config.mts#L1-L13)
 - [vitest.integration.config.mts:1-19](file://vitest.integration.config.mts#L1-L19)
 - [playwright.config.ts:1-25](file://playwright.config.ts#L1-L25)
 - [test-environment.mts:1-28](file://scripts/test-environment.mts#L1-L28)
-- [queue-drain.ts:1-91](file://src/lib/queue-drain.ts#L1-L91)
+- [queue-drain.ts:1-120](file://src/lib/queue-drain.ts#L1-L120)
+- [queue-trigger.ts:1-74](file://src/lib/queue-trigger.ts#L1-L74)
 
 ## Architecture Overview
-The CI pipeline coordinates multiple stages to ensure code quality and correctness before merging or deploying. The queue draining system provides background job processing capabilities for serverless environments where long-lived worker processes cannot be maintained. The expanded test suite now covers critical business domains including marketplace operations, payment reconciliation, queue health monitoring, and rate limiting behavior. The flow below maps directly to the workflow steps and scripts.
+
+The CI pipeline coordinates multiple stages to ensure code quality and
+correctness before merging or deploying. The dual-trigger queue draining system
+provides robust background job processing capabilities where
+application-triggered drains create self-sustaining chains for immediate
+processing, while GitHub Actions serves as a reliable backup mechanism. The
+expanded test suite now covers critical business domains including marketplace
+operations, payment reconciliation, queue health monitoring, and rate limiting
+behavior. The flow below maps directly to the workflow steps and scripts.
 
 ```mermaid
 sequenceDiagram
@@ -136,9 +216,10 @@ participant PRISMA as "Prisma CLI"
 participant VITEST as "Vitest"
 participant PW as "Playwright"
 participant NEXT as "Next.js Server"
-participant DRAIN as "Drain Workflow"
+participant APP as "Application Drains"
+participant BACKUP as "Backup Workflow"
 participant API as "Queue Endpoints"
-Note over GH,DRAIN : Two parallel workflows operate independently
+Note over GH,BACKUP : Primary vs Backup Trigger Mechanisms
 GH->>OS : Start CI job
 OS->>PG : Start postgres : 16 with health checks
 OS->>NPM : npm ci
@@ -154,26 +235,38 @@ OS->>PW : install browsers
 OS->>NEXT : start server on 3100
 OS->>PW : playwright test (browser)
 PW-->>GH : Upload artifacts on failure
-DRAIN->>API : POST /api/ai/drain (every 5 min)
-DRAIN->>API : POST /api/render/drain (every 5 min)
+APP->>API : POST /api/ai/drain (application-triggered)
+APP->>API : POST /api/render/drain (application-triggered)
 API->>API : Process jobs within budget
-API-->>DRAIN : Return drain summary
+API->>APP : continueQueue() if work remains
+APP->>APP : wakeQueue() for next invocation
+BACKUP->>API : POST /api/ai/drain (every 5 min backup)
+BACKUP->>API : POST /api/render/drain (every 5 min backup)
+API->>API : Process jobs within budget
+API-->>BACKUP : Return drain summary
 ```
 
 **Diagram sources**
+
 - [ci.yml:1-58](file://.github/workflows/ci.yml#L1-L58)
-- [drain.yml:1-44](file://.github/workflows/drain.yml#L1-L44)
+- [drain.yml:1-80](file://.github/workflows/drain.yml#L1-L80)
 - [test-db.ts:1-27](file://scripts/test-db.ts#L1-L27)
 - [playwright.config.ts:16-23](file://playwright.config.ts#L16-L23)
+- [route.ts:1-42](file://src/app/api/ai/drain/route.ts#L1-L42)
+- [route.ts:1-33](file://src/app/api/render/drain/route.ts#L1-L33)
+- [queue-trigger.ts:1-74](file://src/lib/queue-trigger.ts#L1-L74)
 
 ## Detailed Component Analysis
 
 ### CI Workflow Reliability Checks
+
 - Triggers on pull requests and pushes.
 - Uses an Ubuntu runner with a 20-minute timeout.
 - Spins up a PostgreSQL service with explicit credentials and health checks.
 - Sets TEST_DATABASE_URL and DATABASE_URL to point at the service container.
-- Executes dependency audit, Prisma generation/validation, migration deployment, linting, typechecking, pricing tests, unit tests, integration tests, app build, Playwright browser install, and browser tests.
+- Executes dependency audit, Prisma generation/validation, migration deployment,
+  linting, typechecking, pricing tests, unit tests, integration tests, app
+  build, Playwright browser install, and browser tests.
 - Uploads Playwright reports and test results on failure for 7 days.
 
 ```mermaid
@@ -195,53 +288,84 @@ Artifacts --> |No| End(["Success"])
 ```
 
 **Diagram sources**
+
 - [ci.yml:1-58](file://.github/workflows/ci.yml#L1-L58)
 
 **Section sources**
+
 - [ci.yml:1-58](file://.github/workflows/ci.yml#L1-L58)
 
-### Automated Queue Draining Workflow
-**New** The queue draining workflow provides automated background job processing for serverless environments where long-lived worker processes cannot be maintained.
+### Dual-Trigger Queue Draining System
 
-- **Schedule**: Runs every 5 minutes using GitHub Actions cron syntax (`*/5 * * * *`).
-- **Manual Dispatch**: Supports manual triggering via GitHub Actions UI for immediate processing.
-- **Concurrency Control**: Uses `cancel-in-progress: false` to prevent overlapping drain operations.
-- **Security**: Requires `PROD_URL` and `CRON_SECRET` repository secrets for authenticated access.
+**Updated** The queue draining system now operates as a dual-trigger mechanism
+where application-triggered drains create self-sustaining chains, with GitHub
+Actions serving as a backup mechanism.
+
+- **Primary Trigger**: Application-triggered drains process jobs immediately
+  when submitted, creating self-sustaining chains through `continueQueue()` and
+  `wakeQueue()` functions.
+- **Backup Trigger**: GitHub Actions workflow runs every 5 minutes as a safety
+  net, ensuring work continues even if the application chain breaks.
+- **Self-Sustaining Chains**: Each drain invocation calls `continueQueue()`
+  which checks for remaining work and automatically triggers the next drain via
+  `wakeQueue()`.
+- **Concurrency Control**: Uses `cancel-in-progress: false` to prevent
+  overlapping drain operations.
+- **Security**: Requires `PROD_URL` and `CRON_SECRET` repository secrets for
+  authenticated access.
 - **Timeout**: Limited to 5 minutes per run to prevent resource exhaustion.
-- **Endpoints**: Calls `/api/ai/drain` and `/api/render/drain` with Bearer token authentication.
+- **Endpoints**: Calls `/api/ai/drain` and `/api/render/drain` with Bearer token
+  authentication.
 
 ```mermaid
 flowchart TD
-Schedule["GitHub Actions Schedule<br/>Every 5 minutes"] --> Trigger["Workflow Trigger"]
-Trigger --> Concurrency["Check Concurrency Lock"]
-Concurrent["Manual Dispatch"] --> Trigger
-Trigger --> Auth["Validate CRON_SECRET"]
-Auth --> AIDrain["POST /api/ai/drain"]
-Auth --> RenderDrain["POST /api/render/drain"]
-AIDrain --> AISummary["Process AI Jobs"]
-RenderDrain --> RenderSummary["Process Render Jobs"]
-AISummary --> Complete["Complete"]
-RenderSummary --> Complete
+Submit["Job Submission"] --> AppDrain["Application-Triggered Drain"]
+AppDrain --> Process["Process Jobs Within Budget"]
+Process --> CheckWork{"Work Remains?"}
+CheckWork --> |Yes| Continue["continueQueue()"]
+Continue --> Wake["wakeQueue()"]
+Wake --> NextDrain["Next Drain Invocation"]
+NextDrain --> Process
+CheckWork --> |No| Stop["Chain Stops"]
+Schedule["GitHub Actions Schedule<br/>Every 5 minutes"] --> BackupDrain["Backup Drain"]
+BackupDrain --> Process
+Manual["Manual Dispatch"] --> BackupDrain
 ```
 
 **Diagram sources**
-- [drain.yml:1-44](file://.github/workflows/drain.yml#L1-L44)
-- [route.ts:1-28](file://src/app/api/ai/drain/route.ts#L1-L28)
-- [route.ts:1-27](file://src/app/api/render/drain/route.ts#L1-L27)
+
+- [drain.yml:1-80](file://.github/workflows/drain.yml#L1-L80)
+- [route.ts:1-42](file://src/app/api/ai/drain/route.ts#L1-L42)
+- [route.ts:1-33](file://src/app/api/render/drain/route.ts#L1-L33)
+- [queue-trigger.ts:1-74](file://src/lib/queue-trigger.ts#L1-L74)
 
 **Section sources**
-- [drain.yml:1-44](file://.github/workflows/drain.yml#L1-L44)
-- [route.ts:1-28](file://src/app/api/ai/drain/route.ts#L1-L28)
-- [route.ts:1-27](file://src/app/api/render/drain/route.ts#L1-L27)
+
+- [drain.yml:1-80](file://.github/workflows/drain.yml#L1-L80)
+- [route.ts:1-42](file://src/app/api/ai/drain/route.ts#L1-L42)
+- [route.ts:1-33](file://src/app/api/render/drain/route.ts#L1-L33)
+- [queue-trigger.ts:1-74](file://src/lib/queue-trigger.ts#L1-L74)
 
 ### Queue Processing Infrastructure
-**New** The queue processing system provides bounded, resume-based job processing designed for serverless environments.
 
-- **Budget Management**: Each drain invocation operates within a configurable wall-clock budget (default 45 seconds).
-- **Lease-Based Recovery**: Unfinished jobs are abandoned when budget expires; leases expire allowing later invocations to resume from persisted stages.
-- **Security Model**: Requires `CRON_SECRET` environment variable and Bearer token authentication for all drain endpoints.
-- **Error Handling**: Transient database errors stop processing; job processors handle their own errors and mark jobs as FAILED.
-- **Worker Alternative**: Long-lived worker processes (`worker:ai`, `worker:render`) provide alternative processing for non-serverless environments.
+**Updated** The queue processing system provides bounded, resume-based job
+processing designed for serverless environments with automatic continuation
+mechanisms.
+
+- **Budget Management**: Each drain invocation operates within a configurable
+  wall-clock budget (default 45 seconds).
+- **Lease-Based Recovery**: Unfinished jobs are abandoned when budget expires;
+  leases expire allowing later invocations to resume from persisted stages.
+- **Security Model**: Requires `CRON_SECRET` environment variable and Bearer
+  token authentication for all drain endpoints.
+- **Error Handling**: Transient database errors stop processing; job processors
+  handle their own errors and mark jobs as FAILED.
+- **Automatic Continuation**: After processing, drains call `continueQueue()` to
+  check for remaining work and `wakeQueue()` to trigger the next invocation if
+  needed.
+- **Worker Alternative**: Long-lived worker processes (`worker:ai`,
+  `worker:render`) provide alternative processing for non-serverless
+  environments.
 
 ```mermaid
 flowchart TD
@@ -254,20 +378,33 @@ Success --> |No| Error["Handle Error"]
 Error --> Next["Try Next Job"]
 Finish --> Next
 Next --> Claim
+AfterDrain["After Drain Complete"] --> ContinueCheck["continueQueue()"]
+ContinueCheck --> HasWork{"Work Remains?"}
+HasWork --> |Yes| Wake["wakeQueue()"]
+Wake --> NextDrain["Next Drain Invocation"]
+HasWork --> |No| Stop["Stop Chain"]
 ```
 
 **Diagram sources**
-- [queue-drain.ts:38-90](file://src/lib/queue-drain.ts#L38-L90)
+
+- [queue-drain.ts:38-119](file://src/lib/queue-drain.ts#L38-L119)
+- [queue-trigger.ts:61-74](file://src/lib/queue-trigger.ts#L61-L74)
 
 **Section sources**
-- [queue-drain.ts:1-91](file://src/lib/queue-drain.ts#L1-L91)
+
+- [queue-drain.ts:1-120](file://src/lib/queue-drain.ts#L1-L120)
+- [queue-trigger.ts:1-74](file://src/lib/queue-trigger.ts#L1-L74)
 - [ai-book-worker.ts:1-34](file://src/workers/ai-book-worker.ts#L1-L34)
 - [render-worker.ts:1-33](file://src/workers/render-worker.ts#L1-L33)
 
 ### Test Environment Safety and Overrides
-- Enforces that TEST_DATABASE_URL is set explicitly; application DATABASE_URL is never used for tests.
-- Validates protocol, hostname, and database name patterns to prevent accidental writes to non-test databases.
-- Overrides sensitive environment variables with test-only values (e.g., AWS, OpenAI, Resend).
+
+- Enforces that TEST_DATABASE_URL is set explicitly; application DATABASE_URL is
+  never used for tests.
+- Validates protocol, hostname, and database name patterns to prevent accidental
+  writes to non-test databases.
+- Overrides sensitive environment variables with test-only values (e.g., AWS,
+  OpenAI, Resend).
 - Ensures NextAuth URLs and trust settings are suitable for localhost testing.
 
 ```mermaid
@@ -284,15 +421,21 @@ ValidateDB --> ReturnEnv["Return merged env with overrides"]
 ```
 
 **Diagram sources**
+
 - [test-environment.mts:1-28](file://scripts/test-environment.mts#L1-L28)
 
 **Section sources**
+
 - [test-environment.mts:1-28](file://scripts/test-environment.mts#L1-L28)
 - [test-environment.test.ts:1-26](file://tests/unit/test-environment.test.ts#L1-L26)
 
 ### Unified Test Script Orchestration
-- Provides commands for migrating the test database, running integration tests, launching browser tests, building the app, and starting the server on port 3100.
-- Delegates to Prisma, Vitest, and Playwright while inheriting the validated environment from the test environment helper.
+
+- Provides commands for migrating the test database, running integration tests,
+  launching browser tests, building the app, and starting the server on
+  port 3100.
+- Delegates to Prisma, Vitest, and Playwright while inheriting the validated
+  environment from the test environment helper.
 
 ```mermaid
 flowchart TD
@@ -309,15 +452,20 @@ Server --> |Yes| NextStart["Next start -p 3100"]
 ```
 
 **Diagram sources**
+
 - [test-db.ts:1-27](file://scripts/test-db.ts#L1-L27)
 
 **Section sources**
+
 - [test-db.ts:1-27](file://scripts/test-db.ts#L1-L27)
 
 ### Unit Tests (Vitest)
+
 - Target directory: tests/unit.
 - Node environment with aliases and mock cleanup enabled.
-- Example coverage includes rendering logic, PDF generation, snapshot parsing, marketplace acceptance testing, queue health assessment, and rate limiting behavior.
+- Example coverage includes rendering logic, PDF generation, snapshot parsing,
+  marketplace acceptance testing, queue health assessment, and rate limiting
+  behavior.
 
 ```mermaid
 graph LR
@@ -329,19 +477,24 @@ C --> F["Rate Limit Buckets"]
 ```
 
 **Diagram sources**
+
 - [vitest.config.mts:1-13](file://vitest.config.mts#L1-L13)
 - [marketplace-acceptance.test.ts:1-98](file://tests/unit/marketplace-acceptance.test.ts#L1-L98)
 - [queue-health.test.ts:1-135](file://tests/unit/queue-health.test.ts#L1-L135)
 
 **Section sources**
+
 - [vitest.config.mts:1-13](file://vitest.config.mts#L1-L13)
 - [marketplace-acceptance.test.ts:1-98](file://tests/unit/marketplace-acceptance.test.ts#L1-L98)
 - [queue-health.test.ts:1-135](file://tests/unit/queue-health.test.ts#L1-L135)
 
 ### Integration Tests (Vitest)
+
 - Target directory: tests/integration.
 - Serial execution with longer timeouts to coordinate with a live test database.
-- Exercises editor APIs, transactional submissions, render queue behavior, worker claims, retries, admin moderation flows, payment reconciliation, queue health monitoring, and rate limiting behavior.
+- Exercises editor APIs, transactional submissions, render queue behavior,
+  worker claims, retries, admin moderation flows, payment reconciliation, queue
+  health monitoring, and rate limiting behavior.
 
 ```mermaid
 graph LR
@@ -354,22 +507,28 @@ D --> G["Rate Limiting"]
 ```
 
 **Diagram sources**
+
 - [vitest.integration.config.mts:1-19](file://vitest.integration.config.mts#L1-L19)
 - [payment-reconciliation.test.ts:1-504](file://tests/integration/payment-reconciliation.test.ts#L1-L504)
 - [queue-health.test.ts:1-147](file://tests/integration/queue-health.test.ts#L1-L147)
 - [rate-limit.test.ts:1-147](file://tests/integration/rate-limit.test.ts#L1-L147)
 
 **Section sources**
+
 - [vitest.integration.config.mts:1-19](file://vitest.integration.config.mts#L1-L19)
 - [payment-reconciliation.test.ts:1-504](file://tests/integration/payment-reconciliation.test.ts#L1-L504)
 - [queue-health.test.ts:1-147](file://tests/integration/queue-health.test.ts#L1-L147)
 - [rate-limit.test.ts:1-147](file://tests/integration/rate-limit.test.ts#L1-L147)
 
 ### Browser Tests (Playwright)
+
 - Targets: tests/browser.
 - Starts a Next.js server on port 3100 using the same test environment.
-- Runs Chromium with a fixed viewport, captures traces/screenshots on failure, and enforces forbidOnly in CI.
-- Tests cover authentication guards, public vs protected routes, session handling, editor workflows, save failures, AI assistant interactions, recovery after reload, marketplace flows, order settlement, and submission moderation.
+- Runs Chromium with a fixed viewport, captures traces/screenshots on failure,
+  and enforces forbidOnly in CI.
+- Tests cover authentication guards, public vs protected routes, session
+  handling, editor workflows, save failures, AI assistant interactions, recovery
+  after reload, marketplace flows, order settlement, and submission moderation.
 
 ```mermaid
 sequenceDiagram
@@ -388,11 +547,13 @@ PW-->>PW : Capture trace/screenshot on failure
 ```
 
 **Diagram sources**
+
 - [playwright.config.ts:1-25](file://playwright.config.ts#L1-L25)
 - [marketplace.spec.ts:1-236](file://tests/browser/marketplace.spec.ts#L1-L236)
 - [order-settlement.spec.ts:1-150](file://tests/browser/order-settlement.spec.ts#L1-L150)
 
 **Section sources**
+
 - [playwright.config.ts:1-25](file://playwright.config.ts#L1-L25)
 - [marketplace.spec.ts:1-236](file://tests/browser/marketplace.spec.ts#L1-L236)
 - [order-settlement.spec.ts:1-150](file://tests/browser/order-settlement.spec.ts#L1-L150)
@@ -400,67 +561,146 @@ PW-->>PW : Capture trace/screenshot on failure
 ## Expanded Test Suite Coverage
 
 ### Marketplace Acceptance Testing
-The marketplace acceptance test suite validates critical order creation and settlement flows with comprehensive security and data integrity checks.
 
-- **Order Creation Security**: Tests reject client-authoritative fields like buyerId, chargePence, origin, items, fxRate, and operatorId to prevent tampering.
-- **Quote Validation**: Ensures explicit acceptance terms, known license versions, and bounded replay keys are required for order creation.
-- **Data Persistence**: Verifies native GBP currency headers, exact sold authors/artifacts, and proper sealing sequence after item insertion.
-- **Replay Protection**: Handles identical buyer/request combinations to prevent duplicate order creation while maintaining security boundaries.
-- **Error Handling**: Tests various failure scenarios including item insert failures, database seal failures, and quote consumption conflicts.
+The marketplace acceptance test suite validates critical order creation and
+settlement flows with comprehensive security and data integrity checks.
+
+- **Order Creation Security**: Tests reject client-authoritative fields like
+  buyerId, chargePence, origin, items, fxRate, and operatorId to prevent
+  tampering.
+- **Quote Validation**: Ensures explicit acceptance terms, known license
+  versions, and bounded replay keys are required for order creation.
+- **Data Persistence**: Verifies native GBP currency headers, exact sold
+  authors/artifacts, and proper sealing sequence after item insertion.
+- **Replay Protection**: Handles identical buyer/request combinations to prevent
+  duplicate order creation while maintaining security boundaries.
+- **Error Handling**: Tests various failure scenarios including item insert
+  failures, database seal failures, and quote consumption conflicts.
 
 **Section sources**
+
 - [marketplace-acceptance.test.ts:1-98](file://tests/unit/marketplace-acceptance.test.ts#L1-L98)
 
 ### Payment Reconciliation Scenarios
-The payment reconciliation test suite provides comprehensive coverage of financial processing with real Postgres database integration.
 
-- **Atomic Payment Processing**: Ensures canonical payment confirmation and private Vault copy creation occur atomically with minimized event storage.
-- **Event Deduplication**: Prevents duplicate goods delivery through simultaneous first signed deliveries and canonical reconciliation.
-- **Immutable Event Identity**: Preserves original event identity and rejects changed financial data on existing IDs.
-- **Dispute and Refund Handling**: Manages partial refunds, full refunds, and lost disputes while preserving shipped goods state.
-- **Admin Audit Trails**: Records operator actions, sanitizes sensitive information, and maintains audit history for compliance.
+The payment reconciliation test suite provides comprehensive coverage of
+financial processing with real Postgres database integration.
+
+- **Atomic Payment Processing**: Ensures canonical payment confirmation and
+  private Vault copy creation occur atomically with minimized event storage.
+- **Event Deduplication**: Prevents duplicate goods delivery through
+  simultaneous first signed deliveries and canonical reconciliation.
+- **Immutable Event Identity**: Preserves original event identity and rejects
+  changed financial data on existing IDs.
+- **Dispute and Refund Handling**: Manages partial refunds, full refunds, and
+  lost disputes while preserving shipped goods state.
+- **Admin Audit Trails**: Records operator actions, sanitizes sensitive
+  information, and maintains audit history for compliance.
 
 **Section sources**
+
 - [payment-reconciliation.test.ts:1-504](file://tests/integration/payment-reconciliation.test.ts#L1-L504)
 
 ### Queue Health Validation
-Queue health monitoring provides operational visibility into background job processing with real Postgres database integration.
 
-- **Scheduler Heartbeat**: Persists each drain run as a heartbeat mechanism for monitoring queue operability.
-- **Health Assessment**: Reports queue depth, recent terminal failures, and last run status with configurable thresholds.
-- **Authentication**: Secures health endpoints with Bearer token authentication and fails closed when CRON_SECRET is not configured.
-- **Operational Alerts**: Returns appropriate HTTP status codes (200 healthy, 503 unhealthy) based on drain staleness and error conditions.
+Queue health monitoring provides operational visibility into background job
+processing with real Postgres database integration.
+
+- **Scheduler Heartbeat**: Persists each drain run as a heartbeat mechanism for
+  monitoring queue operability.
+- **Health Assessment**: Reports queue depth, recent terminal failures, and last
+  run status with configurable thresholds.
+- **Authentication**: Secures health endpoints with Bearer token authentication
+  and fails closed when CRON_SECRET is not configured.
+- **Operational Alerts**: Returns appropriate HTTP status codes (200 healthy,
+  503 unhealthy) based on drain staleness and error conditions.
 
 **Section sources**
+
 - [queue-health.test.ts:1-147](file://tests/integration/queue-health.test.ts#L1-L147)
 - [queue-health.test.ts:1-135](file://tests/unit/queue-health.test.ts#L1-L135)
 
 ### Rate Limiting Behavior
-The rate limiting test suite validates durable fixed-window throttling with atomic database operations.
 
-- **Fixed Window Algorithm**: Implements precise rate limiting with configurable limits and time windows using Postgres UPSERT operations.
-- **Atomic Operations**: Ensures concurrent consumers respect exact limits through database-level atomicity guarantees.
-- **Reservation System**: Allows successful requests to reserve and refund rate limit buckets without consuming budget.
-- **Window Expiration**: Properly handles window expiration and replacement to prevent stale reservations from affecting new windows.
-- **Bucket Isolation**: Maintains independent rate limit buckets per key to prevent cross-request interference.
+The rate limiting test suite validates durable fixed-window throttling with
+atomic database operations.
+
+- **Fixed Window Algorithm**: Implements precise rate limiting with configurable
+  limits and time windows using Postgres UPSERT operations.
+- **Atomic Operations**: Ensures concurrent consumers respect exact limits
+  through database-level atomicity guarantees.
+- **Reservation System**: Allows successful requests to reserve and refund rate
+  limit buckets without consuming budget.
+- **Window Expiration**: Properly handles window expiration and replacement to
+  prevent stale reservations from affecting new windows.
+- **Bucket Isolation**: Maintains independent rate limit buckets per key to
+  prevent cross-request interference.
 
 **Section sources**
+
 - [rate-limit.test.ts:1-147](file://tests/integration/rate-limit.test.ts#L1-L147)
 
-### Browser Automation for Marketplace Flows
-Comprehensive browser automation tests validate user-facing marketplace functionality with responsive design support.
+### Enhanced Browser Automation with Layout-Aware Locators
 
-- **Basket Management**: Tests anonymous basket persistence, multi-tab synchronization, and CSRF protection mechanisms.
-- **Checkout Gating**: Validates market availability controls, recovery flows, and authentication requirements.
-- **Finance Desk Access**: Ensures role-based access control for author earnings and administrative finance operations.
-- **Responsive Design**: Tests UI behavior across multiple viewport sizes (390px, 820px, 1280px, 1440px) with mobile menu support.
-- **Security Enforcement**: Verifies same-origin policy enforcement, authentication gates, and authorization checks.
+**Updated** Browser automation tests now handle the new layout structure where
+streamed server content is parked in a hidden sibling of `<main>` before
+revelation, requiring strict-mode locators to resolve twice.
+
+- **Layout-Aware Locators**: Tests now use `page.getByRole('main').getByText()`
+  pattern to properly locate elements within the revealed main content area,
+  avoiding issues with hidden pre-rendered content.
+- **Strict Mode Compliance**: All locators must stay inside the live region to
+  ensure they resolve against the final rendered DOM rather than intermediate
+  states.
+- **Responsive Design Validation**: Tests validate UI behavior across multiple
+  viewport sizes (390px, 820px, 1280px, 1440px) with mobile menu support and
+  proper navigation fitting.
+- **Defensive Programming Patterns**: Tests include comprehensive error
+  handling, scroll boundary validation, and page error tracking to ensure robust
+  test execution.
+- **Security Enforcement**: Tests verify same-origin policy enforcement,
+  authentication gates, authorization checks, and CSRF protection mechanisms.
+
+**Updated** Product-journey tests now serve `refunds.retrieve` for canonical
+refund re-read exercises, ensuring losing canonical objects are retained rather
+than deleted during financial operations.
+
+- **Canonical Object Retention**: Tests assert that losing canonical objects
+  remain in the system rather than being deleted, maintaining data integrity
+  throughout the refund lifecycle.
+- **Refund Re-read Exercises**: Product-journey tests exercise the complete
+  refund retrieval flow using `refunds.retrieve` to validate canonical object
+  persistence.
+- **Defensive Timestamp Guards**: Implementation includes scoped declaration
+  guards checking both `quoted_at` and `checked_at` timestamps to prevent race
+  conditions and ensure data consistency.
+
+```mermaid
+flowchart TD
+LayoutChange["Streamed Content in Hidden Sibling"] --> LocatorUpdate["Update Locators to Use Main Context"]
+LocatorUpdate --> StrictMode["Strict-Mode Locators Resolve Twice"]
+StrictMode --> ResponsiveValidation["Validate Multiple Viewports"]
+ResponsiveValidation --> DefensivePatterns["Implement Defensive Programming"]
+DefensivePatterns --> CanonicalRetention["Assert Canonical Object Retention"]
+CanonicalRetention --> RefundRetrieval["Exercise Refunds.Retrieve Flow"]
+```
+
+**Diagram sources**
+
+- [marketplace.spec.ts:66-68](file://tests/browser/marketplace.spec.ts#L66-L68)
+- [layout.tsx:36](file://src/app/layout.tsx#L36)
 
 **Section sources**
-- [marketplace.spec.ts:1-236](file://tests/browser/marketplace.spec.ts#L1-L236)
+
+- [marketplace.spec.ts:1-241](file://tests/browser/marketplace.spec.ts#L1-L241)
+- [auth.spec.ts:1-179](file://tests/browser/auth.spec.ts#L1-L179)
+- [layout.tsx:1-52](file://src/app/layout.tsx#L1-L52)
 
 ## Dependency Analysis
-The following diagram shows how CI, scripts, and test runners depend on each other and on the test environment, including the new queue draining infrastructure and expanded test coverage.
+
+The following diagram shows how CI, scripts, and test runners depend on each
+other and on the test environment, including the dual-trigger queue draining
+infrastructure and expanded test coverage.
 
 ```mermaid
 graph TB
@@ -477,17 +717,22 @@ AIDRAIN["src/app/api/ai/drain/route.ts"]
 RENDERDRAIN["src/app/api/render/drain/route.ts"]
 QDRAIN["src/lib/queue-drain.ts"]
 QHEALTH["src/lib/queue-health.ts"]
+QTRIGGER["src/lib/queue-trigger.ts"]
 RLIMIT["src/lib/rate-limit.ts"]
 MARKETPLACE_TESTS["tests/unit/marketplace-acceptance.test.ts"]
 PAYMENT_TESTS["tests/integration/payment-reconciliation.test.ts"]
 QUEUE_TESTS["tests/integration/queue-health.test.ts"]
 RATE_TESTS["tests/integration/rate-limit.test.ts"]
 MARKETPLACE_BROWSER["tests/browser/marketplace.spec.ts"]
+AUTH_BROWSER["tests/browser/auth.spec.ts"]
+LAYOUT["src/app/layout.tsx"]
 CI --> PKG
 DRAIN --> AIDRAIN
 DRAIN --> RENDERDRAIN
 AIDRAIN --> QDRAIN
+AIDRAIN --> QTRIGGER
 RENDERDRAIN --> QDRAIN
+RENDERDRAIN --> QTRIGGER
 PKG --> TDB
 TDB --> VU
 TDB --> VI
@@ -501,11 +746,14 @@ PAYMENT_TESTS --> RLIMIT
 QUEUE_TESTS --> QHEALTH
 RATE_TESTS --> RLIMIT
 MARKETPLACE_BROWSER --> FIX
+MARKETPLACE_BROWSER --> LAYOUT
+AUTH_BROWSER --> FIX
 ```
 
 **Diagram sources**
+
 - [ci.yml:1-58](file://.github/workflows/ci.yml#L1-L58)
-- [drain.yml:1-44](file://.github/workflows/drain.yml#L1-L44)
+- [drain.yml:1-80](file://.github/workflows/drain.yml#L1-L80)
 - [package.json:5-25](file://package.json#L5-L25)
 - [test-db.ts:1-27](file://scripts/test-db.ts#L1-L27)
 - [test-environment.mts:1-28](file://scripts/test-environment.mts#L1-L28)
@@ -513,15 +761,20 @@ MARKETPLACE_BROWSER --> FIX
 - [vitest.integration.config.mts:1-19](file://vitest.integration.config.mts#L1-L19)
 - [playwright.config.ts:1-25](file://playwright.config.ts#L1-L25)
 - [database.ts:1-36](file://tests/fixtures/database.ts#L1-L36)
-- [route.ts:1-28](file://src/app/api/ai/drain/route.ts#L1-L28)
-- [route.ts:1-27](file://src/app/api/render/drain/route.ts#L1-L27)
-- [queue-drain.ts:1-91](file://src/lib/queue-drain.ts#L1-L91)
-- [queue-health.ts:1-135](file://src/lib/queue-health.ts#L1-L135)
+- [route.ts:1-42](file://src/app/api/ai/drain/route.ts#L1-L42)
+- [route.ts:1-33](file://src/app/api/render/drain/route.ts#L1-L33)
+- [queue-drain.ts:1-120](file://src/lib/queue-drain.ts#L1-L120)
+- [queue-health.ts:1-382](file://src/lib/queue-health.ts#L1-L382)
+- [queue-trigger.ts:1-74](file://src/lib/queue-trigger.ts#L1-L74)
 - [rate-limit.ts:1-147](file://src/lib/rate-limit.ts#L1-L147)
+- [marketplace.spec.ts:1-241](file://tests/browser/marketplace.spec.ts#L1-L241)
+- [auth.spec.ts:1-179](file://tests/browser/auth.spec.ts#L1-L179)
+- [layout.tsx:1-52](file://src/app/layout.tsx#L1-L52)
 
 **Section sources**
+
 - [ci.yml:1-58](file://.github/workflows/ci.yml#L1-L58)
-- [drain.yml:1-44](file://.github/workflows/drain.yml#L1-L44)
+- [drain.yml:1-80](file://.github/workflows/drain.yml#L1-L80)
 - [package.json:5-25](file://package.json#L5-L25)
 - [test-db.ts:1-27](file://scripts/test-db.ts#L1-L27)
 - [test-environment.mts:1-28](file://scripts/test-environment.mts#L1-L28)
@@ -529,40 +782,104 @@ MARKETPLACE_BROWSER --> FIX
 - [vitest.integration.config.mts:1-19](file://vitest.integration.config.mts#L1-L19)
 - [playwright.config.ts:1-25](file://playwright.config.ts#L1-L25)
 - [database.ts:1-36](file://tests/fixtures/database.ts#L1-L36)
-- [route.ts:1-28](file://src/app/api/ai/drain/route.ts#L1-L28)
-- [route.ts:1-27](file://src/app/api/render/drain/route.ts#L1-L27)
-- [queue-drain.ts:1-91](file://src/lib/queue-drain.ts#L1-L91)
-- [queue-health.ts:1-135](file://src/lib/queue-health.ts#L1-L135)
+- [route.ts:1-42](file://src/app/api/ai/drain/route.ts#L1-L42)
+- [route.ts:1-33](file://src/app/api/render/drain/route.ts#L1-L33)
+- [queue-drain.ts:1-120](file://src/lib/queue-drain.ts#L1-L120)
+- [queue-health.ts:1-382](file://src/lib/queue-health.ts#L1-L382)
+- [queue-trigger.ts:1-74](file://src/lib/queue-trigger.ts#L1-L74)
 - [rate-limit.ts:1-147](file://src/lib/rate-limit.ts#L1-L147)
+- [marketplace.spec.ts:1-241](file://tests/browser/marketplace.spec.ts#L1-L241)
+- [auth.spec.ts:1-179](file://tests/browser/auth.spec.ts#L1-L179)
+- [layout.tsx:1-52](file://src/app/layout.tsx#L1-L52)
 
 ## Performance Considerations
-- Use a dedicated PostgreSQL service in CI to avoid flaky network calls and ensure isolation.
-- Keep integration tests serial to reduce contention on the test database and simplify assertions about state transitions.
-- Limit Playwright workers to one per run to stabilize UI tests and reduce resource pressure in CI.
-- Enable artifact uploads only on failure to minimize storage usage while preserving diagnostics when needed.
+
+- Use a dedicated PostgreSQL service in CI to avoid flaky network calls and
+  ensure isolation.
+- Keep integration tests serial to reduce contention on the test database and
+  simplify assertions about state transitions.
+- Limit Playwright workers to one per run to stabilize UI tests and reduce
+  resource pressure in CI.
+- Enable artifact uploads only on failure to minimize storage usage while
+  preserving diagnostics when needed.
 - Reuse cached node_modules via npm caching to speed up subsequent runs.
-- **New** Queue draining uses bounded budgets (45 seconds default) to prevent function timeout issues in serverless environments.
-- **New** Lease-based job recovery allows background processing to resume from persisted stages after interruption.
-- **New** Concurrency control prevents overlapping drain operations that could cause race conditions.
-- **New** Real Postgres integration tests use connection pooling and careful fixture cleanup to maintain test isolation and performance.
-- **New** Rate limiting tests optimize database queries and use strategic timing to balance test reliability with execution speed.
+- **Updated** Dual-trigger queue draining uses application-triggered drains for
+  immediate processing with GitHub Actions backup every 5 minutes for
+  resilience.
+- **Updated** Self-sustaining chains via `continueQueue()` and `wakeQueue()`
+  automatically continue processing without relying solely on GitHub's throttled
+  cron.
+- **New** Lease-based job recovery allows background processing to resume from
+  persisted stages after interruption.
+- **New** Concurrency control prevents overlapping drain operations that could
+  cause race conditions.
+- **New** Real Postgres integration tests use connection pooling and careful
+  fixture cleanup to maintain test isolation and performance.
+- **New** Rate limiting tests optimize database queries and use strategic timing
+  to balance test reliability with execution speed.
+- **Updated** Browser tests now account for layout changes with proper locator
+  scoping to avoid unnecessary re-renders and improve test stability.
 
 [No sources needed since this section provides general guidance]
 
 ## Troubleshooting Guide
-- Missing TEST_DATABASE_URL: The test environment helper will throw an error if not set. Ensure it points to a local PostgreSQL instance with a database name containing "test".
-- Unsafe database target: If the host is remote or the database name does not match the expected pattern, the helper rejects it to protect production data.
-- External provider calls blocked: Integration and browser tests stub or block external HTTP to prevent secrets leakage and flakiness. If tests fail due to missing mocks, add appropriate stubs.
-- Playwright failures: Inspect uploaded artifacts (reports and screenshots) and traces retained on failure. Verify the Next.js server started successfully on port 3100 and that the test database was migrated.
-- Migration issues: Confirm that migrations have been deployed before running integration or browser tests. Use the migrate command through the test script to apply schema changes.
-- **New** Queue draining not processing jobs: Verify that `PROD_URL` and `CRON_SECRET` repository secrets are configured in GitHub Actions. Check that the drain endpoints return successful HTTP status codes and that the CRON_SECRET matches the application's `CRON_SECRET` environment variable.
-- **New** Queue draining timeout issues: Adjust the `DRAIN_BUDGET_MS` environment variable if jobs require more processing time. Ensure the budget stays within the function's `maxDuration` limit (60 seconds for drain endpoints).
-- **New** Unauthorized drain requests: Ensure the `authorization: Bearer $CRON_SECRET` header is correctly formatted and that the CRON_SECRET value matches between GitHub Actions secrets and application environment variables.
-- **New** Payment reconciliation test failures: Verify Stripe API mocking is properly configured and that test fixtures create valid orders with correct currency and amount fields.
-- **New** Queue health endpoint returns 503: Check that CRON_SECRET is configured and that drain runs are being recorded. Verify QUEUE_STALE_DRAIN_MS and QUEUE_BACKLOG_ALERT_MS thresholds are appropriately set.
-- **New** Rate limiting tests fail intermittently: Ensure adequate timing buffers between test operations and verify that rate limit buckets are properly cleaned up between test cases.
+
+- Missing TEST_DATABASE_URL: The test environment helper will throw an error if
+  not set. Ensure it points to a local PostgreSQL instance with a database name
+  containing "test".
+- Unsafe database target: If the host is remote or the database name does not
+  match the expected pattern, the helper rejects it to protect production data.
+- External provider calls blocked: Integration and browser tests stub or block
+  external HTTP to prevent secrets leakage and flakiness. If tests fail due to
+  missing mocks, add appropriate stubs.
+- Playwright failures: Inspect uploaded artifacts (reports and screenshots) and
+  traces retained on failure. Verify the Next.js server started successfully on
+  port 3100 and that the test database was migrated.
+- Migration issues: Confirm that migrations have been deployed before running
+  integration or browser tests. Use the migrate command through the test script
+  to apply schema changes.
+- **Updated** Queue draining not processing jobs: Verify that
+  application-triggered drains are working first (they should create
+  self-sustaining chains). Check that `continueQueue()` and `wakeQueue()` are
+  functioning. Only then check GitHub Actions backup workflow if the application
+  chain has broken.
+- **Updated** GitHub Actions backup not triggering: The backup workflow runs
+  every 5 minutes as a safety net. If application-triggered drains are working
+  correctly, the backup may not be needed. Check application logs for
+  `queue-wake-skipped` or `queue-wake-failed` events.
+- **Updated** Self-sustaining chain broken: If drains stop processing after
+  initial invocation, check that `continueQueue()` is finding remaining work and
+  that `wakeQueue()` can successfully call the drain endpoint. Verify
+  `NEXTAUTH_URL` and `CRON_SECRET` are properly configured.
+- **Updated** Queue draining timeout issues: Adjust the `DRAIN_BUDGET_MS`
+  environment variable if jobs require more processing time. Ensure the budget
+  stays within the function's `maxDuration` limit (60 seconds for drain
+  endpoints).
+- **Updated** Unauthorized drain requests: Ensure the
+  `authorization: Bearer $CRON_SECRET` header is correctly formatted and that
+  the CRON_SECRET value matches between GitHub Actions secrets and application
+  environment variables.
+- **Updated** Payment reconciliation test failures: Verify Stripe API mocking is
+  properly configured and that test fixtures create valid orders with correct
+  currency and amount fields.
+- **Updated** Queue health endpoint returns 503: Check that CRON_SECRET is
+  configured and that drain runs are being recorded. Verify QUEUE_STALE_DRAIN_MS
+  and QUEUE_BACKLOG_ALERT_MS thresholds are appropriately set. Remember that the
+  default stale threshold tolerates two missed runs even when the
+  application-triggered chain is idle.
+- **Updated** Rate limiting tests fail intermittently: Ensure adequate timing
+  buffers between test operations and verify that rate limit buckets are
+  properly cleaned up between test cases.
+- **Updated** Browser locator failures: When tests fail to find elements, check
+  if the layout has changed to park streamed content in a hidden sibling of
+  `<main>`. Update locators to use `page.getByRole('main').getByText()` pattern
+  instead of direct text locators.
+- **Updated** Strict-mode locator issues: Ensure all locators stay inside the
+  live region context. Direct element selection may fail if the element is still
+  in its hidden pre-rendered state.
 
 **Section sources**
+
 - [test-environment.mts:1-28](file://scripts/test-environment.mts#L1-L28)
 - [test-environment.test.ts:1-26](file://tests/unit/test-environment.test.ts#L1-L26)
 - [ci.yml:45-58](file://.github/workflows/ci.yml#L45-L58)
@@ -572,8 +889,32 @@ MARKETPLACE_BROWSER --> FIX
 - [queue-drain.ts:26-31](file://src/lib/queue-drain.ts#L26-L31)
 - [route.ts:13-16](file://src/app/api/ai/drain/route.ts#L13-L16)
 - [route.ts:12-15](file://src/app/api/render/drain/route.ts#L12-L15)
+- [queue-trigger.ts:25-32](file://src/lib/queue-trigger.ts#L25-L32)
+- [queue-trigger.ts:61-74](file://src/lib/queue-trigger.ts#L61-L74)
+- [queue-health.ts:84-91](file://src/lib/queue-health.ts#L84-L91)
 - [queue-health.test.ts:127-132](file://tests/integration/queue-health.test.ts#L127-L132)
 - [rate-limit.test.ts:130-145](file://tests/integration/rate-limit.test.ts#L130-L145)
+- [marketplace.spec.ts:66-68](file://tests/browser/marketplace.spec.ts#L66-L68)
 
 ## Conclusion
-The CI/CD pipeline integrates robust safety checks, comprehensive test coverage across unit, integration, and browser layers, and a hardened test environment to prevent accidental access to production resources. The massive expansion of the test suite now covers over 50 new test files spanning marketplace acceptance testing, payment reconciliation scenarios, AI book recovery paths, queue health validation, and rate limiting behavior. The addition of automated queue draining provides reliable background job processing for serverless environments, ensuring that AI book generation and PDF rendering tasks complete even without long-lived worker processes. By enforcing strict database targeting, serializing integration tests, capturing detailed artifacts on failure, implementing bounded queue processing with lease-based recovery, and adding comprehensive coverage for critical business domains, the system maintains high reliability and fast feedback for contributors while supporting complex background workloads and financial operations.
+
+The CI/CD pipeline integrates robust safety checks, comprehensive test coverage
+across unit, integration, and browser layers, and a hardened test environment to
+prevent accidental access to production resources. The massive expansion of the
+test suite now covers over 50 new test files spanning marketplace acceptance
+testing, payment reconciliation scenarios, AI book recovery paths, queue health
+validation, and rate limiting behavior. The addition of a dual-trigger queue
+draining system provides reliable background job processing where
+application-triggered drains create self-sustaining chains for immediate
+processing, while GitHub Actions serves as a resilient backup mechanism running
+every 5 minutes. By enforcing strict database targeting, serializing integration
+tests, capturing detailed artifacts on failure, implementing bounded queue
+processing with lease-based recovery, adding comprehensive coverage for critical
+business domains, updating browser automation to handle layout-aware locators
+and defensive programming patterns, and establishing a robust dual-trigger
+system with automatic continuation mechanisms, the system maintains high
+reliability and fast feedback for contributors while supporting complex
+background workloads and financial operations. The enhanced browser tests now
+properly handle the new layout structure where streamed server content is parked
+in hidden siblings before revelation, ensuring robust test execution across
+different rendering states.

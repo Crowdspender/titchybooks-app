@@ -12,8 +12,11 @@
 - [route.ts (submissions)](file://src/app/api/submissions/route.ts)
 - [route.ts (submission by id)](file://src/app/api/submissions/[id]/route.ts)
 - [route.ts (page save/load)](file://src/app/api/submissions/[id]/pages/[pageLabel]/route.ts)
+- [route.ts (duplicate)](file://src/app/api/submissions/[id]/duplicate/route.ts)
 - [schema.ts](file://src/lib/editor/schema.ts)
 - [validation.ts](file://src/lib/editor/validation.ts)
+- [design.ts](file://src/lib/editor/design.ts)
+- [references.ts](file://src/lib/assets/references.ts)
 - [render-job.ts](file://src/lib/pdf/render-job.ts)
 - [render-worker.ts](file://src/workers/render-worker.ts)
 - [RenderProgress.tsx](file://src/components/submissions/RenderProgress.tsx)
@@ -21,6 +24,7 @@
 - [history.ts](file://src/lib/editor/history.ts)
 - [persistence.test.ts](file://tests/unit/persistence.test.ts)
 - [editor.spec.ts](file://tests/browser/editor.spec.ts)
+- [submission-duplicate.test.ts](file://tests/integration/submission-duplicate.test.ts)
 </cite>
 
 ## Update Summary
@@ -32,6 +36,8 @@
 - Enhanced EditorCanvas with swipe gesture navigation between pages and comprehensive text editing capabilities
 - Improved error handling section with enhanced Prisma error logging and diagnostic capabilities
 - Updated submission store error response functionality with intelligent error detection
+- **Updated**: Duplicate-as-draft functionality received significant improvements to handle stale template overrides, allowing copies to repair stale text without rejection
+- **Updated**: Scene assets validated against only template slot IDs rather than merging source template during duplication
 
 ## Table of Contents
 1. [Introduction](#introduction)
@@ -70,6 +76,7 @@ SPOST["POST /api/submissions"]
 SG["GET /api/submissions/:id"]
 SPATCH["PATCH /api/submissions/:id"]
 SPUT["PUT /api/submissions/:id/pages/:label"]
+SDUP["POST /api/submissions/:id/duplicate"]
 ERH["Enhanced Error Handling"]
 end
 subgraph "Database"
@@ -90,11 +97,13 @@ DP --> LS
 DP --> SPUT
 DP --> SPATCH
 EW --> SG
+EW --> SDUP
 SPOST --> DB_SUB
 SG --> DB_SUB
 SG --> DB_PAGE
 SPATCH --> DB_SUB
 SPUT --> DB_PAGE
+SDUP --> DB_SUB
 ERH --> DB_SUB
 ERH --> DB_PAGE
 RJOB --> DB_JOB
@@ -111,6 +120,7 @@ WKR --> RJOB
 - [route.ts (submissions):52-148](file://src/app/api/submissions/route.ts#L52-L148)
 - [route.ts (submission by id):18-160](file://src/app/api/submissions/[id]/route.ts#L18-L160)
 - [route.ts (page save/load):11-42](file://src/app/api/submissions/[id]/pages/[pageLabel]/route.ts#L11-L42)
+- [route.ts (duplicate):1-43](file://src/app/api/submissions/[id]/duplicate/route.ts#L1-L43)
 - [submission-store.ts:14-30](file://src/lib/editor/submission-store.ts#L14-L30)
 - [render-job.ts:21-86](file://src/lib/pdf/render-job.ts#L21-L86)
 - [render-worker.ts:1-32](file://src/workers/render-worker.ts#L1-L32)
@@ -125,6 +135,7 @@ WKR --> RJOB
 - [route.ts (submissions):52-148](file://src/app/api/submissions/route.ts#L52-L148)
 - [route.ts (submission by id):18-160](file://src/app/api/submissions/[id]/route.ts#L18-L160)
 - [route.ts (page save/load):11-42](file://src/app/api/submissions/[id]/pages/[pageLabel]/route.ts#L11-L42)
+- [route.ts (duplicate):1-43](file://src/app/api/submissions/[id]/duplicate/route.ts#L1-L43)
 - [submission-store.ts:14-30](file://src/lib/editor/submission-store.ts#L14-L30)
 - [render-job.ts:21-86](file://src/lib/pdf/render-job.ts#L21-L86)
 - [render-worker.ts:1-32](file://src/workers/render-worker.ts#L1-L32)
@@ -136,7 +147,7 @@ WKR --> RJOB
 - PageFilmstrip: Horizontal strip of all eight booklet pages with thumbnails, element counts, and swipe-enabled navigation.
 - BookletPreview: Whole-book overview dialog showing all eight pages in reading order with click-to-jump functionality.
 - History Management: Provides undo/redo functionality with efficient snapshot management.
-- Submission Store: Validates scenes, enforces editability and revisions, safely updates Submission and SubmissionPage rows with enhanced error handling.
+- Submission Store: Validates scenes, enforces editability and revisions, safely updates Submission and SubmissionPage rows with enhanced error handling. Includes improved duplicate-as-draft functionality that handles stale template overrides gracefully.
 - Render Pipeline: Enqueues render jobs, claims them in workers, publishes results, and exposes status endpoints for UI polling.
 
 **Section sources**
@@ -159,6 +170,7 @@ The editor uses optimistic client state with robust recovery and enhanced UI int
 - **New**: Swipe gesture navigation allows users to navigate between pages using touch gestures on the canvas.
 - **New**: Inline text editing enables users to double-click text boxes for direct editing with proper undo/redo handling.
 - **New**: Template override support allows selective text editing while keeping visual properties locked.
+- **Updated**: Duplicate-as-draft functionality now intelligently handles stale template overrides by discarding references to non-existent slots, allowing users to repair broken templates without rejection.
 
 ```mermaid
 sequenceDiagram
@@ -195,6 +207,11 @@ EW->>API : enqueue render
 API->>WK : create RenderJob
 WK->>WK : process render
 WK->>API : publish artifacts
+U->>EW : Duplicate book
+EW->>API : POST /duplicate
+API->>API : validateSceneAssets (slot IDs only)
+API->>API : filter stale overrides
+API-->>EW : new draft created
 ```
 
 **Diagram sources**
@@ -205,8 +222,10 @@ WK->>API : publish artifacts
 - [persistence.ts:19-139](file://src/lib/editor/persistence.ts#L19-L139)
 - [history.ts:1-10](file://src/lib/editor/history.ts#L1-L10)
 - [route.ts (page save/load):31-42](file://src/app/api/submissions/[id]/pages/[pageLabel]/route.ts#L31-L42)
+- [route.ts (duplicate):1-43](file://src/app/api/submissions/[id]/duplicate/route.ts#L1-L43)
 - [submission-store.ts:14-30](file://src/lib/editor/submission-store.ts#L14-L30)
 - [submission-store.ts:101-147](file://src/lib/editor/submission-store.ts#L101-L147)
+- [submission-store.ts:407-493](file://src/lib/editor/submission-store.ts#L407-L493)
 - [render-job.ts:21-86](file://src/lib/pdf/render-job.ts#L21-L86)
 - [render-worker.ts:17-32](file://src/workers/render-worker.ts#L17-L32)
 
@@ -434,8 +453,9 @@ EditorWorkspace --> HistoryManager : uses for undo/redo
 - Validates scenes against schema, ensures unique element IDs, and verifies asset access.
 - Saves title or page with atomic transactions and increments revisions accordingly.
 - **Enhanced**: Provides intelligent Prisma error detection with code extraction and metadata logging for better database issue diagnosis.
+- **Updated**: Duplicate-as-draft functionality now intelligently handles stale template overrides by filtering out references to non-existent template slots, allowing users to repair broken templates without rejection.
 
-**Updated** Enhanced error handling now includes sophisticated Prisma error detection that extracts error codes and metadata for improved debugging capabilities.
+**Updated** Enhanced error handling now includes sophisticated Prisma error detection that extracts error codes and metadata for improved debugging capabilities. The duplicate-as-draft function now validates scene assets against only template slot IDs rather than merging the source template, preventing rejections due to stale overrides while preserving valid ones.
 
 ```mermaid
 classDiagram
@@ -445,6 +465,7 @@ class SubmissionStore {
 +requireRevision(actual, expected)
 +saveTitle(id, actor, title, revision)
 +savePage(id, label, actor, scene, revision)
++duplicateAsDraft(id, actor, options)
 +errorResponse(error)
 }
 class Schema {
@@ -457,19 +478,59 @@ class EnhancedErrorHandling {
 +logMetadata()
 +diagnosticLogging()
 }
+class StaleOverrideFilter {
++filterStaleOverrides()
++validateTemplateSlots()
++preserveValidOverrides()
+}
 SubmissionStore --> Schema : "validates scenes"
 SubmissionStore --> EnhancedErrorHandling : "enhanced error processing"
+SubmissionStore --> StaleOverrideFilter : "handles stale overrides"
 ```
 
 **Diagram sources**
 - [submission-store.ts:25-147](file://src/lib/editor/submission-store.ts#L25-L147)
 - [submission-store.ts:14-30](file://src/lib/editor/submission-store.ts#L14-L30)
+- [submission-store.ts:407-493](file://src/lib/editor/submission-store.ts#L407-L493)
 - [schema.ts:73-94](file://src/lib/editor/schema.ts#L73-L94)
 
 **Section sources**
 - [submission-store.ts:25-147](file://src/lib/editor/submission-store.ts#L25-L147)
 - [submission-store.ts:14-30](file://src/lib/editor/submission-store.ts#L14-L30)
+- [submission-store.ts:407-493](file://src/lib/editor/submission-store.ts#L407-L493)
 - [schema.ts:73-94](file://src/lib/editor/schema.ts#L73-L94)
+
+### Duplicate-as-Draft Functionality: Stale Override Handling
+- Copies an editor book into a fresh DRAFT owned by the actor while preserving template links and pinned scenes.
+- **Updated**: Scene assets are validated against only template slot IDs rather than merging the source template, preventing rejections due to stale overrides.
+- **Updated**: Template text overrides whose corresponding slots no longer exist in the pinned/live template are automatically filtered out, allowing copies to repair stale text without rejection.
+- **Updated**: Valid overrides are preserved while stale ones are discarded, enabling users to reopen and fix broken templates.
+- **Updated**: The function builds a map of valid text slots from either pinned templates or live template elements, then filters overrides to retain only those referencing existing slots.
+
+```mermaid
+flowchart TD
+Start(["duplicateAsDraft(source)"]) --> LoadSource["Load source submission"]
+LoadSource --> ValidateAssets["Validate scene assets (slot IDs only)"]
+ValidateAssets --> BuildSlotMap["Build text slot map from pinned/live template"]
+BuildSlotMap --> ProcessPages["Process each page"]
+ProcessPages --> CheckOverrides{"Has overrides?"}
+CheckOverrides --> |No| CopyPage["Copy page as-is"]
+CheckOverrides --> |Yes| FilterStale["Filter stale overrides"]
+FilterStale --> RetainValid["Retain only valid overrides"]
+RetainValid --> CopyModified["Copy modified page"]
+CopyPage --> CreateCopy["Create new draft submission"]
+CopyModified --> CreateCopy
+CreateCopy --> ReturnId["Return copy ID"]
+```
+
+**Diagram sources**
+- [submission-store.ts:407-493](file://src/lib/editor/submission-store.ts#L407-L493)
+- [references.ts:14-20](file://src/lib/assets/references.ts#L14-L20)
+
+**Section sources**
+- [submission-store.ts:407-493](file://src/lib/editor/submission-store.ts#L407-L493)
+- [references.ts:14-20](file://src/lib/assets/references.ts#L14-L20)
+- [submission-duplicate.test.ts:99-136](file://tests/integration/submission-duplicate.test.ts#L99-L136)
 
 ### Page Save/Load API: Per-Part Versioned Writes
 - GET returns a page with parsed scene and associated template elements.
@@ -489,6 +550,16 @@ SubmissionStore --> EnhancedErrorHandling : "enhanced error processing"
 - [route.ts (submissions):52-148](file://src/app/api/submissions/route.ts#L52-L148)
 - [route.ts (submission by id):18-160](file://src/app/api/submissions/[id]/route.ts#L18-L160)
 - [validation.ts:19-29](file://src/lib/editor/validation.ts#L19-L29)
+
+### Duplicate Endpoint API
+- POST `/api/submissions/[id]/duplicate` creates a new draft copy of an editor book.
+- Applies rate limiting to prevent abuse (20 submissions per hour per user).
+- Returns the new submission ID for the copied draft.
+- **Updated**: Leverages the improved duplicate-as-draft functionality that handles stale template overrides gracefully.
+
+**Section sources**
+- [route.ts (duplicate):1-43](file://src/app/api/submissions/[id]/duplicate/route.ts#L1-L43)
+- [submission-store.ts:407-493](file://src/lib/editor/submission-store.ts#L407-L493)
 
 ### Render Job Queue and Worker
 - Enqueue captures a snapshot and transitions submission to PROCESSING.
@@ -527,6 +598,7 @@ API-->>UI : updated status
 - History Management provides efficient snapshot management.
 - Submission APIs depend on Prisma models and the submission store for locking, validation, and enhanced error handling.
 - Render pipeline depends on database queues and worker processes for reliable export.
+- **Updated**: Duplicate functionality depends on improved asset validation that works with template slot IDs rather than merged scenes.
 
 ```mermaid
 graph LR
@@ -538,10 +610,14 @@ EW --> BP["BookletPreview"]
 EC --> GCT["GuidedCanvasText"]
 DP --> API_PUT["PUT /:id/pages/:label"]
 DP --> API_PATCH["PATCH /:id"]
+DP --> API_DUP["POST /:id/duplicate"]
 API_PUT --> SS["submission-store.ts"]
 API_PATCH --> SS
+API_DUP --> SS
 SS --> ERH["Enhanced Error Handling"]
+SS --> SOF["Stale Override Filter"]
 ERH --> DB["Prisma Models"]
+SOF --> ASSETS["Asset References"]
 HM --> HISTORY["history.ts"]
 RQ["render-job.ts"] --> WK["render-worker.ts"]
 UI["RenderProgress.tsx"] --> RQ
@@ -556,6 +632,8 @@ UI["RenderProgress.tsx"] --> RQ
 - [history.ts:1-10](file://src/lib/editor/history.ts#L1-L10)
 - [submission-store.ts:25-147](file://src/lib/editor/submission-store.ts#L25-L147)
 - [submission-store.ts:14-30](file://src/lib/editor/submission-store.ts#L14-L30)
+- [submission-store.ts:407-493](file://src/lib/editor/submission-store.ts#L407-L493)
+- [references.ts:14-20](file://src/lib/assets/references.ts#L14-L20)
 - [render-job.ts:21-86](file://src/lib/pdf/render-job.ts#L21-L86)
 - [render-worker.ts:1-32](file://src/workers/render-worker.ts#L1-L32)
 - [RenderProgress.tsx:1-30](file://src/components/submissions/RenderProgress.tsx#L1-L30)
@@ -569,6 +647,8 @@ UI["RenderProgress.tsx"] --> RQ
 - [history.ts:1-10](file://src/lib/editor/history.ts#L1-L10)
 - [submission-store.ts:25-147](file://src/lib/editor/submission-store.ts#L25-L147)
 - [submission-store.ts:14-30](file://src/lib/editor/submission-store.ts#L14-L30)
+- [submission-store.ts:407-493](file://src/lib/editor/submission-store.ts#L407-L493)
+- [references.ts:14-20](file://src/lib/assets/references.ts#L14-L20)
 - [render-job.ts:21-86](file://src/lib/pdf/render-job.ts#L21-L86)
 - [render-worker.ts:1-32](file://src/workers/render-worker.ts#L1-L32)
 - [RenderProgress.tsx:1-30](file://src/components/submissions/RenderProgress.tsx#L1-L30)
@@ -582,6 +662,7 @@ UI["RenderProgress.tsx"] --> RQ
 - **New**: Inline text editing uses overlay textarea approach that minimizes re-renders and maintains performance during typing.
 - **New**: Thumbnail generation for filmstrip and booklet preview uses memoization and lazy loading for optimal performance.
 - **Enhanced**: Error handling minimizes performance impact while providing comprehensive diagnostic information.
+- **Updated**: Duplicate-as-draft validation against template slot IDs only reduces computational overhead compared to merging entire source templates.
 
 [No sources needed since this section provides general guidance]
 
@@ -592,15 +673,17 @@ UI["RenderProgress.tsx"] --> RQ
 - Render failures: Polling shows job attempts and next attempt time; users can retry safely after failure.
 - **New**: Swipe navigation issues: Check that touch events are properly handled and that the stage background is being used for gesture detection rather than element interactions.
 - **New**: Inline text editing problems: Verify that text elements are not locked and that the overlay textarea is properly positioned and styled.
+- **Updated**: Duplicate-as-draft failures: If a copy fails due to stale template overrides, the system now automatically filters them out. Users can reopen the copy to repair any remaining issues.
 - **Enhanced**: Database errors now provide detailed Prisma error codes and metadata in server logs for faster diagnosis of connection issues, constraint violations, and other database problems.
 
-**Updated** Enhanced troubleshooting capabilities now include detailed Prisma error diagnostics with error code extraction and metadata logging for improved database issue resolution, along with new guidance for the rebuilt editor interface including swipe navigation and inline text editing.
+**Updated** Enhanced troubleshooting capabilities now include detailed Prisma error diagnostics with error code extraction and metadata logging for improved database issue resolution, along with new guidance for the rebuilt editor interface including swipe navigation and inline text editing. The duplicate-as-draft functionality now handles stale template overrides gracefully, reducing common failure scenarios.
 
 **Section sources**
 - [persistence.ts:56-105](file://src/lib/editor/persistence.ts#L56-L105)
 - [EditorCanvas.tsx:1106-1144](file://src/components/editor/EditorCanvas.tsx#L1106-L1144)
 - [EditorCanvas.tsx:944-1029](file://src/components/editor/EditorCanvas.tsx#L944-L1029)
 - [RenderProgress.tsx:1-30](file://src/components/submissions/RenderProgress.tsx#L1-L30)
+- [submission-store.ts:407-493](file://src/lib/editor/submission-store.ts#L407-L493)
 
 ## Conclusion
-The editor's persistence and recovery system combines optimistic local state, robust localStorage recovery, strict server-side revision control, and a durable render pipeline with enhanced error handling. The substantial rebuild introduces a modern page-by-page workspace with swipe navigation, filmstrip view, and booklet preview capabilities. Enhanced text editing with inline canvas text editing allows users to double-click text boxes for direct editing with proper undo/redo handling and template override support. Together, these mechanisms protect user work across reloads, network issues, and concurrent edits while enabling reliable export workflows, providing comprehensive database error diagnostics for improved operational visibility, and delivering a superior user experience through intuitive navigation and editing interfaces.
+The editor's persistence and recovery system combines optimistic local state, robust localStorage recovery, strict server-side revision control, and a durable render pipeline with enhanced error handling. The substantial rebuild introduces a modern page-by-page workspace with swipe navigation, filmstrip view, and booklet preview capabilities. Enhanced text editing with inline canvas text editing allows users to double-click text boxes for direct editing with proper undo/redo handling and template override support. The duplicate-as-draft functionality now intelligently handles stale template overrides by filtering out references to non-existent slots, allowing users to repair broken templates without rejection. Together, these mechanisms protect user work across reloads, network issues, and concurrent edits while enabling reliable export workflows, providing comprehensive database error diagnostics for improved operational visibility, and delivering a superior user experience through intuitive navigation and editing interfaces.

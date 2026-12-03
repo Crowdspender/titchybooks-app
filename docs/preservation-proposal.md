@@ -215,8 +215,8 @@ separately authorized credential provisioning and external-state recovery.
    checks in an isolated environment that cannot access the original repository.
    Ensure `.git/objects/info/alternates` cannot resolve into that repository;
    preserved dependencies must remain available without borrowing missing
-   objects from the original. Existing locks stay preserved; inability to perform
-   a check is an exception, not permission to remove a lock.
+   objects from the original. Existing locks stay preserved; inability to
+   perform a check is an exception, not permission to remove a lock.
 5. Confirm every migration and recovery journal is present with the captured
    bytes and identity.
 6. Do not execute copied hooks, build scripts, dependency installation,

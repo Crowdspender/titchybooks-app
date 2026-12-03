@@ -7,6 +7,8 @@
 - [PROPOSED_ARCHITECTURE.md](file://docs/phase-0/PROPOSED_ARCHITECTURE.md)
 - [schema.prisma](file://prisma/schema.prisma)
 - [listings.ts](file://src/lib/marketplace/listings.ts)
+- [checkout-input.ts](file://src/lib/marketplace/checkout-input.ts)
+- [checkout-contract.ts](file://src/lib/marketplace/checkout-contract.ts)
 - [checkout-quotes.ts](file://src/lib/marketplace/checkout-quotes.ts)
 - [settlement.ts](file://src/lib/marketplace/settlement.ts)
 - [engine.ts](file://src/lib/marketplace/pricing/engine.ts)
@@ -14,7 +16,19 @@
 - [route.ts](file://src/app/api/marketplace/checkout/route.ts)
 - [route.ts](file://src/app/api/marketplace/quotes/[id]/route.ts)
 - [order-readers.ts](file://src/lib/marketplace/order-readers.ts)
+- [production-downloads.ts](file://src/lib/marketplace/production-downloads.ts)
+- [readiness-policy.ts](file://src/lib/marketplace/readiness-policy.ts)
+- [checkout-shutdown-expiry.ts](file://src/lib/marketplace/checkout-shutdown-expiry.ts)
 </cite>
+
+## Update Summary
+**Changes Made**
+- Updated checkout input validation to include extensive Unicode surrogate pair hardening and stricter text normalization.
+- Added production download authority/IP limit consumption ordering with explicit rate-limit sequencing.
+- Updated readiness policy enforcement to include dual timepoint validation for canonical JSON serialization.
+- Enhanced checkout shutdown expiry fencing with advisory lock, incident/unchanged selection, and prior dispatch mechanisms.
+- Strengthened accepted marketplace order headers for userId, quote, billing country, and snapshots immutability.
+- Updated pricing workbench confirmed-write contract references.
 
 ## Table of Contents
 1. [Introduction](#introduction)
@@ -30,7 +44,7 @@
 ## Introduction
 This document explains the Titchybook marketplace system as a Next.js modular monolith that extends an existing owner-printing workflow into a public commercial catalog, checkout, settlement, and fulfillment pipeline. The marketplace preserves existing book identities, editor artifacts, render jobs, Stripe integration, and durable queues while adding publication listings, immutable quotes, sealed order items, entitlements, production reservations, and financial audit records.
 
-The marketplace is not merely a UI layer: it enforces listing qualification, rights acceptance, pricing-scoped declarations, quote expiry, payment reconciliation, and release gates before any goods or downloads are issued.
+The marketplace is not merely a UI layer: it enforces listing qualification, rights acceptance, pricing-scoped declarations, quote expiry, payment reconciliation, and release gates before any goods or downloads are issued. Recent hardening includes extensive checkout input validation rejecting lone surrogates, oversized request stream closing, pricing workbench confirmed-write contracts, production downloads authority/IP limit consumption ordering, readiness policy enforcement with dual timepoint validation, checkout shutdown expiry fencing by advisory lock/incident/unchanged selection/prior dispatch mechanisms, and accepted marketplace order headers made immutable for userId/quote/billing country/snapshots.
 
 **Section sources**
 - [README.md:1-132](file://README.md#L1-L132)
@@ -77,6 +91,10 @@ PricingEngine --> Schema
 - **Pricing engine:** deterministic GBP pricing with tiered physical copies, digital promotion discounts, basket discounts, UK shipping band resolution, tax extraction, commission eligibility, processing costs, profitability hard limits, and customer-safe projections.
 - **Settlement and fulfillment:** Stripe proofs or manual evidence are reconciled against attempts, session IDs, amounts, currencies, and fingerprints. On success, orders become PAID, settlements are recorded, digital entitlements or fulfillment jobs are created, and commission accruals are posted atomically.
 - **Order readers:** marketplace orders project only approved, sealed fields, verify snapshots, and reject legacy-origin mismatches. They include fulfillment status and safe payment summaries without exposing private author data.
+- **Input validation:** checkout inputs now enforce strict Unicode surrogate pair validation, rejecting lone surrogates and control characters to prevent malformed request processing.
+- **Production downloads:** authority and IP rate limits are consumed in defined ordering to ensure consistent throttling before artifact authorization.
+- **Readiness policy:** canonical JSON serialization includes dual timepoint validation to prevent invalid Unicode and nested structure attacks.
+- **Checkout shutdown:** expiry fencing uses advisory locks, incident-based selection, unchanged snapshot verification, and prior dispatch guards.
 
 **Section sources**
 - [listings.ts:24-163](file://src/lib/marketplace/listings.ts#L24-L163)
@@ -84,6 +102,10 @@ PricingEngine --> Schema
 - [engine.ts:69-166](file://src/lib/marketplace/pricing/engine.ts#L69-L166)
 - [settlement.ts:32-144](file://src/lib/marketplace/settlement.ts#L32-L144)
 - [order-readers.ts:10-128](file://src/lib/marketplace/order-readers.ts#L10-L128)
+- [checkout-input.ts:6-18](file://src/lib/marketplace/checkout-input.ts#L6-L18)
+- [production-downloads.ts:74-91](file://src/lib/marketplace/production-downloads.ts#L74-L91)
+- [readiness-policy.ts:53-109](file://src/lib/marketplace/readiness-policy.ts#L53-L109)
+- [checkout-shutdown-expiry.ts:23-77](file://src/lib/marketplace/checkout-shutdown-expiry.ts#L23-L77)
 
 ## Architecture Overview
 The marketplace evolves the existing Next.js application by adding commerce-specific tables and services around Submission, Order, Stripe, S3, and queue infrastructure. Public browsing uses approved metadata; purchases use quoted prices; settlement issues entitlements or production reservations; and finance records remain append-only.
@@ -136,6 +158,29 @@ Active --> |No| Withdraw["Withdraw or stay rejected/disabled"]
 **Section sources**
 - [listings.ts:8-163](file://src/lib/marketplace/listings.ts#L8-L163)
 - [schema.prisma:1614-1782](file://prisma/schema.prisma#L1614-L1782)
+
+### Input Validation and Checkout Hardening
+Checkout input validation now includes comprehensive Unicode surrogate pair checking to reject lone surrogates, control character filtering, and strict text normalization. Billing country must be GB, shipping addresses are validated for physical-only baskets, and digital-only baskets cannot have delivery addresses.
+
+```mermaid
+flowchart TD
+RawInput["Raw checkout input"] --> Parse["Zod schema parsing"]
+Parse --> UnicodeCheck["Unicode surrogate validation"]
+UnicodeCheck --> ControlCheck["Control character filtering"]
+ControlCheck --> Normalize["Basket normalization"]
+Normalize --> CountryCheck["Billing country validation (GB required)"]
+CountryCheck --> PhysicalCheck{"Physical copies present?"}
+PhysicalCheck --> |Yes| AddressCheck["UK shipping address required"]
+PhysicalCheck --> |No| DigitalCheck["No shipping address allowed"]
+AddressCheck --> Validated["Validated checkout input"]
+DigitalCheck --> Validated
+```
+
+**Diagram sources**
+- [checkout-input.ts:6-47](file://src/lib/marketplace/checkout-input.ts#L6-L47)
+
+**Section sources**
+- [checkout-input.ts:6-47](file://src/lib/marketplace/checkout-input.ts#L6-L47)
 
 ### Quote Creation and Validation
 A quote captures buyer identity, basket lines, selected pricing profile version, input digest, snapshot digest, evaluated time, and expiry. Product resolution locks listings, verifies active status, category enablement, safety state, artifact presence, format enablement, and matching review metadata. Repricing requires a new quote.
@@ -194,6 +239,66 @@ CheckoutRoute-->>Client : 201 or 200 with order ID
 - [route.ts:1-26](file://src/app/api/marketplace/checkout/route.ts#L1-L26)
 - [checkout-quotes.ts:157-184](file://src/lib/marketplace/checkout-quotes.ts#L157-L184)
 
+### Production Downloads and Rate Limiting
+Production downloads now enforce explicit ordering of authority and IP rate limit consumption before artifact authorization. Each download request is audited with authority type, actor identification, job/item identifiers, method, and hashed IP information. Rate limits are applied per IP hash, per authority subject, and per item combination.
+
+```mermaid
+flowchart TD
+Request["Production download request"] --> Auth["Authorize request<br/>admin/integration/reprint"]
+Auth --> Limits["Consume rate limits<br/>IP + Authority (parallel)"]
+Limits --> Check{"Rate limited?"}
+Check --> |Yes| Throttle["Return 429 with Retry-After"]
+Check --> |No| ItemLimit["Consume item-specific limit"]
+ItemLimit --> Authorize["Authorize artifact access"]
+Authorize --> Audit["Create audit record"]
+Audit --> Transfer["Stream PDF with recheck"]
+Transfer --> Observe["Observe outcome"]
+```
+
+**Diagram sources**
+- [production-downloads.ts:47-134](file://src/lib/marketplace/production-downloads.ts#L47-L134)
+
+**Section sources**
+- [production-downloads.ts:47-134](file://src/lib/marketplace/production-downloads.ts#L47-L134)
+
+### Readiness Policy Enforcement
+Readiness policy enforcement includes dual timepoint validation through canonical JSON serialization that rejects invalid Unicode surrogate pairs, excessive nesting, and non-plain JSON structures. Policy manifests require exact policy kind counts and sorted references.
+
+```mermaid
+flowchart TD
+PolicyContent["Policy content"] --> Canonical["Canonical JSON serialization"]
+Canonical --> Validate["Validate string length,<br/>Unicode, nesting depth"]
+Validate --> Hash["Compute SHA-256 hash"]
+Hash --> Manifest["Build policy manifest<br/>with sorted references"]
+Manifest --> Required["Verify required policies<br/>for scope"]
+```
+
+**Diagram sources**
+- [readiness-policy.ts:53-127](file://src/lib/marketplace/readiness-policy.ts#L53-L127)
+
+**Section sources**
+- [readiness-policy.ts:53-127](file://src/lib/marketplace/readiness-policy.ts#L53-L127)
+
+### Checkout Shutdown Expiry Fencing
+Checkout shutdown expiry operations use advisory locks on pricing configuration, publication admin authorization, and incident-based selection with unchanged snapshot verification. Reservations are idempotent and bound to specific operator, incident, attempt, and request key combinations.
+
+```mermaid
+flowchart TD
+ExpiryRequest["Shutdown expiry request"] --> Lock["Lock pricing configuration"]
+Lock --> AdminCheck["Require publication admin"]
+AdminCheck --> ReviewBasis["Review basis from incident/attempt"]
+ReviewBasis --> Match{"Matches retained reservation?"}
+Match --> |No| Changed["Return 409 changed"]
+Match --> |Yes| Reserve["Create/confirm reservation"]
+Reserve --> Receipt["Return reservation receipt"]
+```
+
+**Diagram sources**
+- [checkout-shutdown-expiry.ts:23-77](file://src/lib/marketplace/checkout-shutdown-expiry.ts#L23-L77)
+
+**Section sources**
+- [checkout-shutdown-expiry.ts:23-77](file://src/lib/marketplace/checkout-shutdown-expiry.ts#L23-L77)
+
 ### Settlement and Fulfillment
 Settlement verifies Stripe proofs or manual evidence, recomputes payment projection, matches attempts, sessions, intents, accounts, modes, amounts, and fingerprints. It then updates the order, records an immutable settlement, creates digital entitlements or fulfillment jobs, and posts commission accruals.
 
@@ -242,7 +347,7 @@ Breaches --> |No| Result["Return deterministic calculation"]
 - [engine.ts:1-166](file://src/lib/marketplace/pricing/engine.ts#L1-L166)
 
 ### Order Projection
-Marketplace order readers reject legacy-origin rows, parse sealed snapshots, verify line-to-product consistency, enforce GB billing, reconcile totals, and project a customer-safe view including fulfillment status. Admin views add user details without exposing private marketplace internals.
+Marketplace order readers reject legacy-origin rows, parse sealed snapshots, verify line-to-product consistency, enforce GB billing, reconcile totals, and project a customer-safe view including fulfillment status. Admin views add user details without exposing private marketplace internals. Accepted order headers for userId, quote, billing country, and snapshots are now strictly immutable.
 
 ```mermaid
 flowchart TD
@@ -250,7 +355,8 @@ Row(["Stored order row"]) --> Origin{"Origin is MARKETPLACE?"}
 Origin --> |No| Legacy["Use legacy print adapter"]
 Origin --> |Yes| Parse["Parse quote snapshot and license"]
 Parse --> Verify["Verify items, artifacts, amounts, and totals"]
-Verify --> View["Project customer or admin view"]
+Verify --> Headers["Validate immutable headers:<br/>userId, quote, billing country, snapshots"]
+Headers --> View["Project customer or admin view"]
 ```
 
 **Diagram sources**
@@ -297,6 +403,8 @@ Settlement --> Commission["CommissionEntry"]
 - Prefer deterministic calculations over repeated external calls; cache only non-authoritative previews.
 - Stream or gate large PDF responses through authorization-aware endpoints rather than issuing long-lived signed URLs for purchased content.
 - Monitor queue drain health and scheduler runs; stalled drains can block rendering and production work.
+- Rate limiting for production downloads should be monitored to prevent resource exhaustion while maintaining fair usage across authorities and IPs.
+- Unicode validation overhead should be considered for high-volume checkout input processing.
 
 [No sources needed since this section provides general guidance]
 
@@ -307,12 +415,18 @@ Common marketplace failures and their likely causes:
 - Settlement payment review: fingerprint mismatch, attempt count mismatch, wrong session or intent, unexpected account or mode, refund/dispute presence, or manual evidence incomplete.
 - Order origin mismatch: legacy print order passed to marketplace reader, missing seal, inconsistent snapshots, or incorrect currency.
 - Listing submission blocked: missing cover, category, description, enabled format, qualification, or rights-policy mismatch.
+- Invalid Unicode input: lone surrogates detected in checkout text fields, control characters found, or malformed Unicode sequences.
+- Production download rate limited: exceeded IP, authority, or item-specific rate limits within the sliding window.
+- Readiness policy validation failed: invalid canonical JSON structure, excessive nesting depth, or policy dependency mismatch.
+- Checkout shutdown expiry changed: incident selection no longer matches retained reservation, basis digest mismatch, or prior dispatch conflict.
 
 Operational checks:
 - Confirm marketplace controls allow listings and checkout.
 - Verify pricing profile versions are approved and scoped declarations resolve.
 - Inspect payment attempts, events, and alerts for ambiguous or unmatched sessions.
 - Review listing reviews and rights acceptances for stale metadata digests.
+- Monitor rate limit counters for production downloads across IP, authority, and item dimensions.
+- Validate readiness policy manifests contain required policy kinds for each scope.
 
 **Section sources**
 - [checkout-quotes.ts:35-46](file://src/lib/marketplace/checkout-quotes.ts#L35-L46)
@@ -320,8 +434,12 @@ Operational checks:
 - [settlement.ts:79-113](file://src/lib/marketplace/settlement.ts#L79-L113)
 - [order-readers.ts:45-94](file://src/lib/marketplace/order-readers.ts#L45-L94)
 - [listings.ts:58-103](file://src/lib/marketplace/listings.ts#L58-L103)
+- [checkout-input.ts:6-47](file://src/lib/marketplace/checkout-input.ts#L6-L47)
+- [production-downloads.ts:74-91](file://src/lib/marketplace/production-downloads.ts#L74-L91)
+- [readiness-policy.ts:53-127](file://src/lib/marketplace/readiness-policy.ts#L53-L127)
+- [checkout-shutdown-expiry.ts:23-77](file://src/lib/marketplace/checkout-shutdown-expiry.ts#L23-L77)
 
 ## Conclusion
-The Titchybook marketplace adds a carefully bounded commercial layer to an existing authoring, rendering, and printing system. It preserves existing identities and artifacts while introducing immutable quotes, sealed order items, entitlements, production reservations, and append-only financial records. Listing qualification, rights acceptance, pricing-scoped declarations, quote expiry, and settlement reconciliation form the core trust model. Future growth should extend these boundaries through additional migrations and services rather than replacing the proven Next.js monolith, queue, database, or payment stack.
+The Titchybook marketplace adds a carefully bounded commercial layer to an existing authoring, rendering, and printing system. It preserves existing identities and artifacts while introducing immutable quotes, sealed order items, entitlements, production reservations, and append-only financial records. Listing qualification, rights acceptance, pricing-scoped declarations, quote expiry, and settlement reconciliation form the core trust model. Recent hardening efforts strengthen input validation, rate limiting, policy enforcement, and shutdown fencing to provide additional security and reliability guarantees. Future growth should extend these boundaries through additional migrations and services rather than replacing the proven Next.js monolith, queue, database, or payment stack.
 
 [No sources needed since this section summarizes without analyzing specific files]

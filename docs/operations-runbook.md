@@ -160,11 +160,11 @@ transaction leaves a reusable object rather than a broken retry. A canonical
 object whose registration never succeeded, or a staging object that was never
 finalized, is therefore retained indefinitely. If orphans become a concern,
 first pause upload finalization and publication, drain all in-flight asset
-registration requests, and keep finalization paused for the entire sweep.
-Then inventory and sweep `assets/<userId>/canonical/` keys with no matching
-`Asset.s3Key` row and staging keys past the upload retry window. Revalidate
-each candidate immediately before deletion; never sweep while registration is
-active. This is a manual operator task, not an automatic lifecycle rule.
+registration requests, and keep finalization paused for the entire sweep. Then
+inventory and sweep `assets/<userId>/canonical/` keys with no matching
+`Asset.s3Key` row and staging keys past the upload retry window. Revalidate each
+candidate immediately before deletion; never sweep while registration is active.
+This is a manual operator task, not an automatic lifecycle rule.
 
 ## Database backups and restore
 

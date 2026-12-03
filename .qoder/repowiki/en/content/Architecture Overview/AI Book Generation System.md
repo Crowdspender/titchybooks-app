@@ -10,6 +10,7 @@
 - [books route.ts](file://src/app/api/ai/books/route.ts)
 - [book status route.ts](file://src/app/api/ai/books/[id]/route.ts)
 - [cancel route.ts](file://src/app/api/ai/books/[id]/cancel/route.ts)
+- [chat route.ts](file://src/app/api/ai/chat/route.ts)
 - [ai-book-job.ts](file://src/lib/ai/ai-book-job.ts)
 - [job-status.ts](file://src/lib/ai/job-status.ts)
 - [pipeline.ts](file://src/lib/ai/pipeline.ts)
@@ -20,25 +21,26 @@
 - [book-prompts.ts](file://src/lib/ai/book-prompts.ts)
 - [template-readiness.ts](file://src/lib/ai/template-readiness.ts)
 - [flow.ts](file://src/lib/ai/flow.ts)
+- [text-layout.ts](file://src/lib/pdf/text-layout.ts)
 - [render-job.ts](file://src/lib/pdf/render-job.ts)
 - [covers.ts](file://src/lib/ai/covers.ts)
 - [s3.ts](file://src/lib/s3.ts)
+- [client.ts](file://src/lib/ai/client.ts)
 - [ai-create page.tsx](file://src/app/(protected)/create/ai/page.tsx)
 - [AiBookJobs.tsx](file://src/components/dashboard/AiBookJobs.tsx)
 - [drain.yml](file://.github/workflows/drain.yml)
 - [ai-book-pipeline.test.ts](file://tests/integration/ai-book-pipeline.test.ts)
+- [ai-chat-route.test.ts](file://tests/unit/ai-chat-route.test.ts)
 - [flow.test.ts](file://tests/unit/flow.test.ts)
+- [ai-covers.test.ts](file://tests/unit/ai-covers.test.ts)
 </cite>
 
 ## Update Summary
 **Changes Made**
-- Added comprehensive premium cover image generation system with sophisticated AI-powered cover art creation for both front and back covers
-- Integrated cover generation into the existing autonomous book pipeline through the COMPOSE stage
-- Implemented prompt building, PNG dimension parsing, S3 storage integration, error handling, and intelligent fallback mechanisms
-- Added two cover slots (front and back) with robust retry logic and rate limiting at 10 seconds per user between AI book jobs
-- Premium users are identified through the new aiCoverPremium boolean field on the User model
-- API endpoints now support optional covers.front and covers.back fields containing user descriptions for cover generation
-- Enhanced job model with coverFrontPrompt and coverBackPrompt fields for storing cover descriptions
+- Updated AI request compatibility improvements including removal of hardcoded reasoning_effort parameter from chat route and pipeline to ensure OpenAI endpoint compatibility
+- Enhanced testing infrastructure with provider rejection simulation for reasoning parameters
+- Improved error handling for streaming responses and JSON format outputs
+- Added comprehensive test coverage for OpenAI endpoint compatibility across different models
 
 ## Table of Contents
 1. [Introduction](#introduction)
@@ -73,6 +75,7 @@ graph TB
 Client["Client App"] --> BooksAPI["POST /api/ai/books"]
 Client --> StatusAPI["GET /api/ai/books/:id"]
 Client --> CancelAPI["POST /api/ai/books/:id/cancel"]
+Client --> ChatAPI["POST /api/ai/chat"]
 BooksAPI --> JobLib["ai-book-job.ts"]
 JobLib --> DB[("PostgreSQL")]
 Worker["ai-book-worker.ts"] --> Pipeline["pipeline.ts"]
@@ -89,15 +92,17 @@ UI --> CancelAPI
 UI --> WorkerStatus["Worker State Detection"]
 Dashboard["Dashboard UI"] --> StatusAPI
 Dashboard --> CancelAPI
+ChatAPI --> ClientLib["OpenAI Client"]
 ```
 
 **Diagram sources**
 - [books route.ts:1-53](file://src/app/api/ai/books/route.ts#L1-L53)
 - [book status route.ts:1-36](file://src/app/api/ai/books/[id]/route.ts#L1-L36)
 - [cancel route.ts:1-42](file://src/app/api/ai/books/[id]/cancel/route.ts#L1-L42)
+- [chat route.ts:1-142](file://src/app/api/ai/chat/route.ts#L1-L142)
 - [ai-book-job.ts:1-535](file://src/lib/ai/ai-book-job.ts#L1-L535)
 - [pipeline.ts:1-1056](file://src/lib/ai/pipeline.ts#L1-L1056)
-- [flow.ts:1-725](file://src/lib/ai/flow.ts#L1-L725)
+- [flow.ts:1-757](file://src/lib/ai/flow.ts#L1-L757)
 - [ai-create page.tsx:1-386](file://src/app/(protected)/create/ai/page.tsx#L1-L386)
 - [AiBookJobs.tsx:1-243](file://src/components/dashboard/AiBookJobs.tsx#L1-L243)
 
@@ -123,6 +128,9 @@ Dashboard --> CancelAPI
 - **Updated**: Enhanced page-fit convergence logic with deterministic text condensation and improved flow repair targeting.
 - **Updated**: New structured section handling with improved list-like content processing and condenseSectionToFrame algorithm using sentence-granularity height-guided processing.
 - **Updated**: Comprehensive telemetry logging for repair loop behavior and convergence tracking.
+- **Updated**: Performance-optimized text condensing using measured lower bounds instead of remeasuring every candidate pair.
+- **Updated**: Hardened PNG dimension parsing with complete chunk structure validation.
+- **Updated**: AI request compatibility improvements with removal of hardcoded reasoning_effort parameter to ensure OpenAI endpoint compatibility.
 
 Key responsibilities by file:
 - ai-book-job.ts: job model helpers, enhanced lease fencing with Prisma transactions, retries, progress persistence, separate failure/repair budgets, and cancellation logic.
@@ -134,14 +142,17 @@ Key responsibilities by file:
 - book-contract.ts: shared "what counts as a finished book" contract with text-only generation validation.
 - book-prompts.ts: prompt builders for autonomous book generation with versioned prompts and repair functionality.
 - template-readiness.ts: single definition of AI-ready template validation.
-- flow.ts: deterministic page-fill pagination with enhanced convergence logic, text condensation capabilities, and listLike detection.
+- flow.ts: deterministic page-fill pagination with enhanced convergence logic, text condensation capabilities, and listLike detection using measured lower bounds for performance optimization.
+- text-layout.ts: shared text measurement engine with new measureTextAdvanceLowerBound function for cheap impossibility checks.
 - render-job.ts: dual-artifact rendering with complete artifact set validation.
-- covers.ts: premium cover image generation system with AI-powered cover art creation, S3 storage integration, and intelligent fallback mechanisms.
+- covers.ts: premium cover image generation system with AI-powered cover art creation, S3 storage integration, intelligent fallback mechanisms, and hardened PNG dimension parsing.
+- client.ts: OpenAI client configuration and model selection.
 - ai-book-worker.ts: polling loop for AI book jobs.
 - render-worker.ts: polling loop for render jobs.
 - books route.ts: authenticated endpoint to start a job with rate limiting.
 - book status route.ts: authenticated endpoint to poll job status.
 - cancel route.ts: authenticated endpoint to cancel active jobs with owner scoping.
+- chat route.ts: authenticated endpoint for streaming chat with AI request compatibility improvements.
 - ai-create page.tsx: enhanced UI with worker status tracking and stale worker detection.
 - AiBookJobs.tsx: dashboard component with two-step cancellation confirmation.
 
@@ -155,14 +166,17 @@ Key responsibilities by file:
 - [book-contract.ts:1-164](file://src/lib/ai/book-contract.ts#L1-L164)
 - [book-prompts.ts:1-188](file://src/lib/ai/book-prompts.ts#L1-L188)
 - [template-readiness.ts:1-58](file://src/lib/ai/template-readiness.ts#L1-L58)
-- [flow.ts:1-725](file://src/lib/ai/flow.ts#L1-L725)
+- [flow.ts:1-757](file://src/lib/ai/flow.ts#L1-L757)
+- [text-layout.ts:1-164](file://src/lib/pdf/text-layout.ts#L1-L164)
 - [render-job.ts:1-141](file://src/lib/pdf/render-job.ts#L1-L141)
-- [covers.ts:1-214](file://src/lib/ai/covers.ts#L1-L214)
+- [covers.ts:1-238](file://src/lib/ai/covers.ts#L1-L238)
+- [client.ts:1-26](file://src/lib/ai/client.ts#L1-L26)
 - [ai-book-worker.ts:1-34](file://src/workers/ai-book-worker.ts#L1-L34)
 - [render-worker.ts:1-33](file://src/workers/render-worker.ts#L1-L33)
 - [books route.ts:1-53](file://src/app/api/ai/books/route.ts#L1-L53)
 - [book status route.ts:1-36](file://src/app/api/ai/books/[id]/route.ts#L1-L36)
 - [cancel route.ts:1-42](file://src/app/api/ai/books/[id]/cancel/route.ts#L1-L42)
+- [chat route.ts:1-142](file://src/app/api/ai/chat/route.ts#L1-L142)
 - [ai-create page.tsx:1-386](file://src/app/(protected)/create/ai/page.tsx#L1-L386)
 - [AiBookJobs.tsx:1-243](file://src/components/dashboard/AiBookJobs.tsx#L1-L243)
 
@@ -176,6 +190,7 @@ participant UI as "AI Create UI"
 participant Dashboard as "Dashboard UI"
 participant API as "Books API"
 participant CancelAPI as "Cancel API"
+participant ChatAPI as "Chat API"
 participant DB as "PostgreSQL"
 participant Worker as "AI Book Worker"
 participant Pipeline as "Pipeline"
@@ -183,6 +198,7 @@ participant Covers as "Cover Generator"
 participant S3 as "S3 Storage"
 participant Flow as "Flow Pagination"
 participant Render as "Render Queue"
+participant OpenAI as "OpenAI Client"
 Client->>UI : Submit concept + optional cover prompts
 UI->>API : POST /api/ai/books {concept, templateId?, covers.front?, covers.back?}
 API->>DB : Create AiBookJob (QUEUED) with cover prompts
@@ -195,6 +211,10 @@ Dashboard->>CancelAPI : POST /api/ai/books/ : id/cancel
 CancelAPI->>DB : Atomic cancellation with lease fencing
 DB-->>CancelAPI : Cancellation outcome
 CancelAPI-->>Dashboard : {cancelled : true, status : "FAILED"}
+Client->>ChatAPI : POST /api/ai/chat {messages, context}
+ChatAPI->>OpenAI : Create streaming chat completion
+OpenAI-->>ChatAPI : Stream tokens without reasoning_effort
+ChatAPI-->>Client : SSE stream with tokens
 Worker->>DB : Claim next eligible job (lease)
 Worker->>Pipeline : processAiBookJob(job)
 Pipeline->>Pipeline : CONCEPT -> CONTENT -> COMPOSE
@@ -218,21 +238,53 @@ end
 - [books route.ts:1-53](file://src/app/api/ai/books/route.ts#L1-L53)
 - [book status route.ts:1-36](file://src/app/api/ai/books/[id]/route.ts#L1-L36)
 - [cancel route.ts:1-42](file://src/app/api/ai/books/[id]/cancel/route.ts#L1-L42)
+- [chat route.ts:1-142](file://src/app/api/ai/chat/route.ts#L1-L142)
 - [ai-book-job.ts:1-535](file://src/lib/ai/ai-book-job.ts#L1-L535)
 - [pipeline.ts:1-1056](file://src/lib/ai/pipeline.ts#L1-L1056)
-- [covers.ts:1-214](file://src/lib/ai/covers.ts#L1-L214)
-- [flow.ts:1-725](file://src/lib/ai/flow.ts#L1-L725)
+- [covers.ts:1-238](file://src/lib/ai/covers.ts#L1-L238)
+- [flow.ts:1-757](file://src/lib/ai/flow.ts#L1-L757)
 - [ai-create page.tsx:61-105](file://src/app/(protected)/create/ai/page.tsx#L61-L105)
 - [AiBookJobs.tsx:75-93](file://src/components/dashboard/AiBookJobs.tsx#L75-L93)
 
 ## Detailed Component Analysis
+
+### AI Request Compatibility Improvements
+**Updated** The AI chat endpoint and pipeline have been updated to ensure OpenAI endpoint compatibility by removing hardcoded reasoning_effort parameters:
+- Chat route now uses provider defaults instead of forcing reasoning_effort parameter
+- Pipeline's chatJson function removed reasoning_effort to prevent endpoint rejections
+- Enhanced error handling for streaming responses with proper JSON formatting
+- Comprehensive test coverage ensures compatibility across different OpenAI models (gpt-6-sol, gpt-4o)
+- Provider rejection simulation in tests validates that unsupported parameters are properly rejected
+
+```mermaid
+flowchart TD
+Start(["AI Request"]) --> CheckParams{"Check for reasoning_effort"}
+CheckParams --> |Present| RemoveParam["Remove reasoning_effort parameter"]
+CheckParams --> |Not Present| UseDefaults["Use provider defaults"]
+RemoveParam --> SetMaxTokens["Set max_completion_tokens only"]
+UseDefaults --> SetMaxTokens
+SetMaxTokens --> CallAPI["Call OpenAI API"]
+CallAPI --> StreamResponse["Stream response tokens"]
+StreamResponse --> FormatJSON["Format as JSON events"]
+FormatJSON --> SendSSE["Send Server-Sent Events"]
+```
+
+**Updated** Removed hardcoded reasoning_effort parameter from chat route and pipeline to ensure OpenAI endpoint compatibility
+
+**Diagram sources**
+- [chat route.ts:85-97](file://src/app/api/ai/chat/route.ts#L85-L97)
+- [pipeline.ts:138-151](file://src/lib/ai/pipeline.ts#L138-L151)
+
+**Section sources**
+- [chat route.ts:1-142](file://src/app/api/ai/chat/route.ts#L1-L142)
+- [pipeline.ts:138-151](file://src/lib/ai/pipeline.ts#L138-L151)
 
 ### Premium Cover Image Generation System
 **New** Comprehensive premium cover image generation system with sophisticated AI-powered cover art creation:
 - Two cover slots supported: front and back covers with independent generation
 - AI-powered cover art generation using OpenAI's image generation API
 - Intelligent prompt building that converts user descriptions into optimized cover prompts
-- PNG dimension parsing without external dependencies using IHDR header extraction
+- **Updated**: Hardened PNG dimension parsing with complete chunk structure validation (single IHDR, non-empty IDAT, terminating IEND)
 - S3 storage integration with idempotent uploads and conflict resolution
 - Robust error handling with retryable vs non-retryable error classification
 - Intelligent fallback mechanisms when cover generation fails
@@ -253,29 +305,31 @@ Generate --> ApiError{"API error?"}
 ApiError --> |Retryable| ThrowError["Throw CoverImageError<br/>(retryable)"]
 ApiError --> |Non-retryable| ThrowError2["Throw CoverImageError<br/>(non-retryable)"]
 ApiError --> |Success| Validate["Validate response<br/>and parse dimensions"]
-Validate --> Upload["Upload to S3 with idempotent key"]
+Validate --> ParsePng["Parse PNG dimensions<br/>(hardened validation)"]
+ParsePng --> Upload["Upload to S3 with idempotent key"]
 Upload --> Success["Return GeneratedCoverImage"]
 Reuse --> Success
 Skip --> PersistSkip["Persist skip reason"]
 ```
 
-**New** Added comprehensive premium cover image generation system with AI-powered cover art creation
+**Updated** Enhanced PNG dimension parsing with complete chunk structure validation for robust error handling
 
 **Diagram sources**
 - [covers.ts:139-175](file://src/lib/ai/covers.ts#L139-L175)
 - [covers.ts:186-213](file://src/lib/ai/covers.ts#L186-L213)
 
 **Section sources**
-- [covers.ts:1-214](file://src/lib/ai/covers.ts#L1-L214)
+- [covers.ts:1-238](file://src/lib/ai/covers.ts#L1-L238)
 
-### Enhanced Page-Fit Convergence Logic with Sentence-Granularity Height-Guided Processing
-**Updated** The flow pagination system now includes enhanced convergence logic with sentence-granularity height-guided processing for better page fitting:
+### Enhanced Page-Fit Convergence Logic with Measured Lower Bounds
+**Updated** The flow pagination system now includes enhanced convergence logic with measured lower bounds for optimal performance:
 - Deterministic last-resort condensation removes shortest sentences that clear excess while preserving reading order.
+- **Updated**: Uses measured lower bounds instead of remeasuring every candidate pair, reducing processing time from exceeding timeouts to ~3 full-block measurements.
 - Improved repair target calculation measures raw sections independently to guide balanced repairs.
 - Text condensation at sentence boundaries ensures the repair loop converges instead of exhausting repair budgets.
 - Word-boundary fallback when whole sentences undershoot minimum character requirements.
 - Enhanced flow repair targets provide precise min/max character ranges for each section.
-- **Updated**: condenseSectionToFrame algorithm now uses sentence-granularity height-guided processing instead of paragraph-level condensation, resolving pagination issues where narrative prose was being improperly condensed.
+- **Updated**: condenseSectionToFrame algorithm now uses sentence-granularity height-guided processing with measured lower bounds for performance optimization.
 - **Updated**: The new approach measures actual rendered height against target frame capacity and intelligently removes shortest sufficient sentences while preserving list formatting through fallback mechanisms.
 
 ```mermaid
@@ -286,11 +340,11 @@ Analyze --> |Overflow| Condense["Condense overlong sections<br/>at sentence boun
 Analyze --> |Underfull| Expand["Expand short sections<br/>toward capacity"]
 Analyze --> |Balanced| Accept["Accept current layout"]
 Condense --> ListDetection{"List-like content?"}
-ListDetection --> |Yes| FrameCondense["Use condenseSectionToFrame<br/>with sentence-granularity height-guided processing"]
+ListDetection --> |Yes| LowerBound["Use measured lower bounds<br/>(no remeasurement)"]
 ListDetection --> |No| SentenceCheck{"Whole sentences fit?"}
 SentenceCheck --> |Yes| KeepSentences["Keep complete sentences"]
 SentenceCheck --> |No| WordFallback["Fall back to word-boundary cut"]
-FrameCondense --> Validate["Validate within fill window"]
+LowerBound --> Validate["Validate within fill window"]
 KeepSentences --> Validate
 WordFallback --> Validate
 Expand --> TargetCalc["Calculate target min/max chars"]
@@ -298,7 +352,7 @@ TargetCalc --> Validate
 Validate --> Result["Return repair targets"]
 ```
 
-**Updated** Enhanced with sentence-granularity height-guided processing in condenseSectionToFrame, improved repair targeting, and better convergence guarantees for both narrative prose and discrete-unit content
+**Updated** Enhanced with measured lower bounds for performance optimization, reducing remeasurement overhead significantly
 
 **Diagram sources**
 - [flow.ts:378-499](file://src/lib/ai/flow.ts#L378-L499)
@@ -306,15 +360,16 @@ Validate --> Result["Return repair targets"]
 - [flow.ts:326-360](file://src/lib/ai/flow.ts#L326-L360)
 
 **Section sources**
-- [flow.ts:1-725](file://src/lib/ai/flow.ts#L1-L725)
+- [flow.ts:1-757](file://src/lib/ai/flow.ts#L1-L757)
 
-### Enhanced condenseSectionToFrame Algorithm with Sentence-Granularity Height-Guided Processing
-**Updated** The `condenseSectionToFrame` algorithm now handles structurally complex content with sentence-granularity height-guided processing:
+### Enhanced condenseSectionToFrame Algorithm with Measured Lower Bounds
+**Updated** The `condenseSectionToFrame` algorithm now handles structurally complex content with measured lower bounds for optimal performance:
 - Handles discrete-unit content (one vocabulary item or step per line) where each paragraph costs lineStep + paragraphGap.
 - Removes shortest whole paragraphs that clear excess, mirroring sentence-level condenser behavior.
 - Restores pre-removal state and shaves paragraph gaps instead of words when removal undershoots.
 - Uses binary search for frame-finding and preserves all words while removing paragraph gaps.
-- **Updated**: Now includes a sentence-granularity pass over the full text driven by measured height rather than characters, which prevents narrative prose from being improperly condensed into half-empty pages.
+- **Updated**: Now includes a sentence-granularity pass over the full text driven by measured height rather than characters, which prevents narrative prose from being improperly condensed.
+- **Updated**: Uses measured lower bounds instead of remeasuring every candidate pair, reducing processing time from exceeding timeouts to ~3 full-block measurements.
 - Returns closest fitting text when joins cannot reach the window, letting paginator report gaps for expansion.
 
 ```mermaid
@@ -326,14 +381,14 @@ Check --> |No| RemoveParagraphs["Remove shortest paragraphs<br/>that clear exces
 RemoveParagraphs --> JoinPass["Join adjacent paragraphs<br/>to shave gaps"]
 JoinPass --> WindowCheck{"In fill window?"}
 WindowCheck --> |Yes| ReturnMerged["Return merged text"]
-WindowCheck --> |No| SentencePass["Sentence-granularity height-guided processing<br/>measures actual rendered height"]
+WindowCheck --> |No| SentencePass["Sentence-granularity height-guided processing<br/>with measured lower bounds"]
 SentencePass --> SentenceWindowCheck{"Within fill window?"}
 SentenceWindowCheck --> |Yes| ReturnSentence["Return sentence-condensed text"]
 SentenceWindowCheck --> |No| TrimFrame["Trim to frame boundary"]
 TrimFrame --> ReturnTrimmed["Return trimmed text"]
 ```
 
-**Updated** Enhanced with sentence-granularity height-guided processing that resolves pagination issues for narrative prose while preserving list formatting
+**Updated** Enhanced with measured lower bounds for performance optimization and sentence-granularity height-guided processing that resolves pagination issues for narrative prose while preserving list formatting
 
 **Diagram sources**
 - [flow.ts:378-499](file://src/lib/ai/flow.ts#L378-L499)
@@ -341,33 +396,64 @@ TrimFrame --> ReturnTrimmed["Return trimmed text"]
 **Section sources**
 - [flow.ts:378-499](file://src/lib/ai/flow.ts#L378-L499)
 
-### Enhanced Flow Measurement with listLike Detection
-**Updated** Flow measurement now includes sophisticated list-like detection:
+### Enhanced Flow Measurement with listLike Detection and Lower Bounds
+**Updated** Flow measurement now includes sophisticated list-like detection with measured lower bounds:
 - Detects sections with many short one-line paragraphs (vocabulary lists, steps, items).
 - Calculates listLike flag when paragraphs.length >= 3 && singleLine * 2 >= paragraphs.length.
 - Provides specialized guidance for rewriting list items as flowing prose instead of adding/removing lines.
 - Enhanced repair targets include listLike property for targeted repair instructions.
 - Improves repair loop convergence by preventing oscillating expand/condense cycles.
+- **Updated**: Uses measured lower bounds for list-like content to avoid cubic candidate remeasurement overhead.
 
 ```mermaid
 flowchart TD
 Input["Raw section text"] --> Split["Split into paragraphs"]
 Split --> CountLines["Count single-line paragraphs"]
 CountLines --> Check{"paragraphs.length >= 3<br/>&& singleLine * 2 >= paragraphs.length?"}
-Check --> |Yes| SetListLike["Set listLike = true<br/>and provide prose guidance"]
+Check --> |Yes| SetListLike["Set listLike = true<br/>and use measured lower bounds"]
 Check --> |No| NormalTargets["Normal repair targets"]
 SetListLike --> Targets["Generate repair targets"]
 NormalTargets --> Targets
 Targets --> Output["FlowRepairTarget with listLike flag"]
 ```
 
-**Updated** Enhanced flow measurement with listLike detection for better repair targeting
+**Updated** Enhanced flow measurement with listLike detection and measured lower bounds for better repair targeting and performance
 
 **Diagram sources**
 - [flow.ts:243-295](file://src/lib/ai/flow.ts#L243-L295)
 
 **Section sources**
 - [flow.ts:243-295](file://src/lib/ai/flow.ts#L243-L295)
+
+### New Text Measurement Engine with Lower Bound Function
+**New** Enhanced text measurement engine with new measureTextAdvanceLowerBound function:
+- Conservative lower bound for the advance of non-whitespace glyphs
+- Line wraps can discard whitespace, and kerning/tracking can reduce advances, so neither is included
+- Designed for cheap impossibility checks, never fit acceptance
+- Uses font glyph metrics for typography version 1 fonts
+- Falls back to string width measurement for legacy fonts
+- Significantly reduces measurement overhead in performance-critical paths
+
+```mermaid
+flowchart TD
+Input["Text + style"] --> FilterWhitespace["Filter whitespace characters"]
+FilterWhitespace --> CheckEmpty{"Any characters left?"}
+CheckEmpty --> |No| ReturnZero["Return 0"]
+CheckEmpty --> |Yes| CheckVersion{"Typography version?"}
+CheckVersion --> |1| GetGlyphs["Get design font glyphs"]
+CheckVersion --> |Legacy| StringWidth["Use string width measurement"]
+GetGlyphs --> SumAdvances["Sum glyph advance widths"]
+StringWidth --> ReturnWidth["Return measured width"]
+SumAdvances --> ReturnLowerBound["Return lower bound"]
+```
+
+**New** Added measureTextAdvanceLowerBound function for performance optimization in text condensing operations
+
+**Diagram sources**
+- [text-layout.ts:107-126](file://src/lib/pdf/text-layout.ts#L107-L126)
+
+**Section sources**
+- [text-layout.ts:1-164](file://src/lib/pdf/text-layout.ts#L1-L164)
 
 ### Comprehensive Telemetry Logging for Repair Loop Behavior
 **New** Comprehensive telemetry logging provides detailed visibility into repair loop behavior:
@@ -840,6 +926,7 @@ StatusCheck --> |No| NormalFlow["Normal status flow"]
 - POST /api/ai/books: authenticates the user, applies per-user rate limiting, validates input, and enqueues an AI book job with separate failure and repair budgets. Returns 202 with jobId.
 - GET /api/ai/books/:id: authenticates the user, verifies ownership or admin role, and returns current job status, stage, submissionId, error message, and QA report.
 - **New**: POST /api/ai/books/:id/cancel: authenticates the user, verifies ownership or admin role, and cancels active jobs with atomic database operations. Returns appropriate status codes for different outcomes.
+- **New**: POST /api/ai/chat: provides streaming chat functionality with AI request compatibility improvements, removing unsupported reasoning parameters for OpenAI endpoint compatibility.
 
 ```mermaid
 sequenceDiagram
@@ -848,6 +935,7 @@ participant UI as "AI Create UI"
 participant Dashboard as "Dashboard UI"
 participant API as "Books API"
 participant CancelAPI as "Cancel API"
+participant ChatAPI as "Chat API"
 participant Auth as "Auth"
 participant JobLib as "ai-book-job.ts"
 Client->>UI : Submit concept + optional cover prompts
@@ -864,6 +952,12 @@ Auth-->>CancelAPI : Session
 CancelAPI->>JobLib : cancelAiBookJob(id, {userId, isAdmin})
 JobLib-->>CancelAPI : cancellation outcome
 CancelAPI-->>Dashboard : {id, cancelled : true, status : "FAILED"}
+Client->>ChatAPI : POST /api/ai/chat {messages, context}
+ChatAPI->>Auth : Verify session
+Auth-->>ChatAPI : Session
+ChatAPI->>ChatAPI : Remove reasoning_effort parameter
+ChatAPI->>ChatAPI : Use provider defaults
+ChatAPI-->>Client : Streaming tokens (SSE)
 UI->>API : GET /api/ai/books/ : id (polling)
 API->>Auth : Verify session
 Auth-->>API : Session
@@ -871,12 +965,13 @@ API-->>UI : {status, stage, submissionId, errorMessage, qaReport}
 Note over UI : Track QUEUED vs PROCESSING states
 ```
 
-**Updated** Enhanced UI integration with worker status tracking, separate budget tracking, and new cancellation endpoint
+**Updated** Enhanced UI integration with worker status tracking, separate budget tracking, new cancellation endpoint, and AI request compatibility improvements
 
 **Diagram sources**
 - [books route.ts:1-53](file://src/app/api/ai/books/route.ts#L1-L53)
 - [book status route.ts:1-36](file://src/app/api/ai/books/[id]/route.ts#L1-L36)
 - [cancel route.ts:1-42](file://src/app/api/ai/books/[id]/cancel/route.ts#L1-L42)
+- [chat route.ts:1-142](file://src/app/api/ai/chat/route.ts#L1-L142)
 - [ai-book-job.ts:42-60](file://src/lib/ai/ai-book-job.ts#L42-L60)
 - [ai-create page.tsx:61-105](file://src/app/(protected)/create/ai/page.tsx#L61-L105)
 
@@ -884,6 +979,7 @@ Note over UI : Track QUEUED vs PROCESSING states
 - [books route.ts:1-53](file://src/app/api/ai/books/route.ts#L1-L53)
 - [book status route.ts:1-36](file://src/app/api/ai/books/[id]/route.ts#L1-L36)
 - [cancel route.ts:1-42](file://src/app/api/ai/books/[id]/cancel/route.ts#L1-L42)
+- [chat route.ts:1-142](file://src/app/api/ai/chat/route.ts#L1-L142)
 
 ### Background Workers
 - ai-book-worker.ts: polls for AI book jobs, claims them, logs events, and invokes the pipeline. Handles graceful shutdown and reconnects on errors.
@@ -942,13 +1038,14 @@ HealthStatus --> |No| HealthFail["Fail with health status<br/>(503 = stale sched
 - [drain.yml:1-79](file://.github/workflows/drain.yml#L1-L79)
 
 ## Dependency Analysis
-The AI book system has clear boundaries between API, workers, and domain logic with enhanced error handling, UI integration, and cancellation support:
+The AI book system has clear boundaries between API, workers, and domain logic with enhanced error handling, UI integration, cancellation support, and AI request compatibility improvements:
 
 ```mermaid
 graph LR
 BooksAPI["books route.ts"] --> JobLib["ai-book-job.ts"]
 StatusAPI["book status route.ts"] --> DBModel["Prisma models"]
 CancelAPI["cancel route.ts"] --> JobLib
+ChatAPI["chat route.ts"] --> ClientLib["client.ts"]
 Worker["ai-book-worker.ts"] --> Pipeline["pipeline.ts"]
 Pipeline --> JobLib
 Pipeline --> Composer["composer.ts"]
@@ -960,6 +1057,7 @@ Pipeline --> Prompts["book-prompts.ts"]
 Pipeline --> Readiness["template-readiness.ts"]
 Pipeline --> RenderJob["render-job.ts"]
 Pipeline --> Covers["covers.ts"]
+Flow --> TextLayout["text-layout.ts"]
 UI["ai-create page.tsx"] --> StatusAPI
 UI --> WorkerDetection["Worker State Detection"]
 Dashboard["AiBookJobs.tsx"] --> StatusAPI
@@ -969,15 +1067,17 @@ JobStatus --> Dashboard
 DBModel["schema.prisma"] --> All["All components"]
 ```
 
-**Updated** Added dependencies for cancellation system, job status handling, dashboard UI, CI/CD workflows, enhanced flow pagination with sentence-granularity height-guided processing, and premium cover image generation system
+**Updated** Added dependencies for cancellation system, job status handling, dashboard UI, CI/CD workflows, enhanced flow pagination with measured lower bounds, premium cover image generation system, new text layout functions, and AI request compatibility improvements
 
 **Diagram sources**
 - [books route.ts:1-53](file://src/app/api/ai/books/route.ts#L1-L53)
 - [book status route.ts:1-36](file://src/app/api/ai/books/[id]/route.ts#L1-L36)
 - [cancel route.ts:1-42](file://src/app/api/ai/books/[id]/cancel/route.ts#L1-L42)
+- [chat route.ts:1-142](file://src/app/api/ai/chat/route.ts#L1-L142)
 - [ai-book-worker.ts:1-34](file://src/workers/ai-book-worker.ts#L1-L34)
 - [pipeline.ts:1-1056](file://src/lib/ai/pipeline.ts#L1-L1056)
-- [flow.ts:1-725](file://src/lib/ai/flow.ts#L1-L725)
+- [flow.ts:1-757](file://src/lib/ai/flow.ts#L1-L757)
+- [text-layout.ts:1-164](file://src/lib/pdf/text-layout.ts#L1-L164)
 - [composer.ts:1-68](file://src/lib/ai/composer.ts#L1-L68)
 - [content-plan.ts:1-30](file://src/lib/ai/content-plan.ts#L1-L30)
 - [qa.ts:1-589](file://src/lib/ai/qa.ts#L1-L589)
@@ -985,7 +1085,8 @@ DBModel["schema.prisma"] --> All["All components"]
 - [book-prompts.ts:1-191](file://src/lib/ai/book-prompts.ts#L1-L191)
 - [template-readiness.ts:1-58](file://src/lib/ai/template-readiness.ts#L1-L58)
 - [render-job.ts:1-141](file://src/lib/pdf/render-job.ts#L1-L141)
-- [covers.ts:1-214](file://src/lib/ai/covers.ts#L1-L214)
+- [covers.ts:1-238](file://src/lib/ai/covers.ts#L1-L238)
+- [client.ts:1-26](file://src/lib/ai/client.ts#L1-L26)
 - [ai-create page.tsx:1-386](file://src/app/(protected)/create/ai/page.tsx#L1-L386)
 - [AiBookJobs.tsx:1-243](file://src/components/dashboard/AiBookJobs.tsx#L1-L243)
 - [job-status.ts:1-170](file://src/lib/ai/job-status.ts#L1-L170)
@@ -1011,12 +1112,15 @@ DBModel["schema.prisma"] --> All["All components"]
 - **New**: Hardened CI/CD workflows with bounded execution times and comprehensive error handling.
 - **New**: Premium cover image generation with idempotent S3 uploads and intelligent fallback mechanisms.
 - **New**: Cover generation rate limiting with 10-second delays between AI book jobs.
-- **Updated**: Enhanced page-fit convergence logic reduces unnecessary repairs through deterministic condensation with sentence-granularity height-guided processing.
+- **Updated**: Enhanced page-fit convergence logic reduces unnecessary repairs through deterministic condensation with measured lower bounds.
 - **Updated**: Improved content moderation filtering reduces false positives and unnecessary rejections.
 - **Updated**: Refined prompt system with measured repair targets improves AI accuracy and reduces iteration cycles.
-- **Updated**: New condenseSectionToFrame algorithm with sentence-granularity height-guided processing improves convergence for both narrative prose and discrete-unit content by measuring actual rendered height against target frame capacity.
+- **Updated**: New condenseSectionToFrame algorithm with measured lower bounds improves convergence for both narrative prose and discrete-unit content by avoiding remeasurement of every candidate pair.
 - **Updated**: Comprehensive telemetry logging enables better diagnosis of repair loop behavior without job replay.
 - **Updated**: Enhanced flow measurement with listLike detection prevents oscillating expand/condense cycles.
+- **Updated**: New measureTextAdvanceLowerBound function provides cheap impossibility checks without full layout measurement overhead.
+- **Updated**: Hardened PNG dimension parsing with complete chunk structure validation prevents processing of invalid images.
+- **Updated**: AI request compatibility improvements remove unsupported reasoning parameters to prevent endpoint rejections and improve OpenAI compatibility across different models.
 
 ## Troubleshooting Guide
 Common issues and diagnostics:
@@ -1036,14 +1140,17 @@ Common issues and diagnostics:
 - **New**: CI/CD drain failures with HTTP 401 indicate CRON_SECRET mismatch; verify environment variables are properly set.
 - **New**: Cover generation failures may indicate OpenAI API issues, moderation problems, or S3 storage conflicts.
 - **New**: Cover image size limit exceeded errors indicate generated images exceed the 15MB maximum.
-- **New**: PNG dimension parsing failures indicate invalid image format from the AI provider.
+- **New**: PNG dimension parsing failures indicate invalid image format from the AI provider or truncated payloads.
 - **Updated**: Page-fit convergence issues may require adjusting repair targets or checking flow measurement accuracy.
 - **Updated**: Content moderation false positives should be reviewed in moderation logs and may indicate need for policy adjustments.
 - **Updated**: Prompt system issues may require checking measured repair targets and server limit communication.
 - **New**: Repair loop stalls can be diagnosed using ai-book-flow-repair telemetry logs showing which pages remain over/under full.
 - **New**: List-like content issues may require checking listLike flags in repair targets and ensuring prose conversion guidance.
 - **New**: condenseSectionToFrame failures indicate discrete-unit content that cannot be resolved through simple paragraph removal.
-- **Updated**: Narrative prose condensation issues are now resolved with sentence-granularity height-guided processing that prevents half-empty pages from exhausting repair budgets.
+- **Updated**: Narrative prose condensation issues are now resolved with measured lower bounds that prevent half-empty pages from exhausting repair budgets.
+- **Updated**: Performance issues in text condensing are resolved by using measured lower bounds instead of remeasuring every candidate pair.
+- **Updated**: AI request compatibility issues are resolved by removing unsupported reasoning parameters that cause endpoint rejections.
+- **Updated**: Streaming response issues are handled with proper JSON formatting and error propagation.
 
 Operational tips:
 - Monitor worker logs for claimed and finished events.
@@ -1063,7 +1170,10 @@ Operational tips:
 - **New**: Analyze ai-book-flow-repair telemetry logs to diagnose stalled repair loops and convergence issues.
 - **New**: Check listLike flags in repair targets to identify sections requiring prose conversion instead of line manipulation.
 - **New**: Monitor condenseSectionToFrame usage for discrete-unit content that requires special handling.
-- **Updated**: The sentence-granularity height-guided processing in condenseSectionToFrame now provides better convergence for narrative prose, preventing the improper condensation that previously caused half-empty pages.
+- **Updated**: The measured lower bounds in condenseSectionToFrame now provide better performance by avoiding remeasurement of every candidate pair, preventing the improper condensation that previously caused half-empty pages.
+- **Updated**: Hardened PNG dimension parsing now validates complete chunk structure (single IHDR, non-empty IDAT, terminating IEND) to prevent processing of invalid images.
+- **Updated**: Test AI request compatibility across different OpenAI models to ensure reasoning parameters are properly removed.
+- **Updated**: Monitor streaming response errors and verify proper JSON formatting in chat endpoints.
 
 **Section sources**
 - [ai-book-job.ts:27-535](file://src/lib/ai/ai-book-job.ts#L27-L535)
@@ -1073,12 +1183,14 @@ Operational tips:
 - [render-worker.ts:17-32](file://src/workers/render-worker.ts#L17-L32)
 - [ai-create page.tsx:68-76](file://src/app/(protected)/create/ai/page.tsx#L68-L76)
 - [cancel route.ts:29-41](file://src/app/api/ai/books/[id]/cancel/route.ts#L29-L41)
+- [chat route.ts:85-97](file://src/app/api/ai/chat/route.ts#L85-L97)
 - [drain.yml:32-78](file://.github/workflows/drain.yml#L32-L78)
 - [flow.ts:378-499](file://src/lib/ai/flow.ts#L378-L499)
 - [flow.ts:243-295](file://src/lib/ai/flow.ts#L243-L295)
+- [text-layout.ts:107-126](file://src/lib/pdf/text-layout.ts#L107-L126)
 - [qa.ts:164-211](file://src/lib/ai/qa.ts#L164-L211)
 - [book-prompts.ts:154-182](file://src/lib/ai/book-prompts.ts#L154-L182)
-- [pipeline.ts:578-596](file://src/lib/ai/pipeline.ts#L578-L596)
+- [pipeline.ts:578-596](file://src/lib/ai/pipeline.ts#L578-596)
 - [covers.ts:139-175](file://src/lib/ai/covers.ts#L139-L175)
 
 ## Conclusion
@@ -1088,6 +1200,10 @@ The AI book generation system combines robust job leasing with enhanced transact
 
 **Updated** The latest improvements include enhanced page-fit convergence logic with deterministic text condensation capabilities via the `condenseTextToCharBudget` function, improved content moderation filtering that reduces false positives for factual content by excluding non-graphic violence flags, and a refined prompt system that provides better server limit communication through measured repair targets. These enhancements significantly improve the reliability and efficiency of the AI book generation pipeline while maintaining backward compatibility and preserving the system's core architectural principles.
 
-**Updated** The most recent additions include structured section handling with improved list-like content processing, the new `condenseSectionToFrame` algorithm with sentence-granularity height-guided processing that resolves pagination issues where narrative prose was being improperly condensed, upgraded prompts to v9-structured-sections version, enhanced flow measurement with listLike detection, and comprehensive telemetry logging for repair loop behavior. These features provide better convergence guarantees, improved handling of vocabulary lists and step-by-step content, enhanced diagnostic capabilities, more precise repair targeting for complex content structures, and prevent half-empty pages from exhausting repair budgets through intelligent sentence-level condensation that measures actual rendered height against target frame capacity.
+**Updated** The most recent additions include structured section handling with improved list-like content processing, the new `condenseSectionToFrame` algorithm with measured lower bounds that resolves pagination issues where narrative prose was being improperly condensed, upgraded prompts to v9-structured-sections version, enhanced flow measurement with listLike detection, and comprehensive telemetry logging for repair loop behavior. These features provide better convergence guarantees, improved handling of vocabulary lists and step-by-step content, enhanced diagnostic capabilities, more precise repair targeting for complex content structures, and prevent half-empty pages from exhausting repair budgets through intelligent sentence-level condensation that uses measured lower bounds instead of remeasuring every candidate pair.
 
-**Updated** The most significant addition is the comprehensive premium cover image generation system that integrates seamlessly with the existing autonomous book pipeline. This system provides sophisticated AI-powered cover art creation for both front and back covers, featuring intelligent prompt building, PNG dimension parsing, S3 storage integration, robust error handling, and intelligent fallback mechanisms. The cover generation system operates within the COMPOSE stage, persisting cover assets durably and integrating with the existing job lifecycle, rate limiting, and retry mechanisms. Premium users are identified through the aiCoverPremium boolean field, and the system supports optional cover descriptions through the covers.front and covers.back API fields, providing a complete end-to-end solution for AI-generated book covers.
+**Updated** The most significant addition is the comprehensive premium cover image generation system that integrates seamlessly with the existing autonomous book pipeline. This system provides sophisticated AI-powered cover art creation for both front and back covers, featuring intelligent prompt building, hardened PNG dimension parsing with complete chunk structure validation, S3 storage integration, robust error handling, and intelligent fallback mechanisms. The cover generation system operates within the COMPOSE stage, persisting cover assets durably and integrating with the existing job lifecycle, rate limiting, and retry mechanisms. Premium users are identified through the aiCoverPremium boolean field, and the system supports optional cover descriptions through the covers.front and covers.back API fields, providing a complete end-to-end solution for AI-generated book covers.
+
+**Updated** The most recent performance optimizations include the complete rewrite of AI text condensing logic in flow.ts using measured lower bounds instead of remeasuring every candidate pair, reducing processing time from exceeding timeouts to approximately 3 full-block measurements. The new measureTextAdvanceLowerBound function in text-layout.ts provides cheap impossibility checks without full layout measurement overhead, while the hardened PNG dimension parsing in covers.ts validates complete chunk structure (single IHDR, non-empty IDAT, terminating IEND) to prevent processing of invalid images. These changes significantly improve the reliability and efficiency of the AI book generation pipeline while maintaining backward compatibility.
+
+**Updated** The most recent AI request compatibility improvements ensure OpenAI endpoint compatibility by removing hardcoded reasoning_effort parameters from both the chat route and pipeline. These changes prevent endpoint rejections across different OpenAI models (gpt-6-sol, gpt-4o) and include comprehensive test coverage with provider rejection simulation. The enhanced error handling for streaming responses and JSON format outputs ensures robust operation while maintaining backward compatibility with existing clients.
