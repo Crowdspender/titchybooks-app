@@ -1,0 +1,62 @@
+{
+  "arimo-400-normal": [
+    {
+      "file": "/fonts/legacy-v1/arimo-400-normal-latin-b3cd509687984053.woff",
+      "sha256": "b3cd5096879840530d808e80bc4dd091dce4f6c8519df01dfa941a67d5237e0d"
+    },
+    {
+      "file": "/fonts/legacy-v1/arimo-400-normal-latin-ext-18cdbc8c4fef658f.woff",
+      "sha256": "18cdbc8c4fef658fc72e2b288448b06f9dc30215fc0389acb6efd27c13f6f765"
+    }
+  ],
+  "arimo-700-normal": [
+    {
+      "file": "/fonts/legacy-v1/arimo-700-normal-latin-503fe865e7793036.woff",
+      "sha256": "503fe865e779303686e0136cb3d2b58d5bc1411f2cd64e99af9628069b33c956"
+    },
+    {
+      "file": "/fonts/legacy-v1/arimo-700-normal-latin-ext-776173f8811ff4bb.woff",
+      "sha256": "776173f8811ff4bbde06caa0f78c9bd9fdf5d0dd396890c98445b9e9722341bd"
+    }
+  ],
+  "tinos-400-normal": [
+    {
+      "file": "/fonts/legacy-v1/tinos-400-normal-latin-08b062843df4fa4b.woff",
+      "sha256": "08b062843df4fa4b03c54bf1bd38cb546476542b07d3744d109d565f6fe58195"
+    },
+    {
+      "file": "/fonts/legacy-v1/tinos-400-normal-latin-ext-3bf625510746ab80.woff",
+      "sha256": "3bf625510746ab8048462a2bfbd94fb4415f1747ad0c45b9cd7b6b821ec396f6"
+    }
+  ],
+  "tinos-700-normal": [
+    {
+      "file": "/fonts/legacy-v1/tinos-700-normal-latin-c9a7fd861c633ad5.woff",
+      "sha256": "c9a7fd861c633ad52307364e2bf77a85eb3416ab5c0534e9a8a2cd9e398cfd47"
+    },
+    {
+      "file": "/fonts/legacy-v1/tinos-700-normal-latin-ext-c7b6620627cd156d.woff",
+      "sha256": "c7b6620627cd156ddc2c319509ece16ff7e46526c64574df97ad9e197c618f7c"
+    }
+  ],
+  "cousine-400-normal": [
+    {
+      "file": "/fonts/legacy-v1/cousine-400-normal-latin-13382a3c4787d37b.woff",
+      "sha256": "13382a3c4787d37b877e5d08aa61fbb25c63fdf422b7b852eef3790d3027097c"
+    },
+    {
+      "file": "/fonts/legacy-v1/cousine-400-normal-latin-ext-7849e703e1c504fe.woff",
+      "sha256": "7849e703e1c504fe14e186c4de686f70f02476d8603c87d1f32119b5dec21104"
+    }
+  ],
+  "cousine-700-normal": [
+    {
+      "file": "/fonts/legacy-v1/cousine-700-normal-latin-ebc40d9ad412081e.woff",
+      "sha256": "ebc40d9ad412081e95ee46e197bf23a01c5cb485ba395782d93dd9e2f62d1c8e"
+    },
+    {
+      "file": "/fonts/legacy-v1/cousine-700-normal-latin-ext-a180ed316a2e007d.woff",
+      "sha256": "a180ed316a2e007d5c5307288d849f940ed13fa4a172e44185e90a4ede2f2c12"
+    }
+  ]
+}

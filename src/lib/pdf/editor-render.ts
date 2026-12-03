@@ -1,11 +1,12 @@
 import sharp from "sharp";
 import { layoutDesignText } from "@/lib/editor/design-text-layout";
 import { loadServerDesignFonts } from "./design-fonts-server";
+import { loadServerLegacyFonts } from "./legacy-fonts";
+import { layoutLegacyText } from "./legacy-text-layout";
 import { getImageCropRect } from "@/lib/editor/crop";
 import type { EditorElement, EditorScene } from "@/lib/editor/schema";
 import type { PanelDefinition } from "./layout";
 import { TARGET_DPI } from "./layout";
-import { wrapTextLines } from "./text-layout";
 import { MIN_READING_PAGE_MM, PRINT_PROFILE_DPI } from "./print-profile";
 
 interface AssetSource {
@@ -17,15 +18,6 @@ interface AssetSource {
 
 function mmToPixels(mm: number): number {
   return Math.round((mm / 25.4) * TARGET_DPI);
-}
-
-function escapeXml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
 }
 
 /** Reading-page pixels at the qualified print DPI (74 x 105 mm). */
@@ -42,55 +34,12 @@ function renderTextElement(element: Extract<EditorElement, { type: "text" }>) {
     return `<g opacity="${element.opacity}" transform="translate(${element.x} ${element.y}) rotate(${element.rotation})"><path fill="${element.color}" d="${layout.path}" /></g>`;
   }
   // Same measurement as QA: a book that passes QA must wrap identically in print.
-  const lines = wrapTextLines(element.text, element.width, {
-    fontSize: element.fontSize,
-    fontWeight: element.fontWeight,
-    letterSpacing: element.letterSpacing,
-  });
-  const anchor =
-    element.align === "center"
-      ? "middle"
-      : element.align === "right"
-      ? "end"
-      : "start";
-  const x =
-    element.align === "center"
-      ? element.x + element.width / 2
-      : element.align === "right"
-      ? element.x + element.width
-      : element.x;
-  const lineStep = element.fontSize * element.lineHeight;
-  const blockHeight = Math.max(lineStep, lines.length * lineStep);
-  const topY =
-    element.verticalAlign === "middle"
-      ? element.y + (element.height - blockHeight) / 2
-      : element.verticalAlign === "bottom"
-      ? element.y + element.height - blockHeight
-      : element.y;
-  const baseY = topY + element.fontSize;
+  // Glyphs come from bundled metric-compatible faces, never host fonts: a
+  // serverless rasterizer has none and would emit missing-glyph boxes.
+  const layout = layoutLegacyText(element);
   const rotationCenterX = element.x + element.width / 2;
   const rotationCenterY = element.y + element.height / 2;
-
-  return `
-    <g opacity="${element.opacity}" transform="rotate(${element.rotation} ${rotationCenterX} ${rotationCenterY})">
-      <text
-        x="${x}"
-        y="${baseY}"
-        fill="${element.color}"
-        font-family="${escapeXml(element.fontFamily)}"
-        font-size="${element.fontSize}"
-        font-weight="${element.fontWeight}"
-        text-anchor="${anchor}"
-      >
-        ${lines
-          .map((line: string, index: number) => {
-            const dy = index === 0 ? 0 : lineStep;
-            return `<tspan x="${x}" dy="${dy}">${escapeXml(line)}</tspan>`;
-          })
-          .join("")}
-      </text>
-    </g>
-  `;
+  return `<g opacity="${element.opacity}" transform="rotate(${element.rotation} ${rotationCenterX} ${rotationCenterY})"><path fill="${element.color}" d="${layout.path}" /></g>`;
 }
 
 function renderShapeElement(element: Extract<EditorElement, { type: "shape" }>) {
@@ -226,6 +175,7 @@ export async function renderSceneTile(
   assets: Map<string, AssetSource>
 ): Promise<Buffer> {
   loadServerDesignFonts(scene.elements);
+  loadServerLegacyFonts(scene.elements);
   const scale = Math.min(
     targetWidthPx / scene.page.widthPx,
     targetHeightPx / scene.page.heightPx

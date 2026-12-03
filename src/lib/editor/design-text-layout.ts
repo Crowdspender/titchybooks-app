@@ -15,7 +15,7 @@ interface PositionedGlyph { font: Font; glyph: Glyph; x: number }
 
 // OpenType 2's string-exponent rounding can produce NaN near integral values.
 // Serialize the outline commands directly with finite, fixed-precision numbers.
-function outlineData(path: Path): string {
+export function outlineData(path: Path): string {
   const number = (value: number) => {
     if (!Number.isFinite(value)) throw new Error('Invalid glyph outline coordinate');
     return String(Number(value.toFixed(3)));

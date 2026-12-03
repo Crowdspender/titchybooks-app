@@ -20,6 +20,8 @@ import { FONT_MANIFEST, requiredDesignFonts } from '@/lib/editor/design-fonts';
 import { layoutDesignText } from '@/lib/editor/design-text-layout';
 import { preflightDesign } from '@/lib/editor/design-preflight';
 import { loadServerDesignFonts } from '@/lib/pdf/design-fonts-server';
+import { loadServerLegacyFonts } from '@/lib/pdf/legacy-fonts';
+import { layoutLegacyText } from '@/lib/pdf/legacy-text-layout';
 import { renderEditorSceneForPanel, renderSceneTile, renderEditorSceneForReading } from '@/lib/pdf/editor-render';
 import { DEFAULT_PRINT_PROFILE, READING_ORDER } from '@/lib/pdf/print-profile';
 
@@ -241,3 +243,27 @@ it('does not swallow missing vector assets', async () => {
   const scene = { ...createEmptyEditorScene(), elements: [imageElement('missing')] };
   await expect(renderSceneToPdfPage(scene, 200, 300, new Map())).rejects.toThrow('Failed to render element');
 });
+
+it('renders legacy print text from bundled outlines, never host fonts', async () => {
+  const body = textElement('legacy-body', FULL_INTERIOR_TEXT);
+  if (body.type !== 'text') throw new Error('Expected a text element');
+  const element = { ...body, width: 580, height: 798, fontSize: 28, color: '#000000' };
+  loadServerLegacyFonts([element]);
+  const layout = layoutLegacyText(element);
+  expect(layout.path.length).toBeGreaterThan(0);
+  expect(layout.path).not.toMatch(/NaN|Infinity|undefined/);
+  const scene = { ...createEmptyEditorScene(), page: { widthPx: 700, heightPx: 1000, backgroundColor: '#ffffff' }, elements: [element] };
+  const tile = await renderSceneTile(scene, 700, 1000, new Map());
+  const { info } = await sharp(tile).trim({ background: '#ffffff', threshold: 10 }).toBuffer({ resolveWithObject: true });
+  expect(Math.abs(Math.abs(info.trimOffsetLeft!) - layout.bounds.x1)).toBeLessThan(2);
+  expect(Math.abs(Math.abs(info.trimOffsetTop!) - layout.bounds.y1)).toBeLessThan(2);
+  expect(Math.abs(info.width - (layout.bounds.x2 - layout.bounds.x1))).toBeLessThan(2);
+  expect(Math.abs(info.height - (layout.bounds.y2 - layout.bounds.y1))).toBeLessThan(2);
+  // Byte-identical to rasterizing the bundled outline path directly: a host-font
+  // SVG <text> fallback (missing-glyph boxes on a font-less render host) cannot
+  // reproduce these pixels.
+  const cx = element.x + element.width / 2;
+  const cy = element.y + element.height / 2;
+  const reference = await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="700" height="1000" viewBox="0 0 700 1000"><rect x="0" y="0" width="700" height="1000" fill="#ffffff"/><g transform="translate(0 0) scale(1)"><rect x="0" y="0" width="700" height="1000" fill="#ffffff"/><g opacity="${element.opacity}" transform="rotate(${element.rotation} ${cx} ${cy})"><path fill="${element.color}" d="${layout.path}" /></g></g></svg>`)).flatten({ background: '#ffffff' }).png().toBuffer();
+  expect(tile).toEqual(reference);
+}, 30000);
