@@ -375,6 +375,7 @@ async function writeContent(concept: string, set: SlotSet): Promise<ContentPlan>
   const system = bookPlanSystemPrompt();
   const user = bookPlanUserPrompt(concept, set.prompts, set.window);
   let lastError = "The AI returned an invalid content plan.";
+  let lastSlotValid: ContentPlan | null = null;
   for (let attempt = 0; attempt <= PLAN_ATTEMPTS; attempt++) {
     const prompt =
       attempt === 0
@@ -391,8 +392,20 @@ async function writeContent(concept: string, set: SlotSet): Promise<ContentPlan>
       lastError = summarizeIssues(validation.issues);
       continue;
     }
+    lastSlotValid = synced;
+    // Judge the draft with the same paginator the stage accepts against, so a
+    // first draft that misses the book gets a precise retry here instead of
+    // spending a repair by default.
+    const paginated = paginatePlan({ manifest: set.manifest, overrides: synced.overrides });
+    if (paginated.issues.length > 0) {
+      lastError = summarizeIssues(paginated.issues);
+      continue;
+    }
     return synced;
   }
+  // A slot-valid draft that still misses pagination goes to the stage: its
+  // measured per-section repair feedback is more precise than page issues.
+  if (lastSlotValid) return lastSlotValid;
   throw new Error(`The AI could not write a usable book: ${lastError}`);
 }
 
@@ -437,15 +450,14 @@ async function repairContent(
   // code by MEASURED HEIGHT, not characters: models routinely return
   // "condensed" sections still over the frame, and a list-like section can fit
   // at more characters than a prefix probe suggests by joining short
-  // paragraphs. While text overflows, an "expand" target must not grow past
-  // its frame either.
-  const hasOverflow = feedback.some((issue) => issue.code === "flow-overflow");
-  const condenseBudget = measuredTargets.filter(
-    (target) => targets.has(target.slotId) && (target.action === "condense" || (hasOverflow && target.action === "expand")),
-  );
+  // paragraphs. EVERY repair target is capped at its own frame regardless of
+  // the feedback direction: an "expand" target that overshoots its frame would
+  // otherwise be accepted under flow-underfull feedback and flip the job to
+  // flow-overflow on the next pagination.
+  const frameBudget = measuredTargets.filter((target) => targets.has(target.slotId));
   const slotById = new Map(set.manifestSlots.map((slot) => [slot.id, slot]));
   const overruns = (plan: ContentPlan) =>
-    condenseBudget.filter((target) => {
+    frameBudget.filter((target) => {
       const slot = slotById.get(target.slotId);
       const text = plan.overrides.find((entry) => entry.templateElementId === target.slotId)?.text ?? "";
       return slot ? flowSectionOverHeight(slot, text) : false;
@@ -487,6 +499,20 @@ async function repairContent(
         .join(" ");
       continue;
     }
+    // Raw sections fitting their own frames is necessary but not sufficient:
+    // acceptance repacks the manuscript across pages (inline headings, gaps).
+    // Gate on the SAME paginator so a response that would flip the job to the
+    // opposite flow issue is retried with the real page problems instead of
+    // being accepted blind.
+    const paginated = paginatePlan({ manifest: set.manifest, overrides: merged.overrides });
+    if (paginated.issues.length > 0) {
+      console.warn(JSON.stringify({
+        event: "ai-book-repair-page-gate", jobId, attempt,
+        issues: paginated.issues.map((issue) => issue.code),
+      }));
+      lastError = summarizeIssues(paginated.issues);
+      continue;
+    }
     return merged;
   }
   // The model never met the measured frame: fit the overlong sections
@@ -495,6 +521,11 @@ async function repairContent(
   const fallbackBase = lastSlotValid ?? base;
   const over = overruns(fallbackBase);
   if (over.length === 0) {
+    // Every target fits its own frame yet the repacked manuscript still misses
+    // pagination (e.g. it is underfull). Hand the best slot-valid plan to the
+    // stage so it spends a repair with measured feedback rather than burning an
+    // execution failure on identical state.
+    if (lastSlotValid) return lastSlotValid;
     throw new Error(`The AI could not repair the rejected pages: ${lastError}`);
   }
   console.info(JSON.stringify({

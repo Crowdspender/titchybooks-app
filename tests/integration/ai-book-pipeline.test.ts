@@ -33,9 +33,10 @@ const ai = vi.hoisted(() => ({
   /** Count of content-plan calls the stub provider has served. */
   calls: 0,
   /**
-   * When set, interior body slots return the short stub on the first plan call
-   * and the full-length body afterwards, so the paginator reports flow-underfull
-   * once and the repair expands the manuscript to fill the book.
+   * When set, interior body slots return the short stub on the first two plan
+   * calls (the initial write plus its pagination retry) and the full-length body
+   * afterwards, so the paginator reports flow-underfull once and the repair
+   * expands the manuscript to fill the book.
    */
   shortFirst: false,
   recipeIndex: 0,
@@ -78,7 +79,7 @@ function slotText(id: string): string {
   if (ai.texts[id] !== undefined) return ai.texts[id];
   if (ROLE_TEXT[id] !== undefined) return ROLE_TEXT[id];
   if (id.endsWith('-heading')) return 'How the lantern keeps its light until morning';
-  if (ai.shortFirst && ai.calls <= 1 && id.endsWith('-body')) return SHORT_BODY;
+  if (ai.shortFirst && ai.calls <= 2 && id.endsWith('-body')) return SHORT_BODY;
   if (id.startsWith('guide-') && id.endsWith('-body')) return GUIDE_BODY_TEXT;
   return BODY_TEXT;
 }
@@ -654,10 +655,16 @@ describe('autonomous AI book pipeline', () => {
       expect(await composedOverride(stored.submissionId!, page.pageLabel, page.heading!.id)).toBe(titles[index]);
     }
     expect(parsePinnedTemplate(completed.pinnedTemplate)!.manifest.pages.map((page) => page.slots)).toEqual(parsePinnedTemplate(rejected.pinnedTemplate)!.manifest.pages.map((page) => page.slots));
-    expect(ai.calls).toBe(2);
+    expect(ai.calls).toBe(3);
   });
 
-  it('saves the FINAL rejected manuscript and metrics when the repair budget exhausts', async () => {
+  it('condenses an over-frame expansion offered under underfull feedback instead of flipping to overflow', async () => {
+    // Regression: with flow-underfull feedback the repair gate used to enforce
+    // no frame cap on "expand" targets, so an over-frame expansion was accepted
+    // blind and pagination flipped the job to flow-overflow, oscillating until
+    // the 2-repair budget exhausted. Every repair target is now capped at its
+    // own frame, so the overlong expansion is condensed deterministically and
+    // the book converges instead of failing.
     ai.shortFirst = true;
     const { jobId } = await enqueueAiBookJob(user.id, 'a repair that changes failure mode', templateId);
     await processAiBookJob((await claimAiBookJob())!);
@@ -667,19 +674,43 @@ describe('autonomous AI book pipeline', () => {
     const previous = await db.aiBookJob.findUniqueOrThrow({ where: { id: jobId } });
     expect(previous).toMatchObject({ status: 'QUEUED', repairCount: 2 });
     expect((previous.stageOutput as unknown as StageOutput).flowIssues!.some((issue) => issue.code === 'flow-underfull')).toBe(true);
+    // The model now offers a far over-frame expansion for every section.
     for (const id of BODY_SLOT_IDS) ai.texts[id] = BODY_TEXT.repeat(2);
     await makeDue(jobId);
     await processAiBookJob((await claimAiBookJob())!);
-    const failed = await db.aiBookJob.findUniqueOrThrow({ where: { id: jobId } });
-    expect(failed).toMatchObject({ status: 'FAILED', stage: 'CONTENT', repairCount: 2, failureCount: 1, submissionId: null, claimToken: null });
-    const output = failed.stageOutput as unknown as StageOutput;
-    expect(output.flowIssues!.some((issue) => issue.code === 'flow-overflow')).toBe(true);
-    expect(output.flowMetrics!.every((page) => page.filled)).toBe(true);
-    expect(output.flowRepairTargets!.every((target) => target.action === 'condense')).toBe(true);
-    expect(output.promptVersion).toBe(AUTONOMOUS_PROMPT_VERSION);
-    expect(output.manuscriptPlan!.overrides.filter((entry) => BODY_SLOT_IDS.includes(entry.templateElementId)).map((entry) => entry.text)).toEqual(BODY_SLOT_IDS.map(() => BODY_TEXT.repeat(2)));
-    expect(output.pinnedTemplate).toEqual((previous.stageOutput as unknown as StageOutput).pinnedTemplate);
-    expect(await db.submission.count({ where: { userId: user.id, aiGenerated: true } })).toBe(0);
+    const stored = await db.aiBookJob.findUniqueOrThrow({ where: { id: jobId } });
+    expect(stored).toMatchObject({ status: 'COMPLETED', stage: 'QA', failureCount: 0 });
+    expect(stored.submissionId).toBeTruthy();
+    const output = stored.stageOutput as unknown as StageOutput;
+    // No overflow flip: the over-frame expansion was never accepted raw.
+    expect(output.flowIssues ?? []).toEqual([]);
+    const bodies = output.manuscriptPlan!.overrides.filter((entry) => BODY_SLOT_IDS.includes(entry.templateElementId));
+    for (const entry of bodies) expect(entry.text.length).toBeLessThan(BODY_TEXT.repeat(2).length);
+    // The gate rejected the over-frame expansion with a measured cap hint.
+    expect(ai.prompts.some((prompt) => prompt.includes('still measures over its'))).toBe(true);
+    expect(await db.submission.count({ where: { userId: user.id, aiGenerated: true } })).toBe(1);
+  });
+
+  it('retries a repair with the real pagination issue when raw sections fit but the repack does not', async () => {
+    // The last section fits its own frame yet is too short to fill the repacked
+    // final page. The gate must reject it with the actual flow-underfull issue
+    // (not blind acceptance) and retry; a corrected response then completes.
+    ai.texts[BODY_SLOT_IDS.at(-1)!] = SHORT_BODY;
+    const { jobId } = await enqueueAiBookJob(user.id, 'a repack-underfull repair', templateId);
+    await processAiBookJob((await claimAiBookJob())!);
+    expect((await db.aiBookJob.findUniqueOrThrow({ where: { id: jobId } })).repairCount).toBe(1);
+    // First repair attempt repeats the too-short section (fits frame, repack
+    // underfull); the gate rejects it. Clear the stub so the retry defaults to
+    // the full-length body and fills the page.
+    ai.responses = [JSON.stringify({ overrides: [{ templateElementId: BODY_SLOT_IDS.at(-1)!, text: SHORT_BODY }] })];
+    ai.texts = {};
+    await makeDue(jobId);
+    await processAiBookJob((await claimAiBookJob())!);
+    const retryPrompt = ai.prompts.at(-1)!;
+    expect(retryPrompt).toContain('Your previous answer was rejected:');
+    expect(retryPrompt).toContain('PAGE_7');
+    const stored = await db.aiBookJob.findUniqueOrThrow({ where: { id: jobId } });
+    expect(stored).toMatchObject({ status: 'COMPLETED', repairCount: 1, failureCount: 0 });
   });
 
   it('resumes a historical pin without expanding its frames or requiring a full ending', async () => {
@@ -820,7 +851,7 @@ describe('autonomous AI book pipeline', () => {
     expect(ai.prompts.at(-1)).toContain('body estimate (not a limit)');
     expect(ai.prompts.at(-1)).toContain('The current manuscript has');
     expect(ai.prompts.at(-1)).toContain('Current content to revise');
-    expect(ai.calls).toBe(2);
+    expect(ai.calls).toBe(3);
     expect(stored.failureCount).toBe(0);
     expect(stored.repairCount).toBe(1);
     const completedPlan = (stored.stageOutput as unknown as StageOutput).manuscriptPlan!;
@@ -851,7 +882,7 @@ describe('autonomous AI book pipeline', () => {
     await processAiBookJob((await claimAiBookJob())!);
     const stored = await db.aiBookJob.findUniqueOrThrow({ where: { id: jobId } });
     expect(stored).toMatchObject({ status: 'COMPLETED', failureCount: 0, repairCount: 1 });
-    expect(ai.calls).toBe(2);
+    expect(ai.calls).toBe(3);
     expect(ai.prompts.at(-1)).toContain('flow-overflow');
     expect((stored.stageOutput as unknown as StageOutput).flowMetrics!.every((page) => page.filled)).toBe(true);
   });
@@ -876,7 +907,7 @@ describe('autonomous AI book pipeline', () => {
     await processAiBookJob((await claimAiBookJob())!);
     const stored = await db.aiBookJob.findUniqueOrThrow({ where: { id: jobId } });
     expect(stored.status).toBe('COMPLETED');
-    expect(ai.calls).toBe(2);
+    expect(ai.calls).toBe(3);
     const manuscript = (stored.stageOutput as unknown as StageOutput).manuscriptPlan!;
     expect(manuscript).toMatchObject({ version, title: 'After the Rain' });
     expect(manuscript.brief).toEqual(version === 2 ? full.brief : undefined);
@@ -902,7 +933,7 @@ describe('autonomous AI book pipeline', () => {
     await processAiBookJob((await claimAiBookJob())!);
     const stored = await db.aiBookJob.findUniqueOrThrow({ where: { id: jobId } });
     expect(stored).toMatchObject({ status: 'COMPLETED', failureCount: 0, repairCount: 1 });
-    expect(ai.calls).toBe(3);
+    expect(ai.calls).toBe(4);
     expect(ai.prompts.at(-1)).toContain('Your previous answer was rejected:');
     expect(ai.prompts.at(-1)).toContain(detail);
   });
@@ -923,7 +954,7 @@ describe('autonomous AI book pipeline', () => {
     expect(stored.errorMessage).toContain('Invalid JSON');
     expect((stored.stageOutput as unknown as StageOutput).manuscriptPlan).toEqual(original.manuscriptPlan);
     expect((stored.stageOutput as unknown as StageOutput).contentPlan).toEqual(original.contentPlan);
-    expect(ai.calls).toBe(7);
+    expect(ai.calls).toBe(8);
     expect(await db.submission.count({ where: { userId: user.id, aiGenerated: true } })).toBe(0);
   });
 
