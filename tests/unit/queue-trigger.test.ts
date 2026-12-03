@@ -60,6 +60,52 @@ describe('wakeQueue', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it('keeps the callback pending until dispatch is acknowledged', async () => {
+    vi.stubEnv('NEXTAUTH_URL', 'https://app.example.com');
+    vi.stubEnv('CRON_SECRET', 'test-secret');
+    let acknowledge!: (response: Response) => void;
+    vi.mocked(fetch).mockReturnValueOnce(new Promise<Response>((resolve) => { acknowledge = resolve; }));
+    wakeQueue('ai');
+    const running = runAfter();
+    let settled = false;
+    void running.then(() => { settled = true; });
+    await Promise.resolve();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(settled).toBe(false);
+    acknowledge(new Response(null, { status: 200 }));
+    await running;
+    expect(settled).toBe(true);
+  });
+
+  it('bounds an unacknowledged dispatch to the five-second callback budget', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-03T00:00:00Z'));
+    vi.stubEnv('NEXTAUTH_URL', 'https://app.example.com');
+    vi.stubEnv('CRON_SECRET', 'test-secret');
+    vi.mocked(fetch).mockImplementationOnce((_url, init) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new Error('dispatch timed out')), { once: true });
+    }));
+    wakeQueue('ai');
+    const running = runAfter();
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await running;
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('queue-wake-failed'));
+  });
+
+  it('skips dispatch when the callback starts after its absolute deadline', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-03T00:00:00Z'));
+    vi.stubEnv('NEXTAUTH_URL', 'https://app.example.com');
+    vi.stubEnv('CRON_SECRET', 'test-secret');
+    wakeQueue('ai', 0, Date.now() + 5_000);
+    await vi.advanceTimersByTimeAsync(5_001);
+    await runAfter();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('insufficient-dispatch-budget'));
+  });
+
   it('delays continuation polling without delaying the response', async () => {
     vi.useFakeTimers();
     vi.stubEnv('NEXTAUTH_URL', 'https://app.example.com');
@@ -88,6 +134,30 @@ describe('continueQueue', () => {
       { status: 'PROCESSING', leaseExpiresAt: { lte: expect.any(Date) } },
     ] } });
     expect(mocks.after).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes the drain deadline through to continuation dispatch', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-03T00:00:00Z'));
+    vi.stubEnv('NEXTAUTH_URL', 'https://app.example.com');
+    vi.stubEnv('CRON_SECRET', 'test-secret');
+    mocks.aiCount.mockResolvedValue(1);
+    const deadline = Date.now() + 20_000;
+    await continueQueue('ai', deadline);
+    const running = runAfter();
+    await vi.advanceTimersByTimeAsync(15_000);
+    await running;
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not schedule a continuation that cannot finish its delay and acknowledgement', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-03T00:00:00Z'));
+    mocks.aiCount.mockResolvedValue(1);
+    await continueQueue('ai', Date.now() + 19_999);
+    await runAfter();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('insufficient-dispatch-budget'));
   });
 
   it('stops the chain when the queue is empty', async () => {

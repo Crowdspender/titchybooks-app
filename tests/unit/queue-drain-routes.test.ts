@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   after: vi.fn(), authorized: vi.fn(), runDrain: vi.fn(), record: vi.fn(),
-  continueQueue: vi.fn(), wakeQueue: vi.fn(), claimAi: vi.fn(), claimRender: vi.fn(),
+  continueQueue: vi.fn(), wakeQueue: vi.fn(), dispatchDeadline: vi.fn(), claimAi: vi.fn(), claimRender: vi.fn(),
   processAi: vi.fn(), processRender: vi.fn(),
 }));
 vi.mock('next/server', async (importOriginal) => ({
@@ -12,10 +12,13 @@ vi.mock('@/lib/ai/ai-book-job', () => ({ claimAiBookJob: mocks.claimAi }));
 vi.mock('@/lib/ai/pipeline', () => ({ processAiBookJob: mocks.processAi }));
 vi.mock('@/lib/pdf/render-job', () => ({ claimRenderJob: mocks.claimRender, processRenderJob: mocks.processRender }));
 vi.mock('@/lib/queue-drain', () => ({
-  drainBudgetMs: () => 45_000, isCronAuthorized: mocks.authorized, runDrain: mocks.runDrain,
+  drainBudgetMs: vi.fn(() => 35_000), isCronAuthorized: mocks.authorized, runDrain: mocks.runDrain,
 }));
 vi.mock('@/lib/queue-health', () => ({ recordDrainRun: mocks.record }));
-vi.mock('@/lib/queue-trigger', () => ({ continueQueue: mocks.continueQueue, wakeQueue: mocks.wakeQueue }));
+vi.mock('@/lib/queue-trigger', () => ({
+  continueQueue: mocks.continueQueue, wakeQueue: mocks.wakeQueue,
+  drainDispatchDeadline: mocks.dispatchDeadline,
+}));
 
 import { POST as drainAi } from '@/app/api/ai/drain/route';
 import { POST as drainRender } from '@/app/api/render/drain/route';
@@ -32,6 +35,7 @@ beforeEach(() => {
   mocks.runDrain.mockResolvedValue(emptySummary);
   mocks.record.mockResolvedValue(undefined);
   mocks.continueQueue.mockResolvedValue(undefined);
+  mocks.dispatchDeadline.mockReturnValue(58_000);
 });
 
 describe('application-triggered drains', () => {
@@ -48,8 +52,8 @@ describe('application-triggered drains', () => {
     expect(response.status).toBe(200);
     expect(mocks.after).toHaveBeenCalledTimes(1);
     await (mocks.after.mock.calls[0][0] as () => Promise<void>)();
-    expect(mocks.continueQueue).toHaveBeenCalledExactlyOnceWith('ai');
-    expect(mocks.wakeQueue).toHaveBeenCalledExactlyOnceWith('render');
+    expect(mocks.continueQueue).toHaveBeenCalledExactlyOnceWith('ai', 58_000);
+    expect(mocks.wakeQueue).toHaveBeenCalledExactlyOnceWith('render', 0, 58_000);
   });
 
   it('continues render retries after the response', async () => {
@@ -57,7 +61,7 @@ describe('application-triggered drains', () => {
     expect((await drainRender(request())).status).toBe(200);
     expect(mocks.after).toHaveBeenCalledTimes(1);
     await (mocks.after.mock.calls[0][0] as () => Promise<void>)();
-    expect(mocks.continueQueue).toHaveBeenCalledExactlyOnceWith('render');
+    expect(mocks.continueQueue).toHaveBeenCalledExactlyOnceWith('render', 58_000);
   });
 
   it('allows the continuation check to stop an empty AI queue without waking render', async () => {

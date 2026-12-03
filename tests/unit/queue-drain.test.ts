@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { runDrain, isCronAuthorized, drainBudgetMs, type DrainSummary } from '../../src/lib/queue-drain';
+import { runDrain, isCronAuthorized, drainBudgetMs, DRAIN_COMPLETION_RESERVE_MS, type DrainSummary } from '../../src/lib/queue-drain';
 
 const ORIGINAL_ENV = { ...process.env };
 
@@ -124,8 +124,14 @@ describe('isCronAuthorized', () => {
 describe('drainBudgetMs', () => {
   beforeEach(() => { delete process.env.DRAIN_BUDGET_MS; });
 
-  it('defaults to 45s', () => {
-    expect(drainBudgetMs()).toBe(45_000);
+  it('defaults to 35s, reserving 25s of a 60s invocation', () => {
+    expect(drainBudgetMs()).toBe(35_000);
+  });
+
+  it('reserves completion time even when the configured budget exceeds maxDuration', () => {
+    process.env.DRAIN_BUDGET_MS = '240000';
+    expect(drainBudgetMs(60_000)).toBe(60_000 - DRAIN_COMPLETION_RESERVE_MS);
+    expect(drainBudgetMs(300_000)).toBe(240_000);
   });
 
   it('honours a valid configured value', () => {
@@ -135,8 +141,8 @@ describe('drainBudgetMs', () => {
 
   it('falls back to default for out-of-range or invalid values', () => {
     process.env.DRAIN_BUDGET_MS = '10'; // below 5s floor
-    expect(drainBudgetMs()).toBe(45_000);
+    expect(drainBudgetMs()).toBe(35_000);
     process.env.DRAIN_BUDGET_MS = 'not-a-number';
-    expect(drainBudgetMs()).toBe(45_000);
+    expect(drainBudgetMs()).toBe(35_000);
   });
 });

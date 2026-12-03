@@ -1,10 +1,13 @@
 import { after } from "next/server";
 import { AiBookJobStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { DRAIN_COMPLETION_RESERVE_MS } from "@/lib/queue-drain";
 
 export type WakeableQueue = "ai" | "render";
 
 const CONTINUATION_DELAY_MS = 15_000;
+const DISPATCH_ACK_MS = 5_000;
+const INVOCATION_SAFETY_MS = 2_000;
 
 function queueOrigin(): string | null {
   const raw = process.env.NEXTAUTH_URL;
@@ -18,32 +21,49 @@ function queueOrigin(): string | null {
   }
 }
 
+/** Absolute deadline shared by heartbeat, continuation, and dispatch within a drain invocation. */
+export function drainDispatchDeadline(maxDurationMs: number, startedAt = Date.now()): number {
+  return startedAt + maxDurationMs - INVOCATION_SAFETY_MS;
+}
+
 /**
  * Start a drain without delaying the accepted response. The origin comes only
  * from trusted configuration: never forward CRON_SECRET to a caller-supplied Host.
+ * The callback awaits only a bounded acknowledgement, never the child drain.
  */
-export function wakeQueue(queue: WakeableQueue, delayMs = 0): void {
+export function wakeQueue(
+  queue: WakeableQueue,
+  delayMs = 0,
+  deadlineMs?: number,
+): void {
   after(async () => {
+    const dispatchDeadline = deadlineMs ?? Date.now() + delayMs + DISPATCH_ACK_MS;
+    const latestStart = dispatchDeadline - DISPATCH_ACK_MS;
+    if (Date.now() + delayMs > latestStart) {
+      console.error(JSON.stringify({ event: "queue-wake-skipped", queue, reason: "insufficient-dispatch-budget" }));
+      return;
+    }
     if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
-    // Dispatch only: the child invocation owns its full drain budget. Awaiting
-    // it here would count the child's runtime against this function's maxDuration.
-    void requestQueueDrain(queue);
+    await requestQueueDrain(queue, dispatchDeadline);
   });
 }
 
-async function requestQueueDrain(queue: WakeableQueue): Promise<void> {
+async function requestQueueDrain(queue: WakeableQueue, deadlineMs: number): Promise<void> {
   const origin = queueOrigin();
   const secret = process.env.CRON_SECRET;
   if (!origin || !secret) {
     console.error(JSON.stringify({ event: "queue-wake-skipped", queue, reason: !origin ? "invalid-app-url" : "missing-cron-secret" }));
     return;
   }
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), Math.max(1, deadlineMs - Date.now()));
   try {
     const response = await fetch(`${origin}/api/${queue}/drain`, {
       method: "POST",
       headers: { authorization: `Bearer ${secret}` },
       cache: "no-store",
-      signal: AbortSignal.timeout(75_000),
+      // Response headers acknowledge dispatch; the child owns the drain budget.
+      signal: controller.signal,
     });
     if (!response.ok) {
       console.error(JSON.stringify({ event: "queue-wake-failed", queue, status: response.status }));
@@ -55,11 +75,16 @@ async function requestQueueDrain(queue: WakeableQueue): Promise<void> {
       queue,
       message: error instanceof Error ? error.message : String(error),
     }));
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
 /** Continue while runnable or delayed work remains; active leases already own their drain. */
-export async function continueQueue(queue: WakeableQueue): Promise<void> {
+export async function continueQueue(
+  queue: WakeableQueue,
+  deadlineMs = Date.now() + DRAIN_COMPLETION_RESERVE_MS,
+): Promise<void> {
   const pendingWhere = {
     OR: [
       { status: AiBookJobStatus.QUEUED },
@@ -69,5 +94,5 @@ export async function continueQueue(queue: WakeableQueue): Promise<void> {
   const pending = queue === "ai"
     ? await prisma.aiBookJob.count({ where: pendingWhere })
     : await prisma.renderJob.count({ where: pendingWhere });
-  if (pending > 0) wakeQueue(queue, CONTINUATION_DELAY_MS);
+  if (pending > 0) wakeQueue(queue, CONTINUATION_DELAY_MS, deadlineMs);
 }

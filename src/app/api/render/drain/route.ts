@@ -2,7 +2,7 @@ import { after, NextResponse } from "next/server";
 import { claimRenderJob, processRenderJob } from "@/lib/pdf/render-job";
 import { drainBudgetMs, isCronAuthorized, runDrain } from "@/lib/queue-drain";
 import { recordDrainRun } from "@/lib/queue-health";
-import { continueQueue } from "@/lib/queue-trigger";
+import { continueQueue, drainDispatchDeadline } from "@/lib/queue-trigger";
 
 // Serverless drain for the render queue. Job enqueues and each drain wake the
 // next invocation directly; .github/workflows/drain.yml remains a backup.
@@ -14,12 +14,14 @@ async function drain(req: Request) {
   if (!isCronAuthorized(req)) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
+  const startedAt = Date.now();
+  const dispatchDeadline = drainDispatchDeadline(maxDuration * 1_000, startedAt);
   // Wrapper drops the drain deadline: the render processor has no budget-yield
   // path (renders are short), and its optional second parameter is a test hook.
-  const summary = await runDrain(claimRenderJob, (job) => processRenderJob(job), drainBudgetMs());
+  const summary = await runDrain(claimRenderJob, (job) => processRenderJob(job), drainBudgetMs(maxDuration * 1_000));
   // Persist the run as the scheduler heartbeat; never blocks the response.
   await recordDrainRun("render", summary);
-  after(() => continueQueue("render"));
+  after(() => continueQueue("render", dispatchDeadline));
   return NextResponse.json({ queue: "render", ...summary });
 }
 

@@ -30,11 +30,16 @@ export interface DrainSummary {
  */
 export type DrainProcessor<T> = (job: T, deadlineMs: number) => Promise<unknown>;
 
+/** Leave room for the heartbeat, pending count, continuation delay, and bounded dispatch acknowledgement. */
+export const DRAIN_COMPLETION_RESERVE_MS = 25_000;
+
 /** Wall-clock budget per drain invocation. Must stay below the function's maxDuration. */
-export function drainBudgetMs(): number {
+export function drainBudgetMs(maxDurationMs = 60_000): number {
   const configured = Number(process.env.DRAIN_BUDGET_MS ?? 45_000);
-  if (Number.isFinite(configured) && configured >= 5_000 && configured <= 240_000) return configured;
-  return 45_000;
+  if (Number.isFinite(configured) && configured >= 5_000 && configured <= 240_000) {
+    return Math.min(configured, Math.max(5_000, maxDurationMs - DRAIN_COMPLETION_RESERVE_MS));
+  }
+  return Math.min(45_000, Math.max(5_000, maxDurationMs - DRAIN_COMPLETION_RESERVE_MS));
 }
 
 /** True only when CRON_SECRET is configured and the request presents it as a Bearer token. */
