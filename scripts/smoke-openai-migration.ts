@@ -52,7 +52,7 @@ function reportUsage(usage: UsageLike | null | undefined) {
 
 /** 1. Streaming call using the exact params from the chat route. */
 async function smokeChatStream(client: OpenAI) {
-  console.log("\n=== 1. Streaming chat route (reasoning_effort=low, max_completion_tokens=4000) ===");
+  console.log("\n=== 1. Streaming chat route (provider-default reasoning, max_completion_tokens=4000) ===");
 
   const systemPrompt = buildSystemPrompt({
     title: "The Rainy Day",
@@ -74,7 +74,6 @@ async function smokeChatStream(client: OpenAI) {
       },
     ],
     stream: true,
-    reasoning_effort: "low",
     max_completion_tokens: CHAT_MAX_COMPLETION_TOKENS,
     // NOT part of the route's params — added only so usage is observable here.
     stream_options: { include_usage: true },
@@ -124,7 +123,7 @@ async function smokeChatStream(client: OpenAI) {
 /** 2. Non-streaming json_object call using the exact params from chatJson(). */
 async function smokePipelineJson(client: OpenAI) {
   console.log(
-    "\n=== 2. Pipeline chatJson (json_object, reasoning_effort=low, max_completion_tokens=8000) ===",
+    "\n=== 2. Pipeline chatJson (json_object, provider-default reasoning, max_completion_tokens=8000) ===",
   );
 
   const slots: TemplateTextSlot[] = [
@@ -159,7 +158,6 @@ Rules:
       { role: "user", content: user },
     ],
     response_format: { type: "json_object" },
-    reasoning_effort: "low",
     max_completion_tokens: PIPELINE_MAX_COMPLETION_TOKENS,
   });
 

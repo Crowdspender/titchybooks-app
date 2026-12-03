@@ -14,6 +14,14 @@ import { FULL_INTERIOR_TEXT, NATURAL_GUIDE_SECTIONS, imageElement } from '../fix
 import { editorElementSchema } from '@/lib/editor/schema';
 import { parseRenderSnapshot } from '@/lib/pdf/snapshot';
 
+interface AiChatRequest {
+  model: string;
+  messages: Array<{ role: string; content: string }>;
+  response_format: { type: string };
+  max_completion_tokens: number;
+  reasoning_effort?: string;
+}
+
 // The fake LLM fills every generated slot of the starter recipe, because the
 // pipeline refuses a plan that skips a required slot. Tests override individual
 // slots (`ai.texts`) to drive QA outcomes.
@@ -33,6 +41,7 @@ const ai = vi.hoisted(() => ({
   recipeIndex: 0,
   palette: 'mist',
   prompts: [] as string[],
+  requests: [] as AiChatRequest[],
   responses: [] as string[],
   imageCalls: 0,
   imageError: null as { status: number } | null,
@@ -98,7 +107,12 @@ vi.mock('@/lib/ai/client', () => ({
   getOpenAIClient: () => ({
     chat: {
       completions: {
-        create: async (request: { messages: Array<{ content: string }> }) => {
+        create: async (request: AiChatRequest) => {
+          ai.requests.push(request);
+          // Mirror the production endpoint's rejection of this optional field.
+          if (Object.hasOwn(request, 'reasoning_effort')) {
+            throw Object.assign(new Error('400 Unrecognized request argument supplied: reasoning_effort'), { status: 400 });
+          }
           ai.prompts.push(request.messages.map((message) => message.content).join('\n'));
           ai.calls += 1;
           const plan = fakePlan();
@@ -233,6 +247,7 @@ beforeEach(async () => {
   ai.recipeIndex = 0;
   ai.palette = 'mist';
   ai.prompts = [];
+  ai.requests = [];
   ai.responses = [];
   ai.imageCalls = 0;
   ai.imageError = null;
@@ -274,6 +289,28 @@ async function composedOverride(submissionId: string, pageLabel: PageLabel, slot
 }
 
 describe('autonomous AI book pipeline', () => {
+  it.each([false, true])('completes without unsupported reasoning parameters (automatic template: %s)', async (automaticTemplate) => {
+    if (automaticTemplate) {
+      await createAiReadyTemplate(user.id);
+      ai.responses.push(JSON.stringify({ templateId }));
+    }
+    const { jobId } = await enqueueAiBookJob(user.id, 'a story about a rainy day', automaticTemplate ? undefined : templateId);
+    const job = await claimAiBookJob();
+    expect(job?.id).toBe(jobId);
+
+    await processAiBookJob(job!);
+
+    const stored = await db.aiBookJob.findUniqueOrThrow({ where: { id: jobId } });
+    expect(stored).toMatchObject({ status: 'COMPLETED', stage: 'QA', failureCount: 0, attempts: 1, errorMessage: null });
+    expect(ai.requests).toHaveLength(automaticTemplate ? 2 : 1);
+    for (const request of ai.requests) {
+      expect(request).not.toHaveProperty('reasoning_effort');
+      expect(request).toMatchObject({ model: 'test-model', response_format: { type: 'json_object' }, max_completion_tokens: 8000 });
+      expect(request.messages.map(message => message.role)).toEqual(['system', 'user']);
+    }
+    if (automaticTemplate) expect(ai.requests[0].messages[1].content).toContain('Available templates:');
+  });
+
   it('fails terminally on the first attempt when a persisted pin references a removed image', async () => {
     // Simulate the race outcome the stage fence guards against: the pin was
     // captured while the image was active, then the source was removed before

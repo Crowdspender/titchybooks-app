@@ -144,7 +144,7 @@ async function chatJson(system: string, user: string): Promise<string> {
       { role: "user", content: user },
     ],
     response_format: { type: "json_object" },
-    reasoning_effort: "low",
+    // Use provider defaults: some configured endpoints reject reasoning_effort.
     max_completion_tokens: 8000,
   });
   return resp.choices[0]?.message?.content ?? "";

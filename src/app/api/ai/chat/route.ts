@@ -92,7 +92,7 @@ export async function POST(request: Request) {
         })),
       ],
       stream: true,
-      reasoning_effort: "low",
+      // Use provider defaults: some configured endpoints reject reasoning_effort.
       max_completion_tokens: 4000,
     });
 
