@@ -37,10 +37,10 @@
 
 ## Update Summary
 **Changes Made**
-- Updated AI request compatibility improvements including removal of hardcoded reasoning_effort parameter from chat route and pipeline to ensure OpenAI endpoint compatibility
-- Enhanced testing infrastructure with provider rejection simulation for reasoning parameters
-- Improved error handling for streaming responses and JSON format outputs
-- Added comprehensive test coverage for OpenAI endpoint compatibility across different models
+- Updated AI book creation interface with normalized JSX formatting for premium cover image labels and textareas
+- Improved consistency in the AI book creation UI following project formatting standards
+- Enhanced proper indentation and line breaks for better readability in premium cover sections
+- Maintained existing functionality while improving code structure and visual presentation
 
 ## Table of Contents
 1. [Introduction](#introduction)
@@ -103,7 +103,7 @@ ChatAPI --> ClientLib["OpenAI Client"]
 - [ai-book-job.ts:1-535](file://src/lib/ai/ai-book-job.ts#L1-L535)
 - [pipeline.ts:1-1056](file://src/lib/ai/pipeline.ts#L1-L1056)
 - [flow.ts:1-757](file://src/lib/ai/flow.ts#L1-L757)
-- [ai-create page.tsx:1-386](file://src/app/(protected)/create/ai/page.tsx#L1-L386)
+- [ai-create page.tsx:1-713](file://src/app/(protected)/create/ai/page.tsx#L1-L713)
 - [AiBookJobs.tsx:1-243](file://src/components/dashboard/AiBookJobs.tsx#L1-L243)
 
 **Section sources**
@@ -128,9 +128,10 @@ ChatAPI --> ClientLib["OpenAI Client"]
 - **Updated**: Enhanced page-fit convergence logic with deterministic text condensation and improved flow repair targeting.
 - **Updated**: New structured section handling with improved list-like content processing and condenseSectionToFrame algorithm using sentence-granularity height-guided processing.
 - **Updated**: Comprehensive telemetry logging for repair loop behavior and convergence tracking.
-- **Updated**: Performance-optimized text condensing using measured lower bounds instead of remeasuring every candidate pair.
+- **Updated**: Performance-optimized text condensing using a kerning-aware measured full-join rejection instead of remeasuring every candidate pair.
 - **Updated**: Hardened PNG dimension parsing with complete chunk structure validation.
 - **Updated**: AI request compatibility improvements with removal of hardcoded reasoning_effort parameter to ensure OpenAI endpoint compatibility.
+- **Updated**: Enhanced AI book creation interface with normalized JSX formatting for premium cover image labels and textareas, improving consistency and readability.
 
 Key responsibilities by file:
 - ai-book-job.ts: job model helpers, enhanced lease fencing with Prisma transactions, retries, progress persistence, separate failure/repair budgets, and cancellation logic.
@@ -142,8 +143,8 @@ Key responsibilities by file:
 - book-contract.ts: shared "what counts as a finished book" contract with text-only generation validation.
 - book-prompts.ts: prompt builders for autonomous book generation with versioned prompts and repair functionality.
 - template-readiness.ts: single definition of AI-ready template validation.
-- flow.ts: deterministic page-fill pagination with enhanced convergence logic, text condensation capabilities, and listLike detection using measured lower bounds for performance optimization.
-- text-layout.ts: shared text measurement engine with new measureTextAdvanceLowerBound function for cheap impossibility checks.
+- flow.ts: deterministic page-fill pagination with enhanced convergence logic, text condensation capabilities, and listLike detection using a measured full-join rejection for performance optimization.
+- text-layout.ts: shared text measurement engine (measureTextBlock, textFitsBox, wrapTextLines, maxCharsForBox); the former unkerned measureTextAdvanceLowerBound was removed because negative kerning can make it exceed the real rendered advance.
 - render-job.ts: dual-artifact rendering with complete artifact set validation.
 - covers.ts: premium cover image generation system with AI-powered cover art creation, S3 storage integration, intelligent fallback mechanisms, and hardened PNG dimension parsing.
 - client.ts: OpenAI client configuration and model selection.
@@ -153,7 +154,7 @@ Key responsibilities by file:
 - book status route.ts: authenticated endpoint to poll job status.
 - cancel route.ts: authenticated endpoint to cancel active jobs with owner scoping.
 - chat route.ts: authenticated endpoint for streaming chat with AI request compatibility improvements.
-- ai-create page.tsx: enhanced UI with worker status tracking and stale worker detection.
+- ai-create page.tsx: enhanced UI with worker status tracking, stale worker detection, and normalized JSX formatting for premium cover sections.
 - AiBookJobs.tsx: dashboard component with two-step cancellation confirmation.
 
 **Section sources**
@@ -177,7 +178,7 @@ Key responsibilities by file:
 - [book status route.ts:1-36](file://src/app/api/ai/books/[id]/route.ts#L1-L36)
 - [cancel route.ts:1-42](file://src/app/api/ai/books/[id]/cancel/route.ts#L1-L42)
 - [chat route.ts:1-142](file://src/app/api/ai/chat/route.ts#L1-L142)
-- [ai-create page.tsx:1-386](file://src/app/(protected)/create/ai/page.tsx#L1-L386)
+- [ai-create page.tsx:1-713](file://src/app/(protected)/create/ai/page.tsx#L1-L713)
 - [AiBookJobs.tsx:1-243](file://src/components/dashboard/AiBookJobs.tsx#L1-L243)
 
 ## Architecture Overview
@@ -321,15 +322,15 @@ Skip --> PersistSkip["Persist skip reason"]
 **Section sources**
 - [covers.ts:1-238](file://src/lib/ai/covers.ts#L1-L238)
 
-### Enhanced Page-Fit Convergence Logic with Measured Lower Bounds
-**Updated** The flow pagination system now includes enhanced convergence logic with measured lower bounds for optimal performance:
+### Enhanced Page-Fit Convergence Logic with a Measured Full-Join Rejection
+**Updated** The flow pagination system now includes enhanced convergence logic:
 - Deterministic last-resort condensation removes shortest sentences that clear excess while preserving reading order.
-- **Updated**: Uses measured lower bounds instead of remeasuring every candidate pair, reducing processing time from exceeding timeouts to ~3 full-block measurements.
+- **Updated**: Rejects impossible lossless joins with one kerning-aware measured full-join layout instead of remeasuring every candidate pair, reducing processing time from exceeding timeouts to a few full-block measurements.
 - Improved repair target calculation measures raw sections independently to guide balanced repairs.
 - Text condensation at sentence boundaries ensures the repair loop converges instead of exhausting repair budgets.
 - Word-boundary fallback when whole sentences undershoot minimum character requirements.
 - Enhanced flow repair targets provide precise min/max character ranges for each section.
-- **Updated**: condenseSectionToFrame algorithm now uses sentence-granularity height-guided processing with measured lower bounds for performance optimization.
+- **Updated**: condenseSectionToFrame algorithm now uses sentence-granularity height-guided processing.
 - **Updated**: The new approach measures actual rendered height against target frame capacity and intelligently removes shortest sufficient sentences while preserving list formatting through fallback mechanisms.
 
 ```mermaid
@@ -340,11 +341,11 @@ Analyze --> |Overflow| Condense["Condense overlong sections<br/>at sentence boun
 Analyze --> |Underfull| Expand["Expand short sections<br/>toward capacity"]
 Analyze --> |Balanced| Accept["Accept current layout"]
 Condense --> ListDetection{"List-like content?"}
-ListDetection --> |Yes| LowerBound["Use measured lower bounds<br/>(no remeasurement)"]
+ListDetection --> |Yes| FullJoin["Reject impossible joins with one<br/>measured full-join layout"]
 ListDetection --> |No| SentenceCheck{"Whole sentences fit?"}
 SentenceCheck --> |Yes| KeepSentences["Keep complete sentences"]
 SentenceCheck --> |No| WordFallback["Fall back to word-boundary cut"]
-LowerBound --> Validate["Validate within fill window"]
+FullJoin --> Validate["Validate within fill window"]
 KeepSentences --> Validate
 WordFallback --> Validate
 Expand --> TargetCalc["Calculate target min/max chars"]
@@ -352,7 +353,7 @@ TargetCalc --> Validate
 Validate --> Result["Return repair targets"]
 ```
 
-**Updated** Enhanced with measured lower bounds for performance optimization, reducing remeasurement overhead significantly
+**Updated** The unkerned glyph-advance lower bound is deliberately not used to reject candidates: the design renderer applies negative kerning, so an unkerned advance sum can exceed the real rendered advance and a bound-only rejection would skip joins that actually fit. One kerning-aware measured full-join layout performs the rejection instead.
 
 **Diagram sources**
 - [flow.ts:378-499](file://src/lib/ai/flow.ts#L378-L499)
@@ -362,14 +363,14 @@ Validate --> Result["Return repair targets"]
 **Section sources**
 - [flow.ts:1-757](file://src/lib/ai/flow.ts#L1-L757)
 
-### Enhanced condenseSectionToFrame Algorithm with Measured Lower Bounds
-**Updated** The `condenseSectionToFrame` algorithm now handles structurally complex content with measured lower bounds for optimal performance:
+### Enhanced condenseSectionToFrame Algorithm with a Measured Full-Join Rejection
+**Updated** The `condenseSectionToFrame` algorithm now handles structurally complex content:
 - Handles discrete-unit content (one vocabulary item or step per line) where each paragraph costs lineStep + paragraphGap.
 - Removes shortest whole paragraphs that clear excess, mirroring sentence-level condenser behavior.
 - Restores pre-removal state and shaves paragraph gaps instead of words when removal undershoots.
 - Uses binary search for frame-finding and preserves all words while removing paragraph gaps.
 - **Updated**: Now includes a sentence-granularity pass over the full text driven by measured height rather than characters, which prevents narrative prose from being improperly condensed.
-- **Updated**: Uses measured lower bounds instead of remeasuring every candidate pair, reducing processing time from exceeding timeouts to ~3 full-block measurements.
+- **Updated**: Rejects impossible joins with one kerning-aware measured full-join layout instead of remeasuring every candidate pair, reducing processing time from exceeding timeouts to a few full-block measurements.
 - Returns closest fitting text when joins cannot reach the window, letting paginator report gaps for expansion.
 
 ```mermaid
@@ -381,14 +382,14 @@ Check --> |No| RemoveParagraphs["Remove shortest paragraphs<br/>that clear exces
 RemoveParagraphs --> JoinPass["Join adjacent paragraphs<br/>to shave gaps"]
 JoinPass --> WindowCheck{"In fill window?"}
 WindowCheck --> |Yes| ReturnMerged["Return merged text"]
-WindowCheck --> |No| SentencePass["Sentence-granularity height-guided processing<br/>with measured lower bounds"]
+WindowCheck --> |No| SentencePass["Sentence-granularity height-guided processing"]
 SentencePass --> SentenceWindowCheck{"Within fill window?"}
 SentenceWindowCheck --> |Yes| ReturnSentence["Return sentence-condensed text"]
 SentenceWindowCheck --> |No| TrimFrame["Trim to frame boundary"]
 TrimFrame --> ReturnTrimmed["Return trimmed text"]
 ```
 
-**Updated** Enhanced with measured lower bounds for performance optimization and sentence-granularity height-guided processing that resolves pagination issues for narrative prose while preserving list formatting
+**Updated** Sentence-granularity height-guided processing resolves pagination issues for narrative prose while preserving list formatting; impossible joins are rejected by one kerning-aware measured full-join layout
 
 **Diagram sources**
 - [flow.ts:378-499](file://src/lib/ai/flow.ts#L378-L499)
@@ -396,28 +397,28 @@ TrimFrame --> ReturnTrimmed["Return trimmed text"]
 **Section sources**
 - [flow.ts:378-499](file://src/lib/ai/flow.ts#L378-L499)
 
-### Enhanced Flow Measurement with listLike Detection and Lower Bounds
-**Updated** Flow measurement now includes sophisticated list-like detection with measured lower bounds:
+### Enhanced Flow Measurement with listLike Detection and a Measured Full-Join Rejection
+**Updated** Flow measurement now includes sophisticated list-like detection:
 - Detects sections with many short one-line paragraphs (vocabulary lists, steps, items).
 - Calculates listLike flag when paragraphs.length >= 3 && singleLine * 2 >= paragraphs.length.
 - Provides specialized guidance for rewriting list items as flowing prose instead of adding/removing lines.
 - Enhanced repair targets include listLike property for targeted repair instructions.
 - Improves repair loop convergence by preventing oscillating expand/condense cycles.
-- **Updated**: Uses measured lower bounds for list-like content to avoid cubic candidate remeasurement overhead.
+- **Updated**: Uses one kerning-aware measured full-join layout for list-like content to avoid cubic candidate remeasurement overhead; the unkerned advance lower bound is not consulted because negative kerning can make it exceed the real rendered advance.
 
 ```mermaid
 flowchart TD
 Input["Raw section text"] --> Split["Split into paragraphs"]
 Split --> CountLines["Count single-line paragraphs"]
 CountLines --> Check{"paragraphs.length >= 3<br/>&& singleLine * 2 >= paragraphs.length?"}
-Check --> |Yes| SetListLike["Set listLike = true<br/>and use measured lower bounds"]
+Check --> |Yes| SetListLike["Set listLike = true<br/>and measure one full-join layout"]
 Check --> |No| NormalTargets["Normal repair targets"]
 SetListLike --> Targets["Generate repair targets"]
 NormalTargets --> Targets
 Targets --> Output["FlowRepairTarget with listLike flag"]
 ```
 
-**Updated** Enhanced flow measurement with listLike detection and measured lower bounds for better repair targeting and performance
+**Updated** Enhanced flow measurement with listLike detection and a kerning-aware measured full-join rejection for better repair targeting and performance
 
 **Diagram sources**
 - [flow.ts:243-295](file://src/lib/ai/flow.ts#L243-L295)
@@ -425,35 +426,30 @@ Targets --> Output["FlowRepairTarget with listLike flag"]
 **Section sources**
 - [flow.ts:243-295](file://src/lib/ai/flow.ts#L243-L295)
 
-### New Text Measurement Engine with Lower Bound Function
-**New** Enhanced text measurement engine with new measureTextAdvanceLowerBound function:
-- Conservative lower bound for the advance of non-whitespace glyphs
-- Line wraps can discard whitespace, and kerning/tracking can reduce advances, so neither is included
-- Designed for cheap impossibility checks, never fit acceptance
-- Uses font glyph metrics for typography version 1 fonts
-- Falls back to string width measurement for legacy fonts
-- Significantly reduces measurement overhead in performance-critical paths
+### Text Measurement Engine: Measured Rejection instead of Advance Lower Bounds
+**Updated** The former `measureTextAdvanceLowerBound` helper was removed from the shared text measurement engine:
+- It summed per-glyph advance widths without kerning, but the design renderer applies kerning pairs, so under negative kerning the unkerned sum can exceed the real rendered advance.
+- Using that bound to reject candidate joins could therefore falsely skip lossless joins that actually fit the frame.
+- `condenseSectionToFrame` now performs its impossibility rejection with one kerning-aware full-join layout (the whole source joined into a single paragraph and measured), which is deterministic and adds at most one full-block measurement per rejected section.
+- The engine still provides `measureTextBlock`, `textFitsBox`, `wrapTextLines`, and `maxCharsForBox` as the shared measurement surface for QA and PDF rendering.
 
 ```mermaid
 flowchart TD
-Input["Text + style"] --> FilterWhitespace["Filter whitespace characters"]
-FilterWhitespace --> CheckEmpty{"Any characters left?"}
-CheckEmpty --> |No| ReturnZero["Return 0"]
-CheckEmpty --> |Yes| CheckVersion{"Typography version?"}
-CheckVersion --> |1| GetGlyphs["Get design font glyphs"]
-CheckVersion --> |Legacy| StringWidth["Use string width measurement"]
-GetGlyphs --> SumAdvances["Sum glyph advance widths"]
-StringWidth --> ReturnWidth["Return measured width"]
-SumAdvances --> ReturnLowerBound["Return lower bound"]
+Input["Overfull list-like section"] --> Join["Join all paragraphs into one candidate"]
+Join --> Layout["Kerning-aware full-block layout"]
+Layout --> Fits{"Fits the frame?"}
+Fits --> |No| Reject["Reject joining; fall back to removal"]
+Fits --> |Yes| Search["Search lossless adjacent joins"]
 ```
 
-**New** Added measureTextAdvanceLowerBound function for performance optimization in text condensing operations
+**Updated** Removal rejection is measured, so negative kerning cannot cause a false rejection
 
 **Diagram sources**
-- [text-layout.ts:107-126](file://src/lib/pdf/text-layout.ts#L107-L126)
+- [flow.ts:406-444](file://src/lib/ai/flow.ts#L406-L444)
 
 **Section sources**
-- [text-layout.ts:1-164](file://src/lib/pdf/text-layout.ts#L1-L164)
+- [text-layout.ts:1-137](file://src/lib/pdf/text-layout.ts#L1-L137)
+- [flow.ts:378-499](file://src/lib/ai/flow.ts#L378-L499)
 
 ### Comprehensive Telemetry Logging for Repair Loop Behavior
 **New** Comprehensive telemetry logging provides detailed visibility into repair loop behavior:
@@ -625,6 +621,7 @@ The AI book creation UI now provides enhanced status tracking with worker state 
 - Provides visual feedback with different messages: "queued..." vs "waiting for worker...".
 - Shows warning message when no background worker is detected.
 - Maintains real-time polling with 3-second intervals for status updates.
+- **Updated**: Enhanced with normalized JSX formatting for premium cover image labels and textareas, improving consistency and readability.
 
 ```mermaid
 flowchart TD
@@ -650,7 +647,7 @@ Failed --> |No| CheckStatus
 - [ai-create page.tsx:283-304](file://src/app/(protected)/create/ai/page.tsx#L283-L304)
 
 **Section sources**
-- [ai-create page.tsx:1-386](file://src/app/(protected)/create/ai/page.tsx#L1-L386)
+- [ai-create page.tsx:1-713](file://src/app/(protected)/create/ai/page.tsx#L1-L713)
 
 ### Owner-Scoped Job Cancellation System
 **New** Comprehensive cancellation system with owner scoping and two-step confirmation:
@@ -1087,7 +1084,7 @@ DBModel["schema.prisma"] --> All["All components"]
 - [render-job.ts:1-141](file://src/lib/pdf/render-job.ts#L1-L141)
 - [covers.ts:1-238](file://src/lib/ai/covers.ts#L1-L238)
 - [client.ts:1-26](file://src/lib/ai/client.ts#L1-L26)
-- [ai-create page.tsx:1-386](file://src/app/(protected)/create/ai/page.tsx#L1-L386)
+- [ai-create page.tsx:1-713](file://src/app/(protected)/create/ai/page.tsx#L1-L713)
 - [AiBookJobs.tsx:1-243](file://src/components/dashboard/AiBookJobs.tsx#L1-L243)
 - [job-status.ts:1-170](file://src/lib/ai/job-status.ts#L1-L170)
 - [schema.prisma:1-275](file://prisma/schema.prisma#L1-L275)
@@ -1112,15 +1109,16 @@ DBModel["schema.prisma"] --> All["All components"]
 - **New**: Hardened CI/CD workflows with bounded execution times and comprehensive error handling.
 - **New**: Premium cover image generation with idempotent S3 uploads and intelligent fallback mechanisms.
 - **New**: Cover generation rate limiting with 10-second delays between AI book jobs.
-- **Updated**: Enhanced page-fit convergence logic reduces unnecessary repairs through deterministic condensation with measured lower bounds.
+- **Updated**: Enhanced page-fit convergence logic reduces unnecessary repairs through deterministic condensation with a kerning-aware measured full-join rejection.
 - **Updated**: Improved content moderation filtering reduces false positives and unnecessary rejections.
 - **Updated**: Refined prompt system with measured repair targets improves AI accuracy and reduces iteration cycles.
-- **Updated**: New condenseSectionToFrame algorithm with measured lower bounds improves convergence for both narrative prose and discrete-unit content by avoiding remeasurement of every candidate pair.
+- **Updated**: New condenseSectionToFrame algorithm with a measured full-join rejection improves convergence for both narrative prose and discrete-unit content by avoiding remeasurement of every candidate pair.
 - **Updated**: Comprehensive telemetry logging enables better diagnosis of repair loop behavior without job replay.
 - **Updated**: Enhanced flow measurement with listLike detection prevents oscillating expand/condense cycles.
-- **Updated**: New measureTextAdvanceLowerBound function provides cheap impossibility checks without full layout measurement overhead.
+- **Removed**: measureTextAdvanceLowerBound was deleted; its unkerned advance sum could exceed the real kerned rendered advance, so impossibility checks now use one kerning-aware measured full-join layout instead.
 - **Updated**: Hardened PNG dimension parsing with complete chunk structure validation prevents processing of invalid images.
 - **Updated**: AI request compatibility improvements remove unsupported reasoning parameters to prevent endpoint rejections and improve OpenAI compatibility across different models.
+- **Updated**: Enhanced AI book creation interface with normalized JSX formatting improves code maintainability and readability without affecting runtime performance.
 
 ## Troubleshooting Guide
 Common issues and diagnostics:
@@ -1147,10 +1145,11 @@ Common issues and diagnostics:
 - **New**: Repair loop stalls can be diagnosed using ai-book-flow-repair telemetry logs showing which pages remain over/under full.
 - **New**: List-like content issues may require checking listLike flags in repair targets and ensuring prose conversion guidance.
 - **New**: condenseSectionToFrame failures indicate discrete-unit content that cannot be resolved through simple paragraph removal.
-- **Updated**: Narrative prose condensation issues are now resolved with measured lower bounds that prevent half-empty pages from exhausting repair budgets.
-- **Updated**: Performance issues in text condensing are resolved by using measured lower bounds instead of remeasuring every candidate pair.
+- **Updated**: Narrative prose condensation issues are now resolved with height-guided measured passes that prevent half-empty pages from exhausting repair budgets.
+- **Updated**: Performance issues in text condensing are resolved by using one kerning-aware measured full-join rejection instead of remeasuring every candidate pair.
 - **Updated**: AI request compatibility issues are resolved by removing unsupported reasoning parameters that cause endpoint rejections.
 - **Updated**: Streaming response issues are handled with proper JSON formatting and error propagation.
+- **Updated**: UI formatting issues in premium cover sections are resolved with normalized JSX formatting for improved consistency and readability.
 
 Operational tips:
 - Monitor worker logs for claimed and finished events.
@@ -1170,10 +1169,11 @@ Operational tips:
 - **New**: Analyze ai-book-flow-repair telemetry logs to diagnose stalled repair loops and convergence issues.
 - **New**: Check listLike flags in repair targets to identify sections requiring prose conversion instead of line manipulation.
 - **New**: Monitor condenseSectionToFrame usage for discrete-unit content that requires special handling.
-- **Updated**: The measured lower bounds in condenseSectionToFrame now provide better performance by avoiding remeasurement of every candidate pair, preventing the improper condensation that previously caused half-empty pages.
+- **Updated**: The measured full-join rejection in condenseSectionToFrame now provides better performance by avoiding remeasurement of every candidate pair, preventing the improper condensation that previously caused half-empty pages.
 - **Updated**: Hardened PNG dimension parsing now validates complete chunk structure (single IHDR, non-empty IDAT, terminating IEND) to prevent processing of invalid images.
 - **Updated**: Test AI request compatibility across different OpenAI models to ensure reasoning parameters are properly removed.
 - **Updated**: Monitor streaming response errors and verify proper JSON formatting in chat endpoints.
+- **Updated**: Verify premium cover UI formatting follows project standards for consistent appearance and maintainability.
 
 **Section sources**
 - [ai-book-job.ts:27-535](file://src/lib/ai/ai-book-job.ts#L27-L535)
@@ -1190,7 +1190,7 @@ Operational tips:
 - [text-layout.ts:107-126](file://src/lib/pdf/text-layout.ts#L107-L126)
 - [qa.ts:164-211](file://src/lib/ai/qa.ts#L164-L211)
 - [book-prompts.ts:154-182](file://src/lib/ai/book-prompts.ts#L154-L182)
-- [pipeline.ts:578-596](file://src/lib/ai/pipeline.ts#L578-596)
+- [pipeline.ts:578-596](file://src/lib/ai/pipeline.ts#L578-L596)
 - [covers.ts:139-175](file://src/lib/ai/covers.ts#L139-L175)
 
 ## Conclusion
@@ -1200,10 +1200,12 @@ The AI book generation system combines robust job leasing with enhanced transact
 
 **Updated** The latest improvements include enhanced page-fit convergence logic with deterministic text condensation capabilities via the `condenseTextToCharBudget` function, improved content moderation filtering that reduces false positives for factual content by excluding non-graphic violence flags, and a refined prompt system that provides better server limit communication through measured repair targets. These enhancements significantly improve the reliability and efficiency of the AI book generation pipeline while maintaining backward compatibility and preserving the system's core architectural principles.
 
-**Updated** The most recent additions include structured section handling with improved list-like content processing, the new `condenseSectionToFrame` algorithm with measured lower bounds that resolves pagination issues where narrative prose was being improperly condensed, upgraded prompts to v9-structured-sections version, enhanced flow measurement with listLike detection, and comprehensive telemetry logging for repair loop behavior. These features provide better convergence guarantees, improved handling of vocabulary lists and step-by-step content, enhanced diagnostic capabilities, more precise repair targeting for complex content structures, and prevent half-empty pages from exhausting repair budgets through intelligent sentence-level condensation that uses measured lower bounds instead of remeasuring every candidate pair.
+**Updated** The most recent additions include structured section handling with improved list-like content processing, the new `condenseSectionToFrame` algorithm with a measured full-join rejection that resolves pagination issues where narrative prose was being improperly condensed, upgraded prompts to v9-structured-sections version, enhanced flow measurement with listLike detection, and comprehensive telemetry logging for repair loop behavior. These features provide better convergence guarantees, improved handling of vocabulary lists and step-by-step content, enhanced diagnostic capabilities, more precise repair targeting for complex content structures, and prevent half-empty pages from exhausting repair budgets through intelligent sentence-level condensation that uses one kerning-aware measured full-join layout instead of remeasuring every candidate pair.
 
 **Updated** The most significant addition is the comprehensive premium cover image generation system that integrates seamlessly with the existing autonomous book pipeline. This system provides sophisticated AI-powered cover art creation for both front and back covers, featuring intelligent prompt building, hardened PNG dimension parsing with complete chunk structure validation, S3 storage integration, robust error handling, and intelligent fallback mechanisms. The cover generation system operates within the COMPOSE stage, persisting cover assets durably and integrating with the existing job lifecycle, rate limiting, and retry mechanisms. Premium users are identified through the aiCoverPremium boolean field, and the system supports optional cover descriptions through the covers.front and covers.back API fields, providing a complete end-to-end solution for AI-generated book covers.
 
-**Updated** The most recent performance optimizations include the complete rewrite of AI text condensing logic in flow.ts using measured lower bounds instead of remeasuring every candidate pair, reducing processing time from exceeding timeouts to approximately 3 full-block measurements. The new measureTextAdvanceLowerBound function in text-layout.ts provides cheap impossibility checks without full layout measurement overhead, while the hardened PNG dimension parsing in covers.ts validates complete chunk structure (single IHDR, non-empty IDAT, terminating IEND) to prevent processing of invalid images. These changes significantly improve the reliability and efficiency of the AI book generation pipeline while maintaining backward compatibility.
+**Updated** The most recent performance optimizations include the complete rewrite of AI text condensing logic in flow.ts using one kerning-aware measured full-join rejection instead of remeasuring every candidate pair, reducing processing time from exceeding timeouts to a few full-block measurements. The former measureTextAdvanceLowerBound function was removed from text-layout.ts: its unkerned glyph-advance sum can exceed the real rendered advance under the design renderer's negative kerning, so impossible joins are rejected by measuring the full joined block once instead. The hardened PNG dimension parsing in covers.ts validates complete chunk structure (single IHDR, non-empty IDAT, terminating IEND) to prevent processing of invalid images. These changes significantly improve the reliability and efficiency of the AI book generation pipeline while maintaining backward compatibility.
 
 **Updated** The most recent AI request compatibility improvements ensure OpenAI endpoint compatibility by removing hardcoded reasoning_effort parameters from both the chat route and pipeline. These changes prevent endpoint rejections across different OpenAI models (gpt-6-sol, gpt-4o) and include comprehensive test coverage with provider rejection simulation. The enhanced error handling for streaming responses and JSON format outputs ensures robust operation while maintaining backward compatibility with existing clients.
+
+**Updated** The most recent UI enhancements include normalized JSX formatting for premium cover image labels and textareas in the AI book creation interface, improving consistency and readability throughout the application. These formatting improvements follow project standards and enhance maintainability without affecting functionality or performance.

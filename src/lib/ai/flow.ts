@@ -2,7 +2,7 @@ import { PAGE_LABELS, type PageLabel } from "@/lib/constants";
 import type { EditorElement } from "@/lib/editor/schema";
 import { EDITOR_PAGE_HEIGHT_PX } from "@/lib/editor/constants";
 import { loadServerDesignFonts } from "@/lib/pdf/design-fonts-server";
-import { maxCharsForBox, measureTextAdvanceLowerBound, measureTextBlock, type TextStyle } from "@/lib/pdf/text-layout";
+import { maxCharsForBox, measureTextBlock, type TextStyle } from "@/lib/pdf/text-layout";
 import type { PlanIssue } from "./composer";
 import type { AiTemplateManifest, AiTemplateSlot, PinnedTemplate } from "./template-contract";
 
@@ -420,12 +420,14 @@ export function condenseSectionToFrame(text: string, slot: AiTemplateSlot): stri
       return heightOf(merged) <= capacity + HEIGHT_EPS ? merged : null;
     }
     if (listLike && gapPx > HEIGHT_EPS) {
-      const joinedText = source.join(" ");
-      const minimumLines = Math.ceil(measureTextAdvanceLowerBound(joinedText, style) / slot.box.width);
       // Even the most aggressive lossless join must fit before searching for a
-      // partial join. Reject impossible sources with a linear advance bound so
-      // hundreds of unchanged paragraphs are not repeatedly laid out.
-      if (minimumLines * lineStep > capacity + HEIGHT_EPS || heightOf([joinedText]) > capacity + HEIGHT_EPS) return null;
+      // partial join. One measured full-join layout rejects impossible sources
+      // so hundreds of unchanged paragraphs are not repeatedly laid out. The
+      // unkerned advance lower bound is deliberately not consulted here: the
+      // design renderer applies negative kerning, so a glyph-advance sum can
+      // exceed the real advance and a bound-only rejection would skip joins
+      // that actually fit.
+      if (heightOf([source.join(" ")]) > capacity + HEIGHT_EPS) return null;
     }
     const prefix = (joins: number) => [source.slice(0, joins + 1).join(" "), ...source.slice(joins + 1)];
     const suffix = (joins: number) => [...source.slice(0, source.length - joins - 1), source.slice(source.length - joins - 1).join(" ")];

@@ -1,5 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -57,6 +58,35 @@ describe('offline readiness schema qualification', () => {
     const result = isolatedNode(['-e', `const assert=require('node:assert/strict');${script}`]);
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr).toBe(0);
+  });
+  it('blocks a pre-existing symlink that points at a credential file from an innocent name', () => {
+    const dir = mkdtempSync(resolve(tmpdir(), 'titchybook-credential-symlink-'));
+    const target = resolve(dir, '.env');
+    const link = resolve(dir, 'notes.txt');
+    const unguarded = (code: string) => spawnSync(process.execPath, ['-e', code],
+      { env: { ...process.env, NODE_OPTIONS: '' }, encoding: 'utf8', timeout: 15000, windowsHide: true });
+    // The alias must exist before any guarded process starts, and temp-tree
+    // removal must not run here: this runner's wrapped lstat reports the
+    // protected-name file as absent, which wedges recursive rmSync.
+    const setup = unguarded(`const fs=require('node:fs');
+      fs.writeFileSync(${JSON.stringify(target)},'SYNTHETIC=never-exposed');
+      try{fs.symlinkSync(${JSON.stringify(target)},${JSON.stringify(link)})}catch(e){if(e.code!=='EPERM')throw e;console.error('EPERM')}`);
+    expect(setup.status, setup.stderr).toBe(0);
+    try {
+      // EPERM means this Windows host cannot create file symlinks; the
+      // resolution path is identical on POSIX CI runners.
+      if (!setup.stderr.includes('EPERM')) {
+        const script = `const fs=require('node:fs'); const p=${JSON.stringify(link)};
+          if(fs.existsSync(p))throw Error('symlinked credential exists');
+          for(const name of ['readFileSync','statSync','openSync','createReadStream']){try{fs[name](p);throw Error('symlinked read allowed')}catch(e){if(e.code!=='ENOENT')throw e}}`;
+        const result = isolatedNode(['-e', script]);
+        expect(result.error).toBeUndefined();
+        expect(result.status, result.stderr).toBe(0);
+      }
+    } finally {
+      const cleanup = unguarded(`require('node:fs').rmSync(${JSON.stringify(dir)},{recursive:true,force:true,maxRetries:5,retryDelay:50})`);
+      expect(cleanup.status, cleanup.stderr).toBe(0);
+    }
   });
   it('validates the complete Prisma schema without dotenv, database access, generation or downloads', () => {
     const result = isolatedNode([resolve('node_modules/prisma/build/index.js'), 'validate', '--schema', resolve('prisma/schema.prisma')]);

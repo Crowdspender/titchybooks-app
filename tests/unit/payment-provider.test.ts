@@ -184,6 +184,26 @@ it('re-reads refunds after final session validation so a late status transition 
   await expect(projection()).rejects.toThrow('Canonical provider state changed');
   expect(sdk.refunds.retrieve).toHaveBeenCalledTimes(1);
 });
+it('catches a metadata-orderId re-point that lands during refund retrieval on the later reference check', async () => {
+  const pending = { id: 're_one', charge: 'ch_one', payment_intent: 'pi_one', currency: 'eur', amount: 1000, status: 'pending' };
+  sdk.refunds.list.mockResolvedValue({ data: [pending], has_more: false });
+  sdk.refunds.retrieve.mockImplementation(async () => {
+    // Only metadata.orderId moves, after the pre-refund session/intent stamp
+    // re-read already passed, so this proof remains attributed to the durable
+    // attempt's order rather than to whatever the provider metadata now says.
+    session = { ...session, metadata: { ...session.metadata, orderId: 'order_other' } } as Stripe.Checkout.Session;
+    return { ...pending };
+  });
+  charge.amount_refunded = 1000;
+  const proof = await readCanonicalAttempt(attempt, context);
+  expect(proof.sessionId).toBe('cs_one');
+  expect(proof.reviewReasons).toEqual([]);
+  // Any later canonical read re-validates session references and holds.
+  const drifted = await readCanonicalAttempt(attempt, context);
+  expect(drifted.reviewReasons).toContain('session-reference-mismatch');
+  expect(projectPayment({ expectedMinorAmount: 2740, currency: 'EUR', fulfillment: 'PENDING_PAYMENT', hasManualSettlement: false }, [drifted]))
+    .toMatchObject({ state: 'REVIEW', hold: true, canSettle: false });
+});
 it.each([
   ['charge', 'ch_other', 'pi_one'], ['payment intent', 'ch_one', 'pi_other'],
 ] as const)('rejects refund %s references rather than trusting delivered amounts', async (_name, chargeId, intentId) => {

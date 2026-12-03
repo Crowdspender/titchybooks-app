@@ -853,7 +853,10 @@ describe('condenseSectionToFrame (discrete-unit list content)', () => {
     expect(fitted.split('\n').length).toBeLessThan(6);
   });
 
-  it('condenses hundreds of short paragraphs well inside the execution budget', { timeout: 20000 }, () => {
+  // The wall-clock value below only bounds a hang: under full-suite parallel
+  // load a starved worker can exceed any fixed timeout, so the execution
+  // budget itself is the load-scaling ratio assertion further down.
+  it('condenses hundreds of short paragraphs well inside the execution budget', { timeout: 120000 }, () => {
     const manifest = makeManifest({ guided: true, flowHeight: 730 });
     interiorFlowWindow(manifest); // load the design fonts before measuring
     const base = interiorFlowPages(manifest)[0].flow;

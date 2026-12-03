@@ -160,7 +160,7 @@ Active --> |No| Withdraw["Withdraw or stay rejected/disabled"]
 - [schema.prisma:1614-1782](file://prisma/schema.prisma#L1614-L1782)
 
 ### Input Validation and Checkout Hardening
-Checkout input validation now includes comprehensive Unicode surrogate pair checking to reject lone surrogates, control character filtering, and strict text normalization. Billing country must be GB, shipping addresses are validated for physical-only baskets, and digital-only baskets cannot have delivery addresses.
+Checkout input validation now includes comprehensive Unicode surrogate pair checking to reject lone surrogates, control character filtering, and strict text normalization. Billing country must be GB, a shipping address is required and validated whenever the basket contains any physical copy, including mixed physical-and-digital baskets, and digital-only baskets cannot have delivery addresses.
 
 ```mermaid
 flowchart TD
@@ -249,7 +249,9 @@ Auth --> Limits["Consume rate limits<br/>IP + Authority (parallel)"]
 Limits --> Check{"Rate limited?"}
 Check --> |Yes| Throttle["Return 429 with Retry-After"]
 Check --> |No| ItemLimit["Consume item-specific limit"]
-ItemLimit --> Authorize["Authorize artifact access"]
+ItemLimit --> ItemCheck{"Item limit exceeded?"}
+ItemCheck --> |Yes| Throttle
+ItemCheck --> |No| Authorize["Authorize artifact access"]
 Authorize --> Audit["Create audit record"]
 Audit --> Transfer["Stream PDF with recheck"]
 Transfer --> Observe["Observe outcome"]

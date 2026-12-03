@@ -673,7 +673,7 @@ UI["RenderProgress.tsx"] --> RQ
 - Render failures: Polling shows job attempts and next attempt time; users can retry safely after failure.
 - **New**: Swipe navigation issues: Check that touch events are properly handled and that the stage background is being used for gesture detection rather than element interactions.
 - **New**: Inline text editing problems: Verify that text elements are not locked and that the overlay textarea is properly positioned and styled.
-- **Updated**: Duplicate-as-draft failures: If a copy fails due to stale template overrides, the system now automatically filters them out. Users can reopen the copy to repair any remaining issues.
+- **Updated**: Duplicate-as-draft failures: Stale template overrides are filtered automatically, so they no longer cause the duplication request to fail. If a duplication request still fails, no copy exists: the original is unchanged and the user must resolve the reported error and retry rather than reopen a copy. Only after a successful duplication does the new draft exist, and users can then reopen that copy to repair any remaining issues.
 - **Enhanced**: Database errors now provide detailed Prisma error codes and metadata in server logs for faster diagnosis of connection issues, constraint violations, and other database problems.
 
 **Updated** Enhanced troubleshooting capabilities now include detailed Prisma error diagnostics with error code extraction and metadata logging for improved database issue resolution, along with new guidance for the rebuilt editor interface including swipe navigation and inline text editing. The duplicate-as-draft functionality now handles stale template overrides gracefully, reducing common failure scenarios.
