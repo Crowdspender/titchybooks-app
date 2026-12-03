@@ -84,17 +84,17 @@ PRISMA["lib/prisma.ts<br/>PrismaClient"]
 S3["lib/s3.ts<br/>AWS S3 client & presigned URLs"]
 PDF["lib/pdf/generate.ts<br/>PDF composition"]
 CONST["lib/constants.ts<br/>Enums, page labels, types"]
-END
+end
 subgraph "Editor Workspace"
 WORKSPACE["lib/editor/workspace.ts<br/>Canvas state management"]
 ELEMENTS["lib/editor/elements.ts<br/>Element operations"]
-END
+end
 subgraph "Pricing Engine"
 PRICE_CFG["lib/pricing/config.ts<br/>Pricing configuration"]
 PRICE_ENGINE["lib/pricing/engine.ts<br/>Calculation logic"]
 PRICE_SCHEMA["lib/pricing/schema.ts<br/>Validation schemas"]
 PRICE_CUR["lib/pricing/currency.ts<br/>Currency rates"]
-END
+end
 subgraph "API Routes"
 AUTH_API["/api/auth/...nextauth<br/>NextAuth handler"]
 REG_API["/api/register<br/>POST registration"]

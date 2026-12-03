@@ -107,8 +107,8 @@ subgraph "Durable Worker"
 W1["render-worker.ts<br/>poll + claim + process"]
 end
 subgraph "Template System"
-T1["Template Types<br/>template-types.ts"]
-T2["Editor Schema<br/>schema.ts"]
+TT1["Template Types<br/>template-types.ts"]
+TT2["Editor Schema<br/>schema.ts"]
 T3["Template Elements<br/>Database Schema"]
 end
 subgraph "Storage"
@@ -536,7 +536,7 @@ Enhanced quality management for dual artifacts with job isolation:
   - Fixed 74 × 105 mm page dimensions for optimal reading experience.
   - Upright orientation ensures natural reading flow without rotation.
   - Consistent metadata application across all pages.
-  - Vector compatibility maintained for scalable elements.
+  - Reading pages are embedded as raster PNGs, so text and other elements are rasterized (not scalable vectors) at the fixed DPI.
 - **Dual Artifact Consistency**:
   - Both artifacts derived from identical canonical page renders.
   - Shared asset buffers prevent inconsistencies between outputs.

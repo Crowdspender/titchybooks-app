@@ -352,7 +352,7 @@ MARKETPLACE --> STRIPE
 ## Architecture Overview
 The API follows a layered architecture with expanded service capabilities including AI-powered book generation, marketplace commerce, and serverless queue processing:
 - Routes: Define endpoints and request/response handling for all core services including marketplace operations.
-- Auth: Enforce session checks and role-based access across all endpoints with marketplace-specific permissions.
+- Auth: Enforce session checks and role-based access on app endpoints with marketplace-specific permissions; the health endpoint is unauthenticated and the queue-drain cron endpoint authenticates with CRON_SECRET instead of a session.
 - Validation: Zod schemas for request bodies across all services including marketplace data validation.
 - Persistence: Prisma models for Users, Submissions, Assets, Orders, Templates, AiBookJobs, and marketplace entities.
 - Storage: S3 for images, generated PDFs, and marketplace media assets.

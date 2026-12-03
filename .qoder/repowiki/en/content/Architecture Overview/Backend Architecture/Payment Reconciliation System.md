@@ -155,9 +155,10 @@ Client->>OrdersAPI : "Request payment for order"
 OrdersAPI->>Reconciler : "Prepare payment attempt"
 Reconciler->>DB : "Lock order and validate quote"
 DB-->>Reconciler : "Frozen expected amount and currency"
+Reconciler->>DB : "Persist immutable PaymentAttempt before the call"
 Reconciler->>Provider : "Create checkout session / intent"
 Provider-->>Reconciler : "Session or intent reference"
-Reconciler->>DB : "Persist immutable PaymentAttempt"
+Reconciler->>DB : "Record session/intent reference on the attempt"
 Note over Reconciler,DB : "Idempotency key prevents duplicate charges"
 Provider->>OrdersAPI : "Signed webhook event"
 OrdersAPI->>Reconciler : "Process signed event"
@@ -761,8 +762,10 @@ Common reconciliation issues and their indicators:
 - **Provider snapshot validation failures**
   - Indicator: `ProviderSnapshotChanged` errors during refund processing or
     canonical retrieval.
-  - Action: Check if provider state changed during validation; the system will
-    automatically retry with enhanced pre-validation checks.
+  - Action: `reconcileOrderPayment` retries the full canonical read up to 4
+    times internally. If the error still surfaces to the operator, provider
+    state kept changing mid-read; re-run reconciliation manually once the
+    provider settles.
 
 - **Stale proof scenarios**
   - Indicator: Refund status changes detected during charge, dispute, intent, or

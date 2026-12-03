@@ -176,19 +176,19 @@ The editor uses optimistic client state with robust recovery and enhanced UI int
 sequenceDiagram
 participant U as "User"
 participant EW as "EditorWorkspace"
-EC as "EditorCanvas"
-PF as "PageFilmstrip"
-BP as "BookletPreview"
-HM as "History Manager"
-DP as "DraftPersistence"
-API as "Submissions API"
-WK as "Render Worker"
+participant EC as "EditorCanvas"
+participant PF as "PageFilmstrip"
+participant BP as "BookletPreview"
+participant HM as "History Manager"
+participant DP as "DraftPersistence"
+participant API as "Submissions API"
+participant WK as "Render Worker"
 U->>EC : Double-click text box
 EC->>EC : Enter inline editing mode
 U->>EC : Type text (draft updates)
-EC->>DP : setInlineDraft(elementId, text)
+EC->>DP : setInlineDraft(pageLabel, draftText)
 U->>EC : Ctrl+Enter or blur
-EC->>DP : set(elementId, committedText)
+EC->>DP : set(pageLabel, committedScene)
 DP-->>EW : notify saving/saved/error
 U->>EC : Swipe left/right
 EC->>EW : onSwipeLeft()/onSwipeRight()
@@ -278,12 +278,12 @@ InlineNotify --> InlinePersist["write inline to localStorage"]
 ```mermaid
 sequenceDiagram
 participant EW as "EditorWorkspace"
-EC as "EditorCanvas"
-PF as "PageFilmstrip"
-BP as "BookletPreview"
-HM as "History Manager"
-DP as "DraftPersistence"
-API as "Submissions API"
+participant EC as "EditorCanvas"
+participant PF as "PageFilmstrip"
+participant BP as "BookletPreview"
+participant HM as "History Manager"
+participant DP as "DraftPersistence"
+participant API as "Submissions API"
 EW->>API : GET /api/submissions/ : id
 API-->>EW : submission + pages
 EW->>DP : construct with seed {title, pages}

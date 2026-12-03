@@ -233,9 +233,9 @@ participant MW as "Middleware"
 participant AD as "Admin Page"
 U->>UI : "Submit credentials"
 UI->>NA : "signIn('credentials', {email,password})"
-NA->>RL : "consumeRateLimit(emailKey)"
-RL-->>NA : "IP bucket check passed"
 NA->>RL : "consumeRateLimit(ipKey)"
+RL-->>NA : "IP bucket check passed"
+NA->>RL : "consumeRateLimit(emailKey)"
 RL-->>NA : "Email bucket check passed"
 NA->>PR : "Find user by email"
 PR-->>NA : "User record with role"
@@ -381,7 +381,7 @@ KeepLimits --> Deny
 
 - Session strategy: JWT with role claims and secret rotation support
 - Token storage: Browser cookies managed by NextAuth
-- Secret rotation: AUTH_SECRET_3 > AUTH_SECRET_2 > AUTH_SECRET_1 priority
+- Secret rotation: AUTH_SECRET / NEXTAUTH_SECRET take priority; AUTH_SECRET_3 > AUTH_SECRET_2 > AUTH_SECRET_1 are the fallback used only when neither primary secret is set
 - Environment validation: Weak secret detection and rotation warnings
 - Token population: jwt callback attaches id and role
 - Session exposure: session callback exposes id, email, name, and role to
@@ -828,12 +828,12 @@ Enhanced CSRF protection through multiple layers of defense:
 
 Environment validation and session secret rotation capabilities:
 
-**Rotation Priority:**
+**Rotation Priority (matching `resolveSessionSecret`):**
 
-- AUTH_SECRET_3 (highest priority)
-- AUTH_SECRET_2 (medium priority)
+- AUTH_SECRET or NEXTAUTH_SECRET (highest priority; used when set)
+- AUTH_SECRET_3 (fallback, when neither primary secret is set)
+- AUTH_SECRET_2
 - AUTH_SECRET_1 (lowest priority)
-- Falls back to AUTH_SECRET or NEXTAUTH_SECRET if no numbered secrets exist
 
 **Validation and Security:**
 
@@ -962,8 +962,9 @@ AD["Admin Components"] --> AA
   session secret validity
 - Admin access denied: Confirm user role is ADMIN and session carries role claim
 - Registration errors: Check validation messages and uniqueness constraints
-- Secret rotation issues: Verify AUTH_SECRET_3 > AUTH_SECRET_2 > AUTH_SECRET_1
-  priority
+- Secret rotation issues: Confirm AUTH_SECRET/NEXTAUTH_SECRET take priority; the
+  AUTH_SECRET_3 > AUTH_SECRET_2 > AUTH_SECRET_1 fallback applies only when neither
+  primary secret is set
 - Admin feature inaccessible: Check that user has ADMIN role assigned in
   database
 - API endpoint failures: Verify role-based access control and bearer token

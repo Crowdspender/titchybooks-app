@@ -129,7 +129,7 @@ CONST["src/lib/constants.ts"]
 QHEALTH["src/lib/queue-health.ts"]
 QDRAIN["src/lib/queue-drain.ts"]
 QTRIGGER["src/lib/queue-trigger.ts"]
-AI["src/lib/ai/*"]
+AISVC["src/lib/ai/*"]
 end
 subgraph "CI/CD Layer"
 BACKUP[".github/workflows/backup.yml"]
@@ -153,7 +153,8 @@ PRESIGN --> S3LIB
 SUBMIT --> PRISMA
 SUBGET --> PRISMA
 PDFGEN --> PRISMA
-AIROUTE --> OPENAI
+AIROUTE --> AISVC
+AISVC --> OPENAI
 QUEUEHEALTH --> QHEALTH
 AIDRAIN --> QDRAIN
 RENDERDRAIN --> QDRAIN
@@ -433,11 +434,10 @@ verification:
   queue drain operations
 - **pg_dump Integration**: Uses PostgreSQL 17 container for consistent
   client/server compatibility
-- **Format Verification**: Validates custom format dumps using pg_restore
-  listing functionality
+- **Format Verification**: Runs `pg_restore --list` on the dump as a catalog/format check (it reads the archive table of contents, not every data block); a full restore rehearsal is a separate step
 - **Artifact Retention**: Maintains 30-day retention policy for backup artifacts
 - **Optional S3 Replication**: Supports encrypted replication to S3 buckets with
-  AES255 server-side encryption
+  AES256 server-side encryption
 - **Concurrency Control**: Prevents overlapping backup executions through GitHub
   Actions concurrency groups
 
@@ -445,10 +445,10 @@ verification:
 flowchart TD
 Schedule["Nightly Schedule (02:30 UTC)"] --> Validate["Validate DATABASE_URL secret"]
 Validate --> Dump["Run pg_dump with custom format"]
-Dump --> Verify["Verify dump format with pg_restore"]
+Dump --> Verify["pg_restore --list format/catalog check"]
 Verify --> Artifact["Upload artifact with 30-day retention"]
 Artifact --> S3Check{"BACKUP_S3_BUCKET configured?"}
-S3Check --> |Yes| S3Copy["Copy to S3 with AES255 encryption"]
+S3Check --> |Yes| S3Copy["Copy to S3 with AES256 encryption"]
 S3Check --> |No| Complete["Backup complete"]
 S3Copy --> Complete
 ```

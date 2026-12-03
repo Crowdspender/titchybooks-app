@@ -353,8 +353,9 @@ API_HEALTH-->>ADMIN_UI : Health report with status
 ### Application-Triggered Queue Management
 
 The new `queue-trigger.ts` module provides application-driven queue processing
-that eliminates dependency on scheduled triggers with enhanced deadline
-awareness:
+with enhanced deadline awareness. It reduces, but does not eliminate, reliance
+on scheduled triggers: a budget skip can end a continuation chain while work
+remains, so the GitHub Actions schedule stays the documented backup.
 
 **Updated** `drainDispatchDeadline()` function with hardened timing logic:
 
@@ -815,11 +816,14 @@ CheckStale --> |No| CheckErrored{"Last run errored?"}
 CheckErrored --> |Yes| LastError["Add 'last-run-error' reason"]
 CheckErrored --> |No| CheckBacklog{"Oldest due too old?"}
 NeverRan --> CheckBacklog
-Stalled --> CheckBacklog
+Stalled --> CheckErrored
 LastError --> CheckBacklog
 CheckBacklog --> |Yes| DueBacklog["Add 'due-backlog' reason"]
-CheckBacklog --> |No| Healthy["Queue healthy"]
-DueBacklog --> Unhealthy["Queue unhealthy"]
+CheckBacklog --> |No| Collect["Accumulated reasons"]
+DueBacklog --> Collect
+Collect --> Decide{"Any reasons?"}
+Decide --> |No| Healthy["Queue healthy"]
+Decide --> |Yes| Unhealthy["Queue unhealthy"]
 ```
 
 **Diagram sources**

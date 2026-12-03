@@ -368,7 +368,7 @@ SUBMISSION ||--o{ MARKETPLISTING : "registers"
 MARKETPLISTING ||--o{ ORDERITEM : "sold through"
 ORDER ||--o{ ORDERITEM : "contains"
 ORDER ||--|| CHECKOUTQUOTE : "accepts"
-ORDER ||--|| MARKETPLACESSETTLEMENT : "settles"
+ORDER ||--o| MARKETPLACESSETTLEMENT : "settles"
 MARKETPLACESSETTLEMENT ||--o{ DOWNLOADENTITLEMENT : "grants"
 MARKETPLACESSETTLEMENT ||--o{ FULFILLMENTJOB : "fulfills"
 FULFILLMENTJOB ||--o{ FULFILLMENTITEM : "produces"
@@ -683,7 +683,7 @@ The Titchybook Creator database has evolved from a simple creator-and-render mod
 - Unique constraints protect identities:
   - User.email, Asset.s3Key
   - MarketplaceListing.rootSubmissionId, MarketplaceListing.slug
-  - CheckoutQuote.checkoutQuoteId
+  - Order.checkoutQuoteId
   - OrderItem.orderId_versionId_format
   - MarketplaceSettlement.orderId
   - DownloadEntitlement.orderItemId

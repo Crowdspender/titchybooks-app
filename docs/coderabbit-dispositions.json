@@ -1802,5 +1802,153 @@
   "8a6e4211-df1b-4aa1-801a-f06bdd04b408": {
     "disposition": "already-resolved",
     "reason": "Each loader in page.tsx has its own try/catch, so Promise.all cannot reject; finding already addressed at HEAD."
+  },
+  "a38c640a-a690-4763-a10c-9be2e7e32ab6": {
+    "disposition": "fixed",
+    "reason": "Troubleshooting now states reconcileOrderPayment retries the canonical read 4x internally and the operator must re-run when ProviderSnapshotChanged still surfaces."
+  },
+  "a602008b-5a06-43ae-8987-2fd362e7af84": {
+    "disposition": "fixed",
+    "reason": "Auth doc priority claim corrected: AUTH_SECRET/NEXTAUTH_SECRET take priority; numbered AUTH_SECRET_3>_2>_1 apply only when neither primary is set (matches resolveSessionSecret)."
+  },
+  "5252826f-77c6-4af3-b077-ef77be83fa1f": {
+    "disposition": "fixed",
+    "reason": "Rotation priority list in auth doc rewritten to match resolveSessionSecret ordering."
+  },
+  "f7449f19-8d3a-4d41-a37d-43f6e57eb1f8": {
+    "disposition": "fixed",
+    "reason": "Both docs now state the same priority (env doc was already correct; auth doc corrected in this batch)."
+  },
+  "c97f4ef7-282d-4864-b17e-aed0a700635c": {
+    "disposition": "fixed",
+    "reason": "API Reference auth bullet qualified: health endpoint unauthenticated, drain cron endpoints use CRON_SECRET instead of a session."
+  },
+  "cd52529a-583c-4204-bf02-007c3d6ba211": {
+    "disposition": "fixed",
+    "reason": "Dependency summary bullet updated from \"measured lower bounds\" to the measured full-join rejection."
+  },
+  "89a172c4-d9df-47b3-864e-8ef72bddbe8f": {
+    "disposition": "fixed",
+    "reason": "Conclusion now credits the condenseSectionToFrame fallback used by the repair pipeline instead of condenseTextToCharBudget."
+  },
+  "34d913e9-4f0e-4844-a79c-683b6d1fcf02": {
+    "disposition": "fixed",
+    "reason": "Three uppercase END subgraph terminators replaced with lowercase end in Backend Architecture diagram."
+  },
+  "bed7b169-4b9b-4789-9a38-a2f5d6bec885": {
+    "disposition": "fixed",
+    "reason": "Sequence diagram moved durable PaymentAttempt creation before the provider call and shows response recording separately."
+  },
+  "af7d1454-87ed-437a-871b-bbcad2879112": {
+    "disposition": "fixed",
+    "reason": "Added the participant keyword to every alias declaration in both Editor sequence diagrams."
+  },
+  "5afefa77-8392-4171-81c7-33d33045dd54": {
+    "disposition": "fixed",
+    "reason": "Diagram calls updated to set(pageLabel, committedScene)/setInlineDraft(pageLabel, draftText) matching the DocumentPart signatures in persistence.ts."
+  },
+  "1d87e1f9-ed7c-428d-8239-b11a8cff7d30": {
+    "disposition": "fixed",
+    "reason": "AI service node renamed AISVC to avoid collision with the AiChatPanel AI node; edges rewired AIROUTE->AISVC->OPENAI."
+  },
+  "efb71b5b-961c-439a-8dff-e1abce1443fa": {
+    "disposition": "fixed",
+    "reason": "AES255 corrected to AES256 in both prose and diagram (backup.yml uses --sse AES256)."
+  },
+  "3857e235-907e-4dce-83e2-b73314f81270": {
+    "disposition": "fixed",
+    "reason": "Format Verification rewritten: pg_restore --list validates the archive catalog, not full data contents."
+  },
+  "4bd374b6-9e34-46c0-a2ff-093e30c02784": {
+    "disposition": "fixed",
+    "reason": "Application-driven processing described as reducing (not eliminating) scheduler reliance; budget skip keeps GitHub Actions as the documented backup."
+  },
+  "762cb277-319b-4770-b889-1b200abbb233": {
+    "disposition": "fixed",
+    "reason": "Health flowchart now selects status from all accumulated reasons (healthy = reasons.length === 0) instead of only the backlog check."
+  },
+  "9504528a-d402-46b4-b559-bb2f73ec9bcb": {
+    "disposition": "fixed",
+    "reason": "Login sequence labels swapped and reordered to match auth.ts: consumeRateLimit(ipKey) first, then emailKey."
+  },
+  "a4f43d3b-428a-4db3-9e82-025ae7c265dd": {
+    "disposition": "fixed",
+    "reason": "ER diagram cardinality relaxed to ORDER ||--o| MARKETPLACESSETTLEMENT matching the optional relation in schema.prisma."
+  },
+  "2d5e15fd-0240-43d2-86df-b9c239ab7660": {
+    "disposition": "fixed",
+    "reason": "Unique-constraint entry corrected to Order.checkoutQuoteId (field lives on Order in schema.prisma)."
+  },
+  "cf8cfe8d-88d5-4538-b0b0-aec3c0f9bbfb": {
+    "disposition": "fixed",
+    "reason": "Template System nodes renamed TT1/TT2 to remove the duplicate T1/T2 ids colliding with the Transport subgraph."
+  },
+  "31208ad2-bd61-486b-8e0a-65d4240e78ce": {
+    "disposition": "fixed",
+    "reason": "Vector claim replaced with the accurate raster statement: reading PDF pages are embedPng raster images (reading-pdf.ts)."
+  },
+  "3134e1d7-bce0-4347-aaff-64ab382061a5": {
+    "disposition": "already-resolved",
+    "reason": "Batch C added the paid/complete reject branch (PaymentReviewRequired) to the manual-closure diagram; present at HEAD."
+  },
+  "decc4523-beb5-4770-9229-da1b4fff05ed": {
+    "disposition": "already-resolved",
+    "reason": "Batch C rewrote the claim as \"Race Condition Limitation\": expire precedes the order lock; the lock fences only DB persistence."
+  },
+  "c938990e-c6b9-48d6-9287-ffc7d2219adc": {
+    "disposition": "already-resolved",
+    "reason": "Batch C corrected the datasource guidance to PostgreSQL; no SQLite claim remains in Environment Variables & Secrets.md."
+  },
+  "de683156-62eb-4c49-88dd-94c16ecd00df": {
+    "disposition": "already-resolved",
+    "reason": "Batch C removed the stale SQLite references at the second site as well."
+  },
+  "ff8ae6b4-67e8-479c-9deb-4126b696a80b": {
+    "disposition": "already-resolved",
+    "reason": "Batch C aligned Migrations & Seeding local database guidance with the postgresql provider."
+  },
+  "cb02b388-990e-400c-a574-f3f0ae1af2ab": {
+    "disposition": "already-resolved",
+    "reason": "Batch C updated the refund conservation troubleshooting check to include shipping plus allocations."
+  },
+  "d760cf3c-7bb5-4367-8c07-2989bd057d3e": {
+    "disposition": "already-resolved",
+    "reason": "Batch C added the API_BOOKS participant to the drain sequence diagram."
+  },
+  "afdde723-6258-4b72-8ebb-266343090682": {
+    "disposition": "already-resolved",
+    "reason": "Batch C split the response and background dispatch paths so the response is not tied to job completion (wakeQueue uses after())."
+  },
+  "84a06e68-ad15-4707-b994-47f1a0040559": {
+    "disposition": "already-resolved",
+    "reason": "Batch C redrew schedule and workflow_dispatch as independent triggers in the CI/CD diagram."
+  },
+  "5da91e61-ff06-48aa-857b-d83c4c9ca89d": {
+    "disposition": "already-resolved",
+    "reason": "Batch B updated the runbook guards to the test/offline runner node (Guarded Test / Offline Tool Runners)."
+  },
+  "d14ca774-2a53-4648-ad89-bf0515c657bb": {
+    "disposition": "already-resolved",
+    "reason": "Batch B restored the item-limit rejection/throttle branch to the Marketplace production-download flow diagram."
+  },
+  "8e017b3e-8a04-4764-b007-bc27ead1f3e1": {
+    "disposition": "skipped",
+    "reason": "The concurrent-order-edit protection claim is not present in the current Admin Components.md; nothing on disk asserts it."
+  },
+  "0edd4bd2-91df-4b2b-a750-2bfb8aa81609": {
+    "disposition": "skipped",
+    "reason": "The credential-guard \"comprehensive protection\" claim is not present in the current Security & Deployment Settings.md; guard hard-link semantics are only documented in the runbook, which does not overclaim."
+  },
+  "3f18af2e-c1b9-4f69-859f-a96a7978fba3": {
+    "disposition": "skipped",
+    "reason": "The \"test processes load both guards\" statement is absent from the current Security & Deployment Settings.md; guard wiring is documented in the runbook with the batch B/C qualified runner description."
+  },
+  "84012af1-838b-4cc0-a6fd-856401c1eb68": {
+    "disposition": "skipped",
+    "reason": "Current Marketplace System.md validation text already states the address is required whenever the basket contains any physical copy, including mixed baskets."
+  },
+  "bbe641b5-7c5a-4b16-bb84-7d6f75ee07af": {
+    "disposition": "skipped",
+    "reason": "Current Editor Persistence troubleshooting already explains that a failed duplication leaves no copy: resolve the error and retry on the unchanged original."
   }
 }
