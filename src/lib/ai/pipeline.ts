@@ -26,7 +26,7 @@ import {
   type ValidatePlanOptions,
 } from "./composer";
 import { normalizeContentPlan, parseContentPlan, parseContentRepair, type ContentPlan, type ContentRepair } from "./content-plan";
-import { condenseSectionToFrame, flowSectionOverHeight, interiorFlowPages, interiorFlowRepairTargets, interiorFlowSlotIds, interiorFlowWindow, paginatePlan, prepareAiBookLayout, type FlowWindow } from "./flow";
+import { completionPagination, condenseSectionToFrame, flowSectionOverHeight, interiorFlowPages, interiorFlowRepairTargets, interiorFlowSlotIds, interiorFlowWindow, paginatePlan, prepareAiBookLayout, type FlowCompletionFallback, type FlowWindow } from "./flow";
 import { applyPrintPalette, printSafetyIssues, selectPrintPalette } from "./print-palette";
 import { getOpenAIClient, getOpenAIModel } from "./client";
 import {
@@ -526,6 +526,12 @@ async function repairContent(
     // stage so it spends a repair with measured feedback rather than burning an
     // execution failure on identical state.
     if (lastSlotValid) return lastSlotValid;
+    // Invalid optional fullness revisions must not destroy an already usable
+    // manuscript. It still spends the bounded repair budget before fallback;
+    // content/QA repairs and genuinely incomplete drafts keep failing normally.
+    if (feedback.length > 0 && feedback.every((issue) => issue.code === "flow-underfull" || issue.code === "flow-overflow") &&
+        validatePlanAgainstSlots(base, set.slots, set.validateOptions).ok &&
+        completionPagination({ manifest: set.manifest, overrides: base.overrides })) return base;
     throw new Error(`The AI could not repair the rejected pages: ${lastError}`);
   }
   console.info(JSON.stringify({
@@ -582,7 +588,18 @@ async function runContentStage(job: ClaimedAiBookJob, state: PipelineState): Pro
 
   // Deterministic repack: every interior page fills to its last possible line
   // before the story continues on the next page.
-  const paginated = paginatePlan({ manifest: state.manifest, overrides: plan.overrides });
+  let paginated = paginatePlan({ manifest: state.manifest, overrides: plan.overrides });
+  let flowFallback: { strategy: FlowCompletionFallback["strategy"]; issues: PlanIssue[] } | null = null;
+  if (job.repairCount >= job.maxRepairs && paginated.issues.length > 0 &&
+      validatePlanAgainstSlots(plan, set.slots, set.validateOptions).ok) {
+    const fallback = completionPagination({ manifest: state.manifest, overrides: plan.overrides });
+    if (fallback) {
+      flowFallback = { strategy: fallback.strategy, issues: paginated.issues };
+      paginated = fallback.pagination;
+      console.info(JSON.stringify({ event: "ai-book-flow-fallback", jobId: job.id,
+        strategy: fallback.strategy, issues: flowFallback.issues.map((issue) => issue.code) }));
+    }
+  }
   const interior = new Set(paginated.interiorSlotIds);
   const paginatedPlan: ContentPlan = {
     ...plan,
@@ -597,6 +614,7 @@ async function runContentStage(job: ClaimedAiBookJob, state: PipelineState): Pro
   // attempts, so an old worker/output can be distinguished from current flow.
   const paginationOutput = {
     promptVersion: AUTONOMOUS_PROMPT_VERSION,
+    flowFallback,
     flowMetrics: paginated.pages.map((page, index) => ({
       pageLabel: page.pageLabel,
       usedHeight: page.usedHeight,

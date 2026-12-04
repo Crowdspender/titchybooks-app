@@ -231,6 +231,7 @@ interface StageOutput {
   pinnedTemplate?: unknown;
   flowIssues?: FlowIssueOut[];
   flowRepairTargets?: FlowRepairTarget[] | null;
+  flowFallback?: { strategy: 'allow-whitespace' | 'section-pages'; issues: FlowIssueOut[] } | null;
   qaReport?: { passed: boolean; checks: QaCheckOut[] };
   qaSampled?: boolean;
   coverArt?: { front?: string; back?: string; skipped?: { front?: string; back?: string } };
@@ -510,7 +511,7 @@ describe('autonomous AI book pipeline', () => {
     expect(await db.templateElement.findMany({ where: { templateId: template.id }, orderBy: { order: 'asc' } })).toEqual(sourceElements);
   });
 
-  it.each([true, false])('rejects heading-boundary gaps before composition (repair succeeds: %s)', async (repairSucceeds) => {
+  it.each([true, false])('repairs heading gaps before falling back to whitespace (repair succeeds: %s)', async (repairSucceeds) => {
     ai.recipeIndex = 1;
     const template = await createAiReadyTemplate(user.id, SEED_RECIPES[1]);
     const flowPages = interiorFlowPages(prepareAiBookLayout(recipePin(SEED_RECIPES[1], template.id)).manifest);
@@ -555,9 +556,18 @@ describe('autonomous AI book pipeline', () => {
         expect(repairedPage.slots.map((slot) => slot.box)).toEqual(originalPage.slots.map((slot) => slot.box));
       }
     } else {
-      expect(stored).toMatchObject({ status: 'FAILED', submissionId: null });
-      expect((stored.stageOutput as unknown as StageOutput).pinnedTemplate).toEqual(pinned);
-      expect(await db.submission.count({ where: { userId: user.id, aiGenerated: true } })).toBe(0);
+      expect(stored).toMatchObject({ status: 'COMPLETED', repairCount: 2, failureCount: 0 });
+      const completed = stored.stageOutput as unknown as StageOutput;
+      expect(completed.flowFallback).toMatchObject({ strategy: 'allow-whitespace', issues: [expect.objectContaining({ code: 'flow-underfull' })] });
+      expect(completed.flowIssues).toBeNull();
+      expect(completed.qaReport?.passed).toBe(true);
+      expect(completed.flowMetrics!.every((page) => !page.filled && page.usedHeight === 630)).toBe(true);
+      expect(parsePinnedTemplate(completed.pinnedTemplate)!.manifest.pages.map((page) => page.slots))
+        .toEqual(parsePinnedTemplate(pinned)!.manifest.pages.map((page) => page.slots));
+      for (const page of flowPages) {
+        expect(await composedOverride(stored.submissionId!, page.pageLabel, page.flow.id)).toBe(shortBody);
+        expect(await composedOverride(stored.submissionId!, page.pageLabel, page.heading!.id)).toBe(heading);
+      }
     }
   });
 
@@ -588,9 +598,43 @@ describe('autonomous AI book pipeline', () => {
       expect(parsePinnedTemplate(completed.pinnedTemplate)!.manifest.pages.map((page) => page.slots.map((slot) => slot.box)))
         .toEqual(parsePinnedTemplate(output.pinnedTemplate)!.manifest.pages.map((page) => page.slots.map((slot) => slot.box)));
     } else {
-      expect(stored).toMatchObject({ status: 'FAILED', submissionId: null });
-      expect(await db.submission.count({ where: { userId: user.id, aiGenerated: true } })).toBe(0);
+      expect(stored).toMatchObject({ status: 'COMPLETED', repairCount: 2, failureCount: 0 });
+      const completed = stored.stageOutput as unknown as StageOutput;
+      expect(completed.flowFallback?.strategy).toBe('allow-whitespace');
+      expect(completed.qaReport?.passed).toBe(true);
+      expect(await composedOverride(stored.submissionId!, 'PAGE_7', BODY_SLOT_IDS.at(-1)!)).toBe(SHORT_BODY);
     }
+  });
+
+  it('finishes the reported first-page gap with both premium covers after bounded repairs', async () => {
+    ai.recipeIndex = 1;
+    const template = await createAiReadyTemplate(user.id, SEED_RECIPES[1]);
+    ai.texts['guide-page2-body'] = GUIDE_BODY_TEXT.split('\n').slice(0, 15).join('\n');
+    const { jobId } = await enqueueAiBookJob(user.id, 'a guide with a shorter opening', template.id, {
+      coverFrontPrompt: 'A lantern in the rain', coverBackPrompt: 'A calm harbor at dawn',
+    });
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await makeDue(jobId);
+      await processAiBookJob((await claimAiBookJob())!);
+      if (attempt < 2) {
+        expect((await db.aiBookJob.findUniqueOrThrow({ where: { id: jobId } })).submissionId).toBeNull();
+        expect(ai.imageCalls).toBe(0);
+      }
+    }
+    const stored = await db.aiBookJob.findUniqueOrThrow({ where: { id: jobId } });
+    expect(stored).toMatchObject({ status: 'COMPLETED', repairCount: 2, failureCount: 0 });
+    const output = stored.stageOutput as unknown as StageOutput;
+    expect(output.flowFallback?.strategy).toBe('allow-whitespace');
+    expect(output.flowMetrics!.map((page) => page.filled)).toEqual([false, true, true, true, true, true]);
+    expect(output.coverArt?.front).toBeTruthy();
+    expect(output.coverArt?.back).toBeTruthy();
+    expect(ai.imageCalls).toBe(2);
+    expect(output.qaReport?.passed).toBe(true);
+    const book = await db.submission.findUniqueOrThrow({ where: { id: stored.submissionId! } });
+    expect(book.status).toBe('APPROVED');
+    expect(storage.objects.has(book.pdfS3Key!)).toBe(true);
+    expect(storage.objects.has(book.readingPdfS3Key!)).toBe(true);
+    expect(await composedOverride(book.id, 'PAGE_2', 'guide-page2-body')).toBe(ai.texts['guide-page2-body']);
   });
 
   it.each(['overflow', 'heading-gap', 'ending', 'mixed'] as const)('repairs distinct natural prose with measured section guidance (%s)', async (failure) => {
@@ -938,24 +982,28 @@ describe('autonomous AI book pipeline', () => {
     expect(ai.prompts.at(-1)).toContain(detail);
   });
 
-  it('bounds repeated malformed repairs without composing or losing accepted content', async () => {
+  it('preserves a usable manuscript when optional fullness repairs return malformed JSON', async () => {
     ai.shortFirst = true;
     const { jobId } = await enqueueAiBookJob(user.id, 'a broken repair provider', templateId);
     await processAiBookJob((await claimAiBookJob())!);
     const queued = await db.aiBookJob.findUniqueOrThrow({ where: { id: jobId } });
     const original = queued.stageOutput as unknown as StageOutput;
-    ai.responses = Array(6).fill('{"overrides":');
-    for (let attempt = 0; attempt < 3; attempt++) {
+    ai.responses = Array(4).fill('{"overrides":');
+    for (let attempt = 0; attempt < 2; attempt++) {
       await makeDue(jobId);
       await processAiBookJob((await claimAiBookJob())!);
     }
     const stored = await db.aiBookJob.findUniqueOrThrow({ where: { id: jobId } });
-    expect(stored).toMatchObject({ status: 'FAILED', failureCount: 3, repairCount: 1, submissionId: null });
-    expect(stored.errorMessage).toContain('Invalid JSON');
-    expect((stored.stageOutput as unknown as StageOutput).manuscriptPlan).toEqual(original.manuscriptPlan);
-    expect((stored.stageOutput as unknown as StageOutput).contentPlan).toEqual(original.contentPlan);
-    expect(ai.calls).toBe(8);
-    expect(await db.submission.count({ where: { userId: user.id, aiGenerated: true } })).toBe(0);
+    expect(stored).toMatchObject({ status: 'COMPLETED', failureCount: 0, repairCount: 2, errorMessage: null });
+    const completed = stored.stageOutput as unknown as StageOutput;
+    expect(completed.manuscriptPlan).toEqual(original.manuscriptPlan);
+    expect(completed.contentPlan!.overrides.length).toBe(original.contentPlan!.overrides.length);
+    expect(new Map(completed.contentPlan!.overrides.map((entry) => [entry.templateElementId, entry.text])))
+      .toEqual(new Map(original.contentPlan!.overrides.map((entry) => [entry.templateElementId, entry.text])));
+    expect(completed.flowFallback?.strategy).toBe('section-pages');
+    expect(completed.qaReport?.passed).toBe(true);
+    expect(ai.calls).toBe(6);
+    expect(await db.submission.count({ where: { userId: user.id, aiGenerated: true } })).toBe(1);
   });
 
   it('retries malformed initial plan JSON inside the content claim', async () => {
@@ -967,7 +1015,7 @@ describe('autonomous AI book pipeline', () => {
     expect(ai.calls).toBe(2);
   });
 
-  it('never composes a book when nonempty half-page sections remain underfull after repairs', async () => {
+  it('preserves half-page sections on separate pages after fullness repairs are exhausted', async () => {
     const halfPage = BODY_TEXT.slice(0, 280);
     for (const id of BODY_SLOT_IDS) ai.texts[id] = halfPage;
     const { jobId } = await enqueueAiBookJob(user.id, 'a short manuscript that refuses to grow', templateId);
@@ -976,12 +1024,63 @@ describe('autonomous AI book pipeline', () => {
       await processAiBookJob((await claimAiBookJob())!);
     }
     const stored = await db.aiBookJob.findUniqueOrThrow({ where: { id: jobId } });
-    expect(stored.status).toBe('FAILED');
-    expect(stored.submissionId).toBeNull();
+    expect(stored).toMatchObject({ status: 'COMPLETED', repairCount: 2, failureCount: 0 });
     const output = stored.stageOutput as unknown as StageOutput;
-    expect(output.flowIssues).toEqual([expect.objectContaining({ code: 'flow-underfull' })]);
+    expect(output.flowIssues).toBeNull();
+    expect(output.flowFallback?.strategy).toBe('section-pages');
+    expect(output.flowMetrics!.every((page) => !page.filled && page.bodyChars === halfPage.trim().length)).toBe(true);
     expect(output.manuscriptPlan?.overrides.filter((entry) => BODY_SLOT_IDS.includes(entry.templateElementId)).map((entry) => entry.text)).toEqual(BODY_SLOT_IDS.map(() => halfPage));
+    for (const page of FLOW_PAGES) expect(await composedOverride(stored.submissionId!, page.pageLabel, page.flow.id)).toBe(halfPage.trim());
+    expect(output.qaReport?.passed).toBe(true);
+    expect(await db.submission.count({ where: { userId: user.id, aiGenerated: true } })).toBe(1);
+  });
+
+  it.each(['', 'TODO: write the story here'])('does not use completion fallback for missing or placeholder content: %j', async (invalid) => {
+    for (const id of BODY_SLOT_IDS) ai.texts[id] = invalid;
+    const { jobId } = await enqueueAiBookJob(user.id, 'a book requiring real content', templateId);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await makeDue(jobId);
+      await processAiBookJob((await claimAiBookJob())!);
+    }
+    const stored = await db.aiBookJob.findUniqueOrThrow({ where: { id: jobId } });
+    expect(stored).toMatchObject({ status: 'FAILED', submissionId: null });
+    expect((stored.stageOutput as unknown as StageOutput).flowFallback).toBeUndefined();
+  });
+
+  it('keeps moderation mandatory for a whitespace-fallback book', async () => {
+    ai.texts[BODY_SLOT_IDS.at(-1)!] = SHORT_BODY;
+    ai.flagged = true;
+    const { jobId } = await enqueueAiBookJob(user.id, 'a book subject to moderation', templateId);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await makeDue(jobId);
+      await processAiBookJob((await claimAiBookJob())!);
+    }
+    const stored = await db.aiBookJob.findUniqueOrThrow({ where: { id: jobId } });
+    const output = stored.stageOutput as unknown as StageOutput;
+    expect(output.flowFallback?.strategy).toBe('allow-whitespace');
+    expect(stored).toMatchObject({ status: 'FAILED', stage: 'QA' });
+    expect(stored.errorMessage).toContain('Content was flagged by moderation');
+    expect((await db.submission.findUniqueOrThrow({ where: { id: stored.submissionId! } })).status).toBe('PENDING');
+  });
+
+  it('fences stale completion fallback out of composition', async () => {
+    for (const id of BODY_SLOT_IDS) ai.texts[id] = SHORT_BODY;
+    const { jobId } = await enqueueAiBookJob(user.id, 'a fallback with a reclaimed lease', templateId);
+    await processAiBookJob((await claimAiBookJob())!);
+    await db.aiBookJob.update({ where: { id: jobId }, data: { repairCount: 2, nextAttemptAt: new Date(0) } });
+    const stale = (await claimAiBookJob())!;
+    await db.aiBookJob.update({ where: { id: jobId }, data: { leaseExpiresAt: new Date(Date.now() - 1000) } });
+    const current = (await claimAiBookJob())!;
+    await processAiBookJob(stale);
     expect(await db.submission.count({ where: { userId: user.id, aiGenerated: true } })).toBe(0);
+    expect(await db.aiBookJob.findUniqueOrThrow({ where: { id: jobId } })).toMatchObject({
+      status: 'PROCESSING', submissionId: null, claimToken: current.claimToken,
+    });
+    await processAiBookJob(current);
+    const stored = await db.aiBookJob.findUniqueOrThrow({ where: { id: jobId } });
+    expect(stored.status).toBe('COMPLETED');
+    expect((stored.stageOutput as unknown as StageOutput).flowFallback?.strategy).toBe('section-pages');
+    expect(await db.submission.count({ where: { userId: user.id, aiGenerated: true } })).toBe(1);
   });
 
   it('condenses an overlong manuscript deterministically and completes the book', async () => {

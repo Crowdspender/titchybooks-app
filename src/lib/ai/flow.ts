@@ -563,6 +563,66 @@ function continuedHeading(heading: string, slot: AiTemplateSlot): string {
   return "Continued";
 }
 
+export interface FlowCompletionFallback {
+  strategy: "allow-whitespace" | "section-pages";
+  pagination: PaginationResult;
+}
+
+/**
+ * Last-resort layout after content repairs are exhausted. Fullness is cosmetic;
+ * missing pages and overflow are not. Preserve every word at the pinned font
+ * size, first in normal reading flow, then as one original section per page.
+ * The caller must still validate the complete plan and run artifact-bound QA.
+ */
+export function completionPagination(input: {
+  manifest: AiTemplateManifest;
+  overrides: Array<{ templateElementId: string; text: string }>;
+}): FlowCompletionFallback | null {
+  const paginated = paginatePlan(input);
+  if (paginated.issues.length === 0 || paginated.issues.some((issue) =>
+    issue.code !== "flow-underfull" && issue.code !== "flow-overflow")) return null;
+  const pages = interiorFlowPages(input.manifest);
+  if (pages.length !== PAGE_LABELS.length - 2) return null;
+  const fits = (text: string, slot: AiTemplateSlot, minChars: number) => {
+    if (text.trim().length < Math.max(1, minChars)) return false;
+    const metrics = measureTextBlock(text, slot.box.width, styleOf(slot));
+    return metrics.height <= slot.box.height && metrics.maxLineWidth <= slot.box.width;
+  };
+  const usable = (result: PaginatedPage[]) => result.every((page, index) =>
+    fits(page.flowText, pages[index].flow, pages[index].flow.minChars) &&
+    (!pages[index].heading || fits(page.headingText, pages[index].heading!, 1)));
+
+  // No overflow means normal pagination consumed the entire manuscript. Never
+  // waive overflow merely because the emitted (truncated) pages look full.
+  if (paginated.issues.every((issue) => issue.code === "flow-underfull") && usable(paginated.pages)) {
+    return { strategy: "allow-whitespace", pagination: { ...paginated, issues: [] } };
+  }
+
+  // Greedy packing of a short manuscript can empty later pages; inline headings
+  // can also create overflow even though each section fits its own frame. Keep
+  // the original page/heading pairing without padding, deletion, or shrinking.
+  const textOf = new Map(input.overrides.map((entry) => [entry.templateElementId, entry.text]));
+  const sections = pages.map((page): PaginatedPage => {
+    const flowText = (textOf.get(page.flow.id) ?? "").trim().replace(/\r\n?/g, "\n");
+    const headingText = page.heading ? (textOf.get(page.heading.id) ?? "").trim() : "";
+    const style = styleOf(page.flow);
+    const usedHeight = flowText ? measureTextBlock(flowText, page.flow.box.width, style).height : 0;
+    return {
+      pageLabel: page.pageLabel, flowText, headingText, usedHeight,
+      filled: Boolean(flowText) && usedHeight + style.fontSize * style.lineHeight > page.flow.box.height + HEIGHT_EPS,
+    };
+  });
+  if (!usable(sections)) return null;
+  const overrides = sections.flatMap((section, index) => [
+    { templateElementId: pages[index].flow.id, text: section.flowText },
+    ...(pages[index].heading ? [{ templateElementId: pages[index].heading!.id, text: section.headingText }] : []),
+  ]);
+  return {
+    strategy: "section-pages",
+    pagination: { ...paginated, overrides, pages: sections, issues: [] },
+  };
+}
+
 /**
  * Repack the plan's interior body text across the interior pages.
  * Deterministic: same manifest and overrides always yield the same pages.

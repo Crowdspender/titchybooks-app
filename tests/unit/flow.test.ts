@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { PAGE_LABELS, type PageLabel } from '@/lib/constants';
 import { measureTextBlock, type TextStyle } from '@/lib/pdf/text-layout';
 import {
+  completionPagination,
   condenseSectionToFrame,
   condenseTextToCharBudget,
   flowSectionOverHeight,
@@ -686,6 +687,74 @@ describe('paginatePlan (legacy Arial measurement)', () => {
     const first = paginatePlan({ manifest, overrides });
     const second = paginatePlan({ manifest, overrides });
     expect(second).toEqual(first);
+  });
+});
+
+describe('completion pagination after exhausted repairs', () => {
+  it('accepts the reported two-line heading gap without changing any text', () => {
+    const manifest = prepareAiBookLayout(recipePin(1)).manifest;
+    const sections = Array.from({ length: 6 }, (_, index) =>
+      Array.from({ length: index === 0 ? 15 : 17 }, (_, line) => `Safety step ${line + 1}: keep the lantern steady.`).join('\n'));
+    const titles = Array(6).fill('Every Hunstead offers a different reason to stay');
+    const overrides = bodies(manifest, sections).concat(headings(manifest, titles));
+    const original = JSON.stringify({ manifest, overrides });
+    const strict = paginatePlan({ manifest, overrides });
+    expect(strict.issues.map((issue) => issue.code)).toEqual(['flow-underfull']);
+    expect(strict.pages.map((page) => page.usedHeight)).toEqual([630, 714, 714, 714, 714, 714]);
+    const fallback = completionPagination({ manifest, overrides })!;
+    expect(fallback.strategy).toBe('allow-whitespace');
+    expect(fallback.pagination).toEqual({ ...strict, issues: [] });
+    expect(fallback.pagination.pages.map((page) => page.flowText)).toEqual(sections);
+    expect(fallback.pagination.pages.map((page) => page.headingText)).toEqual(titles);
+    expect(JSON.stringify({ manifest, overrides })).toBe(original);
+    expectNoOverflow(fallback.pagination, manifest);
+  });
+
+  it.each([false, true])('keeps six short sections on six pages without padding or shrinking (guided: %s)', (guided) => {
+    const manifest = { ...makeManifest({ guided, flowHeight: guided ? 500 : 180 }), fillAllInteriorPages: true as const };
+    const texts = INTERIOR.map((_, index) => fullPage(index));
+    const overrides = bodies(manifest, texts);
+    const before = JSON.stringify({ manifest, overrides });
+    const strict = paginatePlan({ manifest, overrides });
+    expect(strict.pages.at(-1)?.flowText).toBe('');
+    const fallback = completionPagination({ manifest, overrides })!;
+    expect(fallback.strategy).toBe('section-pages');
+    expect(fallback.pagination.pages.map((page) => page.flowText)).toEqual(texts);
+    expect(fallback.pagination.overrides).toEqual(overrides);
+    expect(fallback.pagination.pages.every((page) => !page.filled)).toBe(true);
+    expect(fallback.pagination.issues).toEqual([]);
+    expectNoOverflow(fallback.pagination, manifest);
+    expect(completionPagination({ manifest, overrides })).toEqual(fallback);
+    expect(JSON.stringify({ manifest, overrides })).toBe(before);
+  });
+
+  it('does not mistake emitted full pages for a complete manuscript when text remains', () => {
+    const manifest = makeManifest();
+    const overrides = bodies(manifest, INTERIOR.map(() => words(100)));
+    const strict = paginatePlan({ manifest, overrides });
+    expect(strict.pages.every((page) => page.filled)).toBe(true);
+    expect(strict.issues.map((issue) => issue.code)).toEqual(['flow-overflow']);
+    expect(completionPagination({ manifest, overrides })).toBeNull();
+  });
+
+  it.each(['', 'Too short.'])('rejects missing or insubstantial page content: %j', (ending) => {
+    const manifest = makeManifest();
+    const overrides = bodies(manifest, [...INTERIOR.slice(0, -1).map((_, index) => fullPage(index)), ending]);
+    expect(completionPagination({ manifest, overrides })).toBeNull();
+  });
+
+  it('does not waive heading overflow when laying out original sections', () => {
+    const manifest = makeManifest({ headings: true, flowHeight: 180 });
+    const overrides = bodies(manifest, INTERIOR.map((_, index) => fullPage(index)))
+      .concat(headings(manifest, INTERIOR.map(() => words(30))));
+    expect(completionPagination({ manifest, overrides })).toBeNull();
+  });
+
+  it('does not change already accepted full-page pagination', () => {
+    const manifest = makeManifest();
+    const overrides = bodies(manifest, INTERIOR.map((_, index) => fullPage(index)));
+    expect(paginatePlan({ manifest, overrides }).issues).toEqual([]);
+    expect(completionPagination({ manifest, overrides })).toBeNull();
   });
 });
 
