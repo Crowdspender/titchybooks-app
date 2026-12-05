@@ -3,6 +3,13 @@
 Date: November 17, 2026. Phase 0 only has been performed. The following sequence
 is recommended, not authorized or started.
 
+> **Addendum, December 4, 2026.** This document is preserved as the historical
+> record of what was proposed and approved in principle; it has not been
+> rewritten to describe the current tree. For what is true now, read
+> [CURRENT_STATE_ADDENDUM.md](CURRENT_STATE_ADDENDUM.md). For the outstanding
+> owner decisions, read
+> [../launch-decision-briefs.md](../launch-decision-briefs.md).
+
 ## 1. Delivery strategy and estimated complexity
 
 Preserve the existing application and implement the brief's six stages behind

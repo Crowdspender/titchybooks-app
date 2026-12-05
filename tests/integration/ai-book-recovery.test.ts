@@ -1,4 +1,12 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+// Route handlers are invoked directly here, outside a Next.js request scope, so
+// the real `after()` throws and would turn an accepted response into a 500.
+// Every other next/server export stays real; the wakeQueue/after wiring itself
+// is covered by the dedicated queue unit suites.
+vi.mock('next/server', async importOriginal => ({
+  ...await importOriginal<typeof import('next/server')>(),
+  after: () => {},
+}));
 import type { Prisma } from '@prisma/client';
 import { Readable } from 'node:stream';
 import { PDFDocument } from 'pdf-lib';

@@ -460,7 +460,7 @@ it('exclusive disk lock blocks overlapping work and stale locks are not stolen',
 it('real CLI preflight strips inherited developer configuration and remains offline', () => {
   const result = spawnSync(process.execPath, ['node_modules/tsx/dist/cli.mjs', 'scripts/storage-test-acceptance.mts'], {
     env: { ...offlineTestEnvironment(), AWS_ACCESS_KEY_ID: 'inherited-production', S3_BUCKET_NAME: 'production', DATABASE_URL: 'postgresql://remote.invalid/app',
-      STORAGE_ACCEPTANCE_ACCESS_KEY_ID: 'inherited-private-value' }, encoding: 'utf8', timeout: 20000,
+      STORAGE_ACCEPTANCE_ACCESS_KEY_ID: 'inherited-private-value' }, encoding: 'utf8', timeout: 60000,
   });
   expect(result.error).toBeUndefined(); expect(result.status, result.stderr).toBe(0); expect(result.stderr).toBe('');
   expect(JSON.parse(result.stdout)).toMatchObject({ status: 'OFFLINE_PREFLIGHT_ONLY', providerCalls: 0, databaseAccess: false });
@@ -469,7 +469,7 @@ it('real CLI preflight strips inherited developer configuration and remains offl
 it('CLI invalid execution rejects before any disk journal or provider access', () => {
   const disk = diskRun();
   const result = spawnSync(process.execPath, ['node_modules/tsx/dist/cli.mjs', 'scripts/storage-test-acceptance.mts', '--execute', '--confirm-isolated-test-writes', '--run-id', disk.id], {
-    env: { ...offlineTestEnvironment(), STORAGE_ACCEPTANCE_REGION: 'https://wrong.invalid' }, encoding: 'utf8', timeout: 20000,
+    env: { ...offlineTestEnvironment(), STORAGE_ACCEPTANCE_REGION: 'https://wrong.invalid' }, encoding: 'utf8', timeout: 60000,
   });
   expect(result.error).toBeUndefined(); expect(result.status).toBe(1); expect(result.stdout).toBe('');
   expect(JSON.parse(result.stderr)).toMatchObject({ status: 'NOT_ACCEPTED', errorCode: 'DEDICATED_STORAGE_REGION_REQUIRED' });

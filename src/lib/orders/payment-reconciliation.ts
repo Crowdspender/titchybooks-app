@@ -10,6 +10,7 @@ import { projectPayment, type CanonicalPaymentProof } from './payment-state';
 import { PaymentReviewRequired } from './payment-attempts';
 import { isLegacyPrintOrder } from './origin';
 import { requirePublicationAdmin } from '@/lib/marketplace/publications';
+import { marketplaceDiagnostic } from '@/lib/marketplace/diagnostics';
 
 const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -126,7 +127,40 @@ function eventReasons(event: PaymentEvent, proofs: CanonicalPaymentProof[], cont
  * review or competing reconciliation changed the order revision in the meantime.
  * All known earlier attempts participate, not only Order.stripeSessionId.
  */
+/**
+ * Canonical reconciliation, correlated end to end.
+ *
+ * This wrapper observes; it never changes the outcome. Every failure is
+ * rethrown unchanged so a caller still sees the original error, and the
+ * recovery text repeats the invariant that a failed reconciliation is never
+ * cleared by issuing a replacement session.
+ */
 export async function reconcileOrderPayment(orderId: string, auditEventId?: string, client = prisma) {
+  try {
+    const published = await reconcileOrderPaymentAttempts(orderId, auditEventId, client);
+    if (published.hold) {
+      marketplaceDiagnostic({
+        event: 'payment-reconciliation-review-required',
+        severity: 'warn',
+        responder: 'commerce-oncall',
+        recovery: 'Read the retained review reasons on the admin payment view and establish canonical provider truth. Never create a replacement Checkout session to clear a hold.',
+        context: { orderId, state: published.state, hold: published.hold, settled: published.settled },
+      });
+    }
+    return published;
+  } catch (error) {
+    marketplaceDiagnostic({
+      event: 'payment-reconciliation-failed',
+      severity: 'error',
+      responder: 'commerce-oncall',
+      recovery: 'Re-read canonical provider state and reconcile again. Never create a replacement Checkout session to clear a failed reconciliation; the durable event and its failure evidence are retained.',
+      context: { orderId, auditEventId: auditEventId ?? null, failure: error },
+    });
+    throw error;
+  }
+}
+
+async function reconcileOrderPaymentAttempts(orderId: string, auditEventId?: string, client = prisma) {
   for (let retry = 0; retry < 4; retry++) {
     try {
       const context = await retrieveStripeAccountContext();

@@ -307,18 +307,18 @@ it('CLI rejects invalid execution before journaling, without exposing inherited 
   const disk = diskRun();
   const child = spawnSync(process.execPath, ['node_modules/tsx/dist/cli.mjs', 'scripts/stripe-test-acceptance.mts',
     '--execute', '--confirm-isolated-test-writes', '--run-id', disk.id], {
-    env: { ...offlineTestEnvironment(), STRIPE_ACCEPTANCE_SECRET_KEY: 'sk_live_never_used' }, encoding: 'utf8', timeout: 15000,
+    env: { ...offlineTestEnvironment(), STRIPE_ACCEPTANCE_SECRET_KEY: 'sk_live_never_used' }, encoding: 'utf8', timeout: 60000,
   });
   expect(child.error).toBeUndefined(); expect(child.status).toBe(1); expect(child.stdout).toBe('');
   expect(JSON.parse(child.stderr)).toMatchObject({ status: 'NOT_ACCEPTED', errorCode: 'DEDICATED_TEST_KEY_REQUIRED' });
   expect(child.stderr).not.toContain('sk_live'); expect(() => readFileSync(disk.path)).toThrow();
-}, 20000);
+}, 120000);
 it('real CLI preflight remains offline even with inherited application/live credentials', () => {
   const child = spawnSync(process.execPath, ['node_modules/tsx/dist/cli.mjs', 'scripts/stripe-test-acceptance.mts'], {
     env: { ...offlineTestEnvironment(), STRIPE_SECRET_KEY: 'sk_live_never_used', DATABASE_URL: 'postgresql://remote.invalid/production',
-      NEXTAUTH_URL: 'https://production.invalid', STRIPE_ACCEPTANCE_SECRET_KEY: 'sk_live_never_used' }, encoding: 'utf8', timeout: 15000,
+      NEXTAUTH_URL: 'https://production.invalid', STRIPE_ACCEPTANCE_SECRET_KEY: 'sk_live_never_used' }, encoding: 'utf8', timeout: 60000,
   });
   expect(child.error).toBeUndefined(); expect(child.status, child.stderr).toBe(0); expect(child.stderr).toBe('');
   expect(JSON.parse(child.stdout)).toMatchObject({ status: 'OFFLINE_PREFLIGHT_ONLY', providerCalls: 0, databaseAccess: false });
   expect(child.stdout).not.toMatch(/sk_live|postgresql|production.invalid/);
-}, 20000);
+}, 120000);

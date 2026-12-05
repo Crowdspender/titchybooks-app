@@ -5,6 +5,7 @@ import { SubmissionError } from '@/lib/editor/submission-store';
 import { retrieveStripeAccountContext } from '@/lib/stripe';
 import { recordAdminReconciliation } from '@/lib/orders/payment-reconciliation';
 import { requirePublicationAdmin } from './publications';
+import { marketplaceDiagnostic } from './diagnostics';
 import { externalRefundSchema, lockOrderFinances, recordExternalMarketplaceRefund, refundInclude, resolveMarketplaceRefund } from './refunds';
 import { createMarketplaceProviderRefund, discoverMarketplaceProviderRefund, marketplaceRefundProviderRequest,
   RefundProviderIdentityReview, type RefundProviderReceipt } from './refund-provider';
@@ -85,11 +86,19 @@ export async function issueMarketplaceRefund(refundId: string, operatorId: strin
   } catch (error) {
     // Store only classified outcomes, never provider payloads or error messages.
     // A receipt may already have committed even if the response was lost.
+    const outcome = error instanceof RefundProviderIdentityReview ? 'PROVIDER_IDENTITY_REVIEW'
+      : Date.now() - dispatch.createdAt.getTime() >= REFUND_RECOVERY_WINDOW_MS ? 'RECOVERY_WINDOW_EXPIRED' : 'PROVIDER_OUTCOME_UNKNOWN';
     await client.$transaction(async tx => {
       await lockedRefund(tx, refundId, operatorId);
       if (!await tx.refundReceipt.findUnique({ where: { dispatchId: dispatch.id } })) await tx.refundDispatchObservation.create({ data: {
-        dispatchId: dispatch.id, operatorId, outcome: error instanceof RefundProviderIdentityReview ? 'PROVIDER_IDENTITY_REVIEW'
-          : Date.now() - dispatch.createdAt.getTime() >= REFUND_RECOVERY_WINDOW_MS ? 'RECOVERY_WINDOW_EXPIRED' : 'PROVIDER_OUTCOME_UNKNOWN' } });
+        dispatchId: dispatch.id, operatorId, outcome } });
+    });
+    marketplaceDiagnostic({
+      event: 'marketplace-refund-dispatch-unresolved',
+      severity: 'warn',
+      responder: 'finance-review',
+      recovery: 'Reconcile the original refund request from canonical provider state. An unknown provider outcome keeps the reservation by design; never issue a second refund to clear it.',
+      context: { refundId, dispatchId: dispatch.id, outcome, failure: error },
     });
     throw error;
   }

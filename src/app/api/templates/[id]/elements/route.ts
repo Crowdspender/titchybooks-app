@@ -1,7 +1,7 @@
 ﻿import { NextResponse } from "next/server";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
-import { SubmissionStatus } from "@/lib/constants";
+import { SubmissionStatus, PRIVATE_RESPONSE_HEADERS } from "@/lib/constants";
 import type { EditorElement } from "@/lib/editor/schema";
 
 export const dynamic = "force-dynamic";
@@ -68,7 +68,7 @@ export async function GET(
 ) {
   const session = await auth();
   if (!session?.user?.id) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers: PRIVATE_RESPONSE_HEADERS });
   }
 
   const { id } = await params;
@@ -84,7 +84,7 @@ export async function GET(
   });
 
   if (!template || !template.isTemplate) {
-    return NextResponse.json({ error: "Template not found" }, { status: 404 });
+    return NextResponse.json({ error: "Template not found" }, { status: 404, headers: PRIVATE_RESPONSE_HEADERS });
   }
 
   const isAdmin = session.user.role === "ADMIN";
@@ -104,7 +104,7 @@ export async function GET(
   }
 
   if (!isAuthorized) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    return NextResponse.json({ error: "Forbidden" }, { status: 403, headers: PRIVATE_RESPONSE_HEADERS });
   }
 
   const rows = await prisma.templateElement.findMany({
@@ -165,7 +165,7 @@ export async function GET(
       templateVersion: template.version,
       templateElements: fallbackRows,
       templateAssets: fallbackAssets,
-    });
+    }, { headers: PRIVATE_RESPONSE_HEADERS });
   }
 
   const assetIds = extractAssetIds(rows.map((r) => r.elementJson));
@@ -176,5 +176,5 @@ export async function GET(
     templateVersion: template.version,
     templateElements: rows,
     templateAssets,
-  });
+  }, { headers: PRIVATE_RESPONSE_HEADERS });
 }

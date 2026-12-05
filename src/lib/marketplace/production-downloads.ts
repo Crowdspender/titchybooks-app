@@ -4,6 +4,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { auth } from '@/auth';
 import { prisma } from '@/lib/prisma';
+import { marketplaceDiagnostic } from './diagnostics';
 import { clientIp, consumeRateLimit } from '@/lib/rate-limit';
 import { digest } from '@/lib/pricing/offer';
 import { SubmissionError } from '@/lib/editor/submission-store';
@@ -119,12 +120,35 @@ export async function productionPdfResponse(request: Request, jobId: string, ite
       'Content-Length': String(transfer.size), 'Content-Disposition': 'attachment; filename="titchybook-production-print.pdf"' } });
   } catch (cause) {
     const error = failure(cause);
+    // A deliberately closed gate or a rejected request is an expected state, not
+    // an incident; only an unclassified failure raises a responder.
+    const expected = cause instanceof PdfTransferError || cause instanceof SubmissionError ||
+      cause instanceof MarketplaceAdminRequired || cause instanceof MarketplaceUnavailable || cause instanceof z.ZodError;
+    if (!expected) {
+      marketplaceDiagnostic({
+        event: 'production-download-unavailable',
+        severity: 'error',
+        correlationId: auditId,
+        responder: 'storage-oncall',
+        recovery: 'Verify the retained production artifact bytes and version id. A read failure is not proof the sold file is unavailable.',
+        context: { jobId, itemId, authority, status: error.status, failure: cause },
+      });
+    }
     if (auditAllowed) {
       try {
         auditId ??= (await prisma.productionDownloadRequest.create({ data: { ...auditData(), jobId: null, itemId: null, artifactId: null } })).id;
         await observe(request.signal.aborted ? 'CANCELED' : error.status === 429 ? 'RATE_LIMITED'
           : error.status < 500 && !transportAuthorized ? 'DENIED' : 'FAILED');
-      } catch { console.error(JSON.stringify({ event: 'production-download-audit-unavailable', requestId: auditId })); }
+      } catch (auditError) {
+        marketplaceDiagnostic({
+          event: 'production-download-audit-unavailable',
+          severity: 'error',
+          correlationId: auditId,
+          responder: 'storage-oncall',
+          recovery: 'The durable production download audit row could not be written. Never treat a missing audit row as a completed transfer.',
+          context: { jobId, itemId, authority, failure: auditError },
+        });
+      }
     }
     const response = pdfErrorResponse(request, error.status, error.message);
     for (const [key, value] of Object.entries(headers)) response.headers.set(key, value);

@@ -9,6 +9,9 @@ const inheritedNames = [
   'CI', 'TERM', 'COLORTERM', 'FORCE_COLOR', 'NO_COLOR', 'NODE_ENV',
   // Playwright must find browsers installed outside the default cache (CI).
   'PLAYWRIGHT_BROWSERS_PATH',
+  // Explicit disposable restore-target designation, never a credential. The
+  // restore orchestrator refuses to infer a target from a shared default port.
+  'RESTORE_CONTAINER', 'RESTORE_MAJOR',
 ];
 // Runners execute from the workspace root, including Playwright's CJS loader.
 const networkGuard = pathToFileURL(resolve('scripts/test-network-guard.mjs'));

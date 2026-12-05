@@ -266,3 +266,34 @@ it('stops restored-refund streaming when a new canonical refund appears mid-tran
   await expect(reader.read()).rejects.toThrow('PDF transfer failed'); expect(source.destroyed).toBe(true);
   expect(outcomes()).toEqual(['STREAM_STARTED', 'FAILED']);
 });
+// M11: an injected safe storage failure must name a responder and document the
+// recovery, and the emitted record must not reproduce the failing message.
+const emittedRecords = () => vi.mocked(console.error).mock.calls.map(([line]) => JSON.parse(String(line)));
+it('names a responder and the AI-outage recovery when retained storage is unreachable', async () => {
+  const canary = 'do-not-retain@example.invalid';
+  mocks.head.mockRejectedValue(Object.assign(new Error(`storage rejected ${canary}`), { name: 'StorageUnavailable' }));
+  const result = await response();
+  expect(result.status).toBe(503);
+  // The durable audit row is the correlation anchor, and it reaches the caller.
+  expect(result.headers.get('x-correlation-id')).toBe('download-request');
+  const records = emittedRecords();
+  expect(records.map(record => record.event)).toEqual(['purchased-download-unavailable']);
+  const [failure] = records;
+  expect(failure).toMatchObject({ severity: 'error', responder: 'storage-oncall', correlationId: 'download-request',
+    context: { entitlementId: 'purchased-moon', status: 503, failure: { errorName: 'StorageUnavailable' } } });
+  // An AI generation outage must not be read as an unsellable stored edition.
+  expect(failure.recovery).toContain('AI generation outage does not make an already-qualified stored PDF unsellable');
+  expect(JSON.stringify(records)).not.toContain(canary);
+  expect(outcomes()).toEqual(['FAILED']);
+});
+it('reports an unwritable download audit as an incident, never as a completed transfer', async () => {
+  mocks.head.mockRejectedValue(new Error('synthetic storage fault'));
+  mocks.event.mockRejectedValue(new Error('synthetic audit fault'));
+  const result = await response();
+  expect(result.status).toBe(503);
+  const records = emittedRecords();
+  const audit = records.find(record => record.event === 'purchased-download-audit-unavailable');
+  expect(audit).toMatchObject({ severity: 'error', responder: 'storage-oncall', correlationId: 'download-request' });
+  expect(audit.recovery).toContain('never treat a missing audit row as a completed transfer');
+  expect(records.some(record => record.event === 'purchased-download-unavailable')).toBe(true);
+});

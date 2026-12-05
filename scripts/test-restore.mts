@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { PrismaClient, type Prisma, type Order, type OrderItem, type PaymentAttempt, type RefundAllocation, type CommissionEntry } from '@prisma/client';
@@ -40,11 +40,63 @@ export function restoreTarget(raw: string) {
   assert.ok(['127.0.0.1', 'localhost'].includes(url.hostname), 'Restore requires IPv4 loopback');
   assert.ok([...url.searchParams].every(([key, value]) => key === 'schema' && value === 'public'),
     'Restore URL permits only schema=public');
-  const container = url.port === '55432' ? 'titchybook-sprint-test'
-    : url.port === '55433' ? 'titchybook-b1-pg17' : null;
-  assert.ok(container, 'Restore requires the explicitly designated local PG16/17 container port');
+  // The target must be designated explicitly for this invocation; it is never
+  // inferred from a shared default port, so any runner can supply its own owned
+  // container. Loopback, a single 127.0.0.1 binding and the declared major version
+  // are re-verified against the running container and server before any write.
+  const container = process.env.RESTORE_CONTAINER ?? '';
+  assert.match(container, /^[a-z0-9][a-z0-9_.-]{0,62}$/,
+    'Restore requires an explicitly designated owned container name');
+  const major = Number(process.env.RESTORE_MAJOR);
+  assert.ok(major === 16 || major === 17,
+    'Restore requires an explicitly designated PostgreSQL 16 or 17 target');
+  assert.ok(url.port && url.port !== '5432', 'Restore refuses the default shared PostgreSQL port');
   assert.ok(url.username && url.password, 'Explicit local test credentials required');
-  return { url, container, base: url.pathname.slice(1), major: url.port === '55432' ? 16 : 17 };
+  return { url, container, base: url.pathname.slice(1), major };
+}
+// The committed acceptance races are the reason this rehearsal exists, and a zero
+// exit code alone cannot prove they ran: a renamed title, a changed name filter or
+// a runIf guard that no longer matches would silently skip them and still exit 0.
+// Every lane therefore reports which critical cases executed, which were skipped,
+// and fails closed when a required case did not actually run.
+const sourceCriticalCases = [
+  'scratch-only committed acceptance races and retained sold editions',
+  'scratch-only committed acceptance production recovery replacement and physical release',
+];
+const restoredCriticalCases = [
+  'scratch-only restored production recovery replacement and physical release guards',
+];
+export function summarizeCriticalCases(report: unknown, required: readonly string[]) {
+  if (typeof report !== 'object' || report === null) throw new Error('Restore report must be a JSON object');
+  const { testResults, numTotalTests, numPassedTests, numFailedTests, numPendingTests } = report as Record<string, unknown>;
+  if (!Array.isArray(testResults)) throw new Error('Restore report omits testResults');
+  for (const count of [numTotalTests, numPassedTests, numFailedTests, numPendingTests]) {
+    if (typeof count !== 'number') throw new Error('Restore report omits run counts');
+  }
+  const assertions = testResults.flatMap(entry => {
+    const list = (entry as { assertionResults?: unknown }).assertionResults;
+    if (!Array.isArray(list)) throw new Error('Restore report omits assertionResults');
+    return list.map(assertion => {
+      const { fullName, title, status } = assertion as Record<string, unknown>;
+      if (typeof fullName !== 'string' || typeof status !== 'string') throw new Error('Restore report assertion is malformed');
+      return { name: fullName, title: typeof title === 'string' ? title : fullName, status };
+    });
+  });
+  const executed: string[] = []; const skipped: string[] = []; const failed: string[] = [];
+  const critical = assertions.filter(assertion => assertion.title.startsWith('scratch-only'));
+  for (const { name, status } of critical) {
+    if (status === 'passed') executed.push(name);
+    else if (status === 'failed') failed.push(name);
+    else if (['skipped', 'pending', 'todo'].includes(status)) skipped.push(name);
+    else throw new Error(`Unrecognized critical case status: ${status}`);
+  }
+  const notExecuted = required.filter(title => !executed.some(name => name.includes(title)));
+  if (failed.length) throw new Error(`Critical restore cases failed: ${failed.join('; ')}`);
+  if (notExecuted.length) throw new Error(`Critical restore cases did not execute: ${notExecuted.join('; ')}`);
+  return { run: { total: numTotalTests as number, passed: numPassedTests as number,
+    failed: numFailedTests as number, pending: numPendingTests as number },
+    counts: { total: critical.length, executed: executed.length, skipped: skipped.length, failed: failed.length },
+    executed, skipped, failed, required: [...required] };
 }
 function digest(value: string | Buffer) { return createHash('sha256').update(value).digest('hex'); }
 function identifier(value: string) { return `"${value.replaceAll('"', '""')}"`; }
@@ -267,6 +319,9 @@ async function pricingFixture(db: PrismaClient) {
     });
   }
   const activation = (versionId: string) => ({ versionId, expectedRevision: 2, reason,
+    // The strict activation input requires the reviewed formats; omitting them
+    // rejects before any transaction opens and would silently skip the race.
+    formats: ['DIGITAL', 'PHYSICAL'] as const,
     destinations: [{ billingCountry: 'GB', shippingCountry: 'GB', postcode: 'SW1A 1AA' }],
     acknowledgeWarnings: true, acknowledgeManualQuotes: true, hardLimitOverrideReason: null });
   function rendezvous() {
@@ -305,7 +360,7 @@ async function pricingFixture(db: PrismaClient) {
       } } as unknown as PrismaClient;
       return activatePricingVersion(admin.id, candidate.profile.id, activation(candidate.version.id), coordinated);
     }));
-    assert.equal(connections.size, 2, 'Race must use two actual PostgreSQL connections');
+    assert.equal(connections.size, 2, `Race must use two actual PostgreSQL connections; observed ${connections.size} with outcomes ${JSON.stringify(results.map(result => result.status === 'rejected' ? String(result.reason) : 'fulfilled'))}`);
     const winner = oneWinner(results, /one Standard profile and nonoverlapping/);
     const ids = candidates.map(c => c.profile.id);
     assert.equal(await db.pricingProfile.count({ where: { id: { in: ids }, activeVersionId: { not: null } } }), 1);
@@ -369,6 +424,8 @@ export async function rehearse() {
   const startedAt = new Date().toISOString();
   let report: Record<string, unknown> | undefined;
   mkdirSync(output, { recursive: true });
+  const jsonReport = (name: string) => resolve(output, name);
+  const jsonArgument = (name: string) => `--outputFile.json=${jsonReport(name).replaceAll('\\', '/')}`;
   // Supersede prior evidence before any scratch work. A failed/incomplete run
   // cannot leave the previous run's passing JSON presented as current evidence.
   writeFileSync(resolve(output, 'evidence.json'), JSON.stringify({ status: 'INCOMPLETE', startedAt,
@@ -392,6 +449,16 @@ export async function rehearse() {
     });
     assert.equal(migration.error, undefined, 'Scratch migration unavailable');
     assert.equal(migration.status, 0, 'Scratch migrations failed');
+    // Schema drift must fail this lane, not only the shared migration gate: the
+    // restored catalog is compared against the migrated scratch database, so a
+    // drifted scratch schema would otherwise qualify a schema nobody deploys.
+    const drift = spawnSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'diff', '--from-url',
+      scratchUrl(names.source), '--to-schema-datamodel', 'prisma/schema.prisma', '--exit-code'], {
+      env: { ...env, DATABASE_URL: scratchUrl(names.source), TEST_DATABASE_URL: scratchUrl(names.source) },
+      encoding: 'utf8', timeout: 180000,
+    });
+    assert.equal(drift.error, undefined, 'Scratch schema drift check unavailable');
+    assert.equal(drift.status, 0, 'Scratch schema drifted from prisma/schema.prisma');
     source = client(scratchUrl(names.source)); restored = client(scratchUrl(names.restored));
     const seed = await fixture(source);
     // A single-use acknowledgment confines the staged acceptance bypass to this
@@ -400,13 +467,16 @@ export async function rehearse() {
       "databaseName" TEXT PRIMARY KEY, "state" TEXT NOT NULL, "evidence" JSONB)`);
     await source.$executeRaw`INSERT INTO "_RestoreAcceptanceOwner" ("databaseName", "state") VALUES (${names.source}, 'READY')`;
     const acceptance = spawnSync(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', '--config',
-      'vitest.integration.config.mts', 'tests/integration/marketplace-quotes.test.ts', '-t', 'scratch-only committed acceptance'], {
+      'vitest.integration.config.mts', 'tests/integration/marketplace-quotes.test.ts', '-t', 'scratch-only committed acceptance',
+      '--reporter=default', '--reporter=json', jsonArgument('acceptance-races.json')], {
       env: { ...env, DATABASE_URL: scratchUrl(names.source), TEST_DATABASE_URL: scratchUrl(names.source) },
       encoding: 'utf8', timeout: 300000,
     });
     writeFileSync(resolve(output, 'acceptance-races.log'), `${acceptance.stdout ?? ''}\n${acceptance.stderr ?? ''}`);
     assert.equal(acceptance.error, undefined, 'Scratch acceptance runner unavailable or timed out');
     assert.equal(acceptance.status, 0, 'Scratch acceptance races failed; inspect acceptance-races.log');
+    const acceptanceCases = summarizeCriticalCases(
+      JSON.parse(readFileSync(jsonReport('acceptance-races.json'), 'utf8')), sourceCriticalCases);
     const [accepted] = await source.$queryRaw<Array<{ state: string; evidence: {
       orderIds: string[]; connectionCounts: number[]; buyerId: string; replayOrderId: string;
       replayRequest: { quoteId: string; requestKey: string; acceptTerms: true; licenseVersion: string };
@@ -528,13 +598,16 @@ export async function rehearse() {
     writeFileSync(resolve(output, 'catalog-differences.json'), JSON.stringify(differences, null, 2) + '\n');
     assert.deepEqual(restoredSnapshot, expected, 'Full restored rows/catalog differ from source');
     const restoredProduction = spawnSync(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', '--config',
-      'vitest.integration.config.mts', 'tests/integration/marketplace-quotes.test.ts', '-t', 'scratch-only restored production'], {
+      'vitest.integration.config.mts', 'tests/integration/marketplace-quotes.test.ts', '-t', 'scratch-only restored production',
+      '--reporter=default', '--reporter=json', jsonArgument('restored-production.json')], {
       env: { ...env, DATABASE_URL: scratchUrl(names.restored), TEST_DATABASE_URL: scratchUrl(names.restored) },
       encoding: 'utf8', timeout: 60000,
     });
     writeFileSync(resolve(output, 'restored-production.log'), `${restoredProduction.stdout ?? ''}\n${restoredProduction.stderr ?? ''}`);
     assert.equal(restoredProduction.error, undefined, 'Restored production qualification unavailable');
     assert.equal(restoredProduction.status, 0, 'Restored recovery/replacement/release qualification failed; inspect restored-production.log');
+    const restoredCases = summarizeCriticalCases(
+      JSON.parse(readFileSync(jsonReport('restored-production.json'), 'utf8')), restoredCriticalCases);
     assert.deepEqual(await snapshot(restored), expected, 'Restored production probes must leave all evidence unchanged');
     // Exercise restored guards, not just their catalog presence.
     // LIKE copies the actual restored CHECK definitions into temporary probe
@@ -1221,6 +1294,7 @@ export async function rehearse() {
     report = { status: 'PASSED', startedAt,
       scope: 'Disposable local synthetic logical restore and in-memory retained-object recovery; not provider acceptance',
       postgresMajor: target.major, clientMajor: target.major, dumpBytes: dump.length, dumpSha256: digest(dump),
+      criticalCases: { source: acceptanceCases, restored: restoredCases },
       catalogNormalization: 'Only observed associative AND grouping: exact 1..99999999 in two financial CHECKs, trimmed text 1..100 in three pricing/rights CHECKs, OrderItem quantity 1..10000, and RefundAllocation/DisputeLossAllocation canceledQuantity 0..10000; all operators/constants/digital OR rules retained',
       stagedAcceptance: { ...accepted.evidence, databaseBarrierRemovedOnlyInOwnedScratch: true,
         releaseFlagsUnchanged: true, providerCalls: 0 },

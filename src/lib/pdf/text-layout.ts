@@ -11,7 +11,7 @@
  * glyphs.
  */
 
-import { layoutDesignText, designTextCapacity } from '@/lib/editor/design-text-layout';
+import { measureDesignText, designTextCapacity } from '@/lib/editor/design-text-layout';
 import type { DesignText } from '@/lib/editor/design-fonts';
 
 export interface TextStyle {
@@ -101,7 +101,7 @@ export interface TextBlockMetrics {
 /** Measure a wrapped text block as it would be rendered into a box. */
 export function measureTextBlock(text: string, maxWidth: number, style: TextStyle): TextBlockMetrics {
   if (style.typographyVersion) {
-    const result = layoutDesignText(designMetricElement(text, maxWidth, 100000, style));
+    const result = measureDesignText(designMetricElement(text, maxWidth, 100000, style));
     return { lines: result.lines.map(line => line.text), lineCount: result.lines.length, height: result.height, maxLineWidth: result.maxLineWidth };
   }
   const lines = wrapTextLines(text, maxWidth, style);

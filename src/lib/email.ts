@@ -1,6 +1,7 @@
 import { Resend } from "resend";
 
 import { contactTopicLabel, SUPPORT_EMAIL, type ContactTopic } from "./contact";
+import { marketplaceDiagnostic } from "./marketplace/diagnostics";
 
 // Initialize Resend with API key from environment
 const resend = process.env.RESEND_API_KEY
@@ -8,6 +9,24 @@ const resend = process.env.RESEND_API_KEY
   : null;
 
 const EMAIL_FROM = process.env.EMAIL_FROM || "onboarding@resend.dev";
+
+/**
+ * Notification outcomes are correlated and redacted like every other
+ * operational signal. The recipient is never passed: the diagnostic records
+ * which notification failed, not whom it was for.
+ */
+function notificationDiagnostic(
+  event: string,
+  severity: "info" | "warn" | "error",
+  kind: string,
+  failure?: unknown,
+) {
+  marketplaceDiagnostic({
+    event,
+    severity,
+    context: { kind, ...(failure === undefined ? {} : { failure }) },
+  });
+}
 
 // Log initialization status
 if (resend) {
@@ -35,9 +54,7 @@ export async function sendPasswordResetEmail({
   resetUrl,
 }: SendPasswordResetEmailParams): Promise<boolean> {
   if (!resend) {
-    console.warn(
-      "⚠️ RESEND_API_KEY not configured. Password reset email not sent."
-    );
+    notificationDiagnostic("notification-email-unavailable", "warn", "password-reset");
     return false;
   }
 
@@ -81,10 +98,10 @@ export async function sendPasswordResetEmail({
     });
 
     if (error) return false;
-    console.info("password-reset-email-sent");
+    notificationDiagnostic("notification-email-sent", "info", "password-reset");
     return true;
-  } catch {
-    console.warn("password-reset-email-unavailable");
+  } catch (failure) {
+    notificationDiagnostic("notification-email-failed", "warn", "password-reset", failure);
     return false;
   }
 }
@@ -98,9 +115,7 @@ export async function sendWelcomeEmail({
   name,
 }: SendWelcomeEmailParams): Promise<boolean> {
   if (!resend) {
-    console.warn(
-      "⚠️ RESEND_API_KEY not configured. Welcome email not sent."
-    );
+    notificationDiagnostic("notification-email-unavailable", "warn", "welcome");
     return false;
   }
 
@@ -146,10 +161,10 @@ export async function sendWelcomeEmail({
     });
 
     if (error) return false;
-    console.info("welcome-email-sent");
+    notificationDiagnostic("notification-email-sent", "info", "welcome");
     return true;
-  } catch {
-    console.warn("welcome-email-unavailable");
+  } catch (failure) {
+    notificationDiagnostic("notification-email-failed", "warn", "welcome", failure);
     return false;
   }
 }
@@ -163,6 +178,48 @@ interface SendContactEmailParams {
   zone?: string;
   quantity?: number;
   weightGrams?: number;
+}
+
+/**
+ * A bounded classification the outbox can record. The provider's free text is
+ * never kept: it can embed the recipient address or a key.
+ */
+function transportFailure(name: string): Error {
+  const error = new Error(name);
+  error.name = name;
+  return error;
+}
+
+export interface CommerceNotificationMessage {
+  to: string;
+  subject: string;
+  html: string;
+  text: string;
+  /** The outbox dedupe key, so a duplicate claim is a provider-side no-op. */
+  idempotencyKey: string;
+}
+
+/**
+ * Outbox transport. It throws instead of returning a boolean so the dispatcher
+ * can classify the failure, retain the committed intent and retry. Nothing here
+ * runs inside the financial transaction that produced the intent.
+ */
+export async function sendCommerceNotification(
+  message: CommerceNotificationMessage,
+): Promise<{ messageId: string | null }> {
+  if (!resend) throw transportFailure("EmailTransportUnavailable");
+  const { data, error } = await resend.emails.send(
+    {
+      from: `Titchybooks <${EMAIL_FROM}>`,
+      to: message.to,
+      subject: message.subject,
+      html: message.html,
+      text: message.text,
+    },
+    { idempotencyKey: message.idempotencyKey },
+  );
+  if (error) throw transportFailure("EmailTransportRejected");
+  return { messageId: data?.id ?? null };
 }
 
 /** Escapes interpolated values before they reach the HTML body. */
@@ -194,9 +251,7 @@ export async function sendContactEmail({
   weightGrams,
 }: SendContactEmailParams): Promise<boolean> {
   if (!resend) {
-    console.warn(
-      "⚠️ RESEND_API_KEY not configured. Contact request not emailed."
-    );
+    notificationDiagnostic("notification-email-unavailable", "warn", "contact");
     return false;
   }
 
@@ -252,13 +307,13 @@ ${escapeHtml(message)}
     });
 
     if (error) {
-      console.warn("contact-email-rejected");
+      notificationDiagnostic("notification-email-rejected", "warn", "contact");
       return false;
     }
-    console.info("contact-email-sent");
+    notificationDiagnostic("notification-email-sent", "info", "contact");
     return true;
-  } catch {
-    console.warn("contact-email-unavailable");
+  } catch (failure) {
+    notificationDiagnostic("notification-email-failed", "warn", "contact", failure);
     return false;
   }
 }

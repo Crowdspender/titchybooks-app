@@ -2,12 +2,21 @@ import { after } from "next/server";
 import { AiBookJobStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { DRAIN_COMPLETION_RESERVE_MS } from "@/lib/queue-drain";
+import { marketplaceDiagnostic } from "@/lib/marketplace/diagnostics";
 
 export type WakeableQueue = "ai" | "render";
 
 const CONTINUATION_DELAY_MS = 15_000;
 const DISPATCH_ACK_MS = 5_000;
 const INVOCATION_SAFETY_MS = 2_000;
+
+/**
+ * A missed wake is not proof the queue cannot drain: the scheduled workflow is
+ * the backup path. The recovery text says so, so a responder does not treat a
+ * stale heartbeat as an outage of the queue itself.
+ */
+const WAKE_RECOVERY =
+  "Read /api/queue/health reasons. The application-triggered wake is primary and .github/workflows/drain.yml is the backup; a failed wake is not proof the queue cannot drain.";
 
 function queueOrigin(): string | null {
   const raw = process.env.NEXTAUTH_URL;
@@ -41,7 +50,13 @@ export function wakeQueue(
     const dispatchDeadline = deadlineMs ?? now + delayMs + DISPATCH_ACK_MS;
     const latestStart = dispatchDeadline - DISPATCH_ACK_MS;
     if (now + delayMs > latestStart) {
-      console.error(JSON.stringify({ event: "queue-wake-skipped", queue, reason: "insufficient-dispatch-budget" }));
+      marketplaceDiagnostic({
+        event: "queue-wake-skipped",
+        severity: "error",
+        responder: "platform-oncall",
+        recovery: WAKE_RECOVERY,
+        context: { queue, reason: "insufficient-dispatch-budget" },
+      });
       return;
     }
     if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
@@ -53,7 +68,13 @@ async function requestQueueDrain(queue: WakeableQueue, deadlineMs: number): Prom
   const origin = queueOrigin();
   const secret = process.env.CRON_SECRET;
   if (!origin || !secret) {
-    console.error(JSON.stringify({ event: "queue-wake-skipped", queue, reason: !origin ? "invalid-app-url" : "missing-cron-secret" }));
+    marketplaceDiagnostic({
+      event: "queue-wake-skipped",
+      severity: "error",
+      responder: "platform-oncall",
+      recovery: `Set ${!origin ? "NEXTAUTH_URL to an https origin" : "CRON_SECRET"} in the deployment environment. Without it the application cannot wake a drain and only the scheduled workflow remains.`,
+      context: { queue, reason: !origin ? "invalid-app-url" : "missing-cron-secret" },
+    });
     return;
   }
   const controller = new AbortController();
@@ -67,15 +88,25 @@ async function requestQueueDrain(queue: WakeableQueue, deadlineMs: number): Prom
       signal: controller.signal,
     });
     if (!response.ok) {
-      console.error(JSON.stringify({ event: "queue-wake-failed", queue, status: response.status }));
+      marketplaceDiagnostic({
+        event: "queue-wake-failed",
+        severity: "error",
+        responder: "platform-oncall",
+        recovery: WAKE_RECOVERY,
+        context: { queue, status: response.status },
+      });
     }
     await response.body?.cancel();
   } catch (error) {
-    console.error(JSON.stringify({
+    // The free-text message is deliberately not emitted: it can embed the
+    // request URL and an unbounded provider string.
+    marketplaceDiagnostic({
       event: "queue-wake-failed",
-      queue,
-      message: error instanceof Error ? error.message : String(error),
-    }));
+      severity: "error",
+      responder: "platform-oncall",
+      recovery: WAKE_RECOVERY,
+      context: { queue, failure: error },
+    });
   } finally {
     clearTimeout(timeout);
   }

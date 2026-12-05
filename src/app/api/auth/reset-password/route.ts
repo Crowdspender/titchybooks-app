@@ -58,6 +58,11 @@ export async function POST(request: Request) {
     // closed. The expiry cutoff is stamped AFTER the row lock is held: a token
     // that expires while this write waits behind a concurrent redemption must
     // not slip through on a stale pre-lock timestamp.
+    //
+    // The epoch is bumped in the SAME statement as the credential change, so a
+    // reset revokes on both axes atomically. It is deliberately not a read-then-
+    // write: two concurrent redemptions cannot both succeed anyway, and an
+    // increment computed from a stale value would be lost.
     const passwordHash = await hash(password, 12);
     const redeemed = await prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${user.id} FOR UPDATE`;
@@ -67,6 +72,7 @@ export async function POST(request: Request) {
           passwordHash,
           passwordResetToken: null,
           passwordResetExpires: null,
+          sessionEpoch: { increment: 1 },
         },
       });
     });

@@ -5,6 +5,7 @@ import { parseEditorScene } from "@/lib/editor/schema";
 import { z } from "zod";
 import { errorResponse, lockSubmission, SubmissionError } from "@/lib/editor/submission-store";
 import { requireNoTemplateDependents } from '@/lib/assets/references';
+import { PRIVATE_RESPONSE_HEADERS } from '@/lib/constants';
 
 export const dynamic = "force-dynamic";
 
@@ -21,7 +22,7 @@ export async function GET(
 ) {
   const session = await auth();
   if (!session?.user?.id || session.user.role !== "ADMIN") {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    return NextResponse.json({ error: "Forbidden" }, { status: 403, headers: PRIVATE_RESPONSE_HEADERS });
   }
 
   const { id } = await params;
@@ -38,7 +39,7 @@ export async function GET(
   });
 
   if (!template || !template.isTemplate) {
-    return NextResponse.json({ error: "Template not found" }, { status: 404 });
+    return NextResponse.json({ error: "Template not found" }, { status: 404, headers: PRIVATE_RESPONSE_HEADERS });
   }
 
   // Parse template elements
@@ -69,7 +70,7 @@ export async function GET(
       pages: parsedPages,
       templateElements: parsedElements,
     },
-  });
+  }, { headers: PRIVATE_RESPONSE_HEADERS });
 }
 
 // PUT /api/admin/templates/[id] - Update template metadata

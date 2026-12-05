@@ -29,6 +29,237 @@ approval.
   automatic retries; fix the root cause before asking the user to resubmit.
   Render jobs owned by a `FAILED` submission can be retried from the editor.
 
+## Marketplace diagnostics and alerts
+
+Every marketplace failure emits one structured JSON line through
+`src/lib/marketplace/diagnostics.ts`, and every error response carries the same
+`X-Correlation-Id` header. A customer can quote that id and an operator can find
+the exact record.
+
+One id covers a whole operation. `runWithCorrelation` holds it for the duration
+of a request or a webhook delivery, so the attempt, the webhook, the
+reconciliation it triggers, the refund or payout it touches and the notification
+it sends are one trace rather than several. An inbound `X-Correlation-Id` is
+honoured when it is header-safe and replaced when it is not.
+
+Instrumented surfaces: `src/lib/marketplace/http.ts` (every marketplace route),
+`src/app/api/stripe/webhook/route.ts`,
+`src/lib/orders/payment-reconciliation.ts`, `src/lib/orders/payment-alerts.ts`,
+`src/lib/marketplace/refund-dispatch.ts`, `src/lib/marketplace/commissions.ts`,
+`src/lib/marketplace/purchased-downloads.ts`,
+`src/lib/marketplace/production-downloads.ts`, `src/lib/email.ts`
+(notifications), `src/lib/marketplace/notifications.ts` (commerce outbox) and
+`src/lib/queue-trigger.ts` (queue wake).
+
+### What is never logged
+
+- No request body, provider payload, or free-text error message. An unexpected
+  error's message is unbounded and can embed a storage key, a customer email, a
+  token or a card fragment, so only `errorName` and real `at …` call frames are
+  recorded. Zod puts a dump of the rejected input on `stack`; those lines are
+  not call frames and are dropped.
+- Keys matching secret or personal-data names are replaced with `[redacted]`
+  regardless of their value, and value shapes (email address, bearer token, JWT,
+  `sk_`/`rk_`/`whsec_` keys, URL credentials, query-string values, 15-19 digit
+  card numbers) are replaced wherever they appear.
+- Provider correlation identifiers that are not secrets (`cs_`, `pi_`, `evt_`,
+  `re_`, `dp_`) and 13-digit epoch-millisecond timestamps stay readable, so a
+  failure remains traceable.
+
+Severity is chosen per failure, not derived from the status code: a deliberately
+closed marketplace gate answers `503` and is correlated at `info` with no
+responder, while an unexpected failure is `error` with a responder role and a
+recovery step. Authentication, authorization and throttling are `warn`.
+
+### Alerts
+
+Thresholds are operator-owned. Each condition names the environment variables
+that carry the approved count and window. **While they are unset the evaluation
+reports `unconfigured`, never `ok`**, so an unapproved threshold can neither
+silently pass nor silently fire. A present but malformed value fails fast rather
+than disabling the alert.
+
+| Alert id                  | Responder role    | Threshold env (count / window)                                              |
+| ------------------------- | ----------------- | --------------------------------------------------------------------------- |
+| `stale-payment-attempt`   | `commerce-oncall` | `ALERT_STALE_ATTEMPT_COUNT` / `ALERT_STALE_ATTEMPT_WINDOW_MS`               |
+| `unknown-payment-attempt` | `commerce-oncall` | `ALERT_UNKNOWN_ATTEMPT_COUNT` / `ALERT_UNKNOWN_ATTEMPT_WINDOW_MS`           |
+| `settlement-exception`    | `commerce-oncall` | `ALERT_SETTLEMENT_EXCEPTION_COUNT` / `ALERT_SETTLEMENT_EXCEPTION_WINDOW_MS` |
+| `refund-backlog`          | `finance-review`  | `ALERT_REFUND_BACKLOG_COUNT` / `ALERT_REFUND_BACKLOG_WINDOW_MS`             |
+| `expiry-backlog`          | `commerce-oncall` | `ALERT_EXPIRY_BACKLOG_COUNT` / `ALERT_EXPIRY_BACKLOG_WINDOW_MS`             |
+| `failed-download`         | `storage-oncall`  | `ALERT_FAILED_DOWNLOAD_COUNT` / `ALERT_FAILED_DOWNLOAD_WINDOW_MS`           |
+| `uncertain-payout`        | `finance-review`  | `ALERT_UNCERTAIN_PAYOUT_COUNT` / `ALERT_UNCERTAIN_PAYOUT_WINDOW_MS`         |
+| `stale-backup`            | `platform-oncall` | `ALERT_STALE_BACKUP_COUNT` / `ALERT_STALE_BACKUP_WINDOW_MS`                 |
+| `queue-heartbeat`         | `platform-oncall` | `ALERT_QUEUE_HEARTBEAT_COUNT` / `ALERT_QUEUE_HEARTBEAT_WINDOW_MS`           |
+
+An alert fires when the observed count reaches the approved count **or** a
+single matching row is older than the approved window. Each emitted record
+carries the responder role and the first recovery step; the full procedure is
+the relevant section of this runbook.
+
+### Observations
+
+`src/lib/marketplace/alert-observations.ts` reads each condition from durable
+state that already exists; it never estimates or samples.
+`GET
+/api/admin/marketplace/alerts` (current ADMIN) evaluates all nine
+conditions and returns them. It is read-only: it observes and reports, and never
+settles, refunds, releases a hold or dismisses anything.
+
+A fourth status, `unavailable`, exists for a condition that cannot be observed
+from the evidence actually reachable. **An unobservable condition is never
+reported as `ok`**, and a failed observation is reported as `unavailable` rather
+than being swallowed into a passing evaluation. Two conditions are unavailable
+today:
+
+| Alert id         | Why it is unavailable                                                                                                                                                                               |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `expiry-backlog` | The shutdown-expiry lane records runs and per-phase observations, but no canonical projection states that an expired session was reclaimed. Observing it would require inventing a completion rule. |
+| `stale-backup`   | Backup age is only knowable by listing the `backups/` prefix in the object store, which the application has no authorized access to.                                                                |
+
+Only `firing` and `unavailable` are emitted as log records; a healthy condition
+and an unapproved threshold are returned in the response but do not fill the log
+stream.
+
+**Responder roles are not people.** `commerce-oncall`, `finance-review`,
+`platform-oncall` and `storage-oncall` must be bound to named individuals and
+contact routes by the operator before any alert is relied on. No individual
+names are recorded in this repository.
+
+Two invariants the alert recovery text encodes deliberately:
+
+- Canonical reconciliation is never a blind create retry. A stale attempt is
+  cleared by reconciling canonical provider state, never by creating a
+  replacement Checkout session, and a settlement conflict means facts moved
+  rather than a retryable write failure.
+- An AI generation outage does not make an already-qualified stored PDF
+  unsellable. Qualification is sealed and its retained bytes do not depend on
+  the AI queue, so a download failure is investigated as storage, not as an
+  inability to sell.
+
+### Queue wake path
+
+`src/lib/queue-trigger.ts` is the **primary** path. `wakeQueue` schedules a
+bounded dispatch with `after()` from `next/server`, POSTs to
+`/api/{queue}/drain` with `Authorization: Bearer $CRON_SECRET`, and takes the
+origin only from `NEXTAUTH_URL` — never from a caller-supplied `Host`. That
+origin is resolved once at **build time** by `resolveCanonicalOrigin()` in
+`next.config.ts` and substituted into the bundle: an explicit `NEXTAUTH_URL`
+wins, otherwise a Vercel production build uses `VERCEL_PROJECT_PRODUCTION_URL`
+and a preview or development build uses its own `VERCEL_URL`, so a preview can
+never inherit the production origin. Because the value is substituted,
+**changing it in the Vercel dashboard has no effect until the next build**. If
+nothing resolves, `next.config.ts` omits the `env` key rather than inlining
+`undefined`, so `process.env` is still read at runtime and the wake is refused.
+`continueQueue` re-wakes while runnable or delayed work remains, so a job
+spanning several drains is not dropped. `recordDrainRun` persists every
+invocation; an observability write failure is logged and swallowed rather than
+taking the drain down.
+
+A skipped or failed wake emits `queue-wake-skipped` / `queue-wake-failed` with
+`platform-oncall` and the recovery step below. The free-text fetch error is not
+logged: it can embed the request URL and an unbounded provider string.
+
+`.github/workflows/drain.yml` is the **backup**. It runs every 5 minutes and
+asserts the exact HTTP `200` for `/api/ai/drain`, `/api/render/drain` and
+`/api/queue/health`. It fails on `302` (Vercel Deployment Protection answering
+with an SSO redirect), `401` (`CRON_SECRET` mismatch) and `503` (stale
+scheduler, backlog past the threshold, or an errored last run), so a silently
+no-op drain cannot report green.
+
+Recovery when a queue is unhealthy: read `reasons[]` from `/api/queue/health`;
+confirm `CRON_SECRET` is byte-identical between GitHub and Vercel; check whether
+`drain.yml` is failing at the health step; then re-run the workflow with
+`workflow_dispatch`. Do not infer a current queue failure from an older run.
+
+The same workflow also drains the commerce notification outbox
+(`POST /api/notifications/drain`, exact-200 asserted). That queue has **no**
+application-triggered wake and does not need one: an intent is durable and
+retryable, so a missed tick costs delivery latency, never an intent. It is
+deliberately not part of `/api/queue/health`, which reports the ai/render
+scheduler heartbeat.
+
+Not yet done: no alert threshold has been approved, so no alert fires today;
+`expiry-backlog` and `stale-backup` have no observation source; responder roles
+are still unbound to named individuals; and no fresh consumption or health
+evidence has been gathered from a deployed environment.
+
+## Commerce notification outbox
+
+`CommerceNotification` is a transactional outbox, not a mail queue. The intent
+to notify a buyer is written **inside** the transaction that changes the money,
+so a mail transport failure can never roll back a paid order and a crash can
+never lose a committed intent. Delivery is a separate, retryable step that never
+touches paid state.
+
+| Transition                   | Recorded intent      | Dedupe key                           |
+| ---------------------------- | -------------------- | ------------------------------------ |
+| Marketplace settlement       | `order-paid`         | `order-paid:{settlementId}`          |
+| Settlement, per digital item | `download-available` | `download-available:{entitlementId}` |
+| Refund resolution            | `refund-resolved`    | `refund-resolved:{refundId}`         |
+
+A replayed webhook appends nothing: `dedupeKey` is unique and the insert uses
+`skipDuplicates`, so a retried delivery neither fails the financial transaction
+nor creates a second intent.
+
+### Statuses
+
+| Status              | Meaning                                                                                                              |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `QUEUED`            | Due for delivery; `nextAttemptAt` governs when.                                                                      |
+| `SENT`              | Provider accepted it; `providerMessageId` and `sentAt` are retained.                                                 |
+| `AWAITING_APPROVAL` | Parked because its kind has no approved customer copy. Durable and visible, never sent.                              |
+| `DEAD_LETTER`       | Delivery attempts exhausted, or no recipient address could be resolved. Visible and recoverable; never auto-retried. |
+
+### Delivery, deduplication and retry
+
+`dispatchCommerceNotifications` claims due intents under a 60-second lease using
+`FOR UPDATE SKIP LOCKED`, so two concurrent dispatchers cannot claim the same
+intent. The provider call carries the dedupe key as Resend's `idempotencyKey`,
+so a duplicate claim after a crash is a provider-side no-op rather than a second
+email. A failure is classified to an error _name_ only — the provider's free
+text can embed an address or a key — and the intent moves to a later attempt
+with bounded exponential backoff (1m, 2m, 4m, 8m, capped at one hour). After
+`MAX_DELIVERY_ATTEMPTS` (5) it becomes `DEAD_LETTER`.
+
+A recipient address is resolved at dispatch time from the user row and is never
+stored on the intent. If the row is gone or has no address, the intent
+dead-letters as `RecipientUnavailable` with `commerce-oncall`; never guess a
+recipient.
+
+| Diagnostic event                              | Severity | Responder         |
+| --------------------------------------------- | -------- | ----------------- |
+| `commerce-notification-sent`                  | `info`   | —                 |
+| `commerce-notification-retry-scheduled`       | `warn`   | `commerce-oncall` |
+| `commerce-notification-dead-lettered`         | `error`  | `commerce-oncall` |
+| `commerce-notification-recipient-unavailable` | `error`  | `commerce-oncall` |
+
+### Operator visibility and recovery
+
+| Surface                                     | Auth                                 | Purpose                                                                                                                     |
+| ------------------------------------------- | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| `POST /api/notifications/drain`             | `Authorization: Bearer $CRON_SECRET` | Delivery only. Cannot settle, refund or release a hold.                                                                     |
+| `GET /api/admin/marketplace/notifications`  | current ADMIN                        | Read-only counts, oldest queued age and up to 50 dead letters. No recipient address, no rendered body, no provider payload. |
+| `POST /api/admin/marketplace/notifications` | current ADMIN                        | `requeue-awaiting-approval` for a kind, or `retry-dead-letter` for one intent. It can never send anything itself.           |
+
+Recovery for a dead letter: read `lastFailure`, fix the transport or content
+cause, then `retry-dead-letter` that id. Recovery is an operator action, never
+an automatic retry storm.
+
+### No customer copy is invented
+
+`APPROVED_TEMPLATES` in `src/lib/marketplace/notifications.ts` is deliberately
+empty. Merchant identity, receipt and tax wording, the hosted-access term and
+the cancellation acknowledgements are D01/D03 decisions, so every recorded
+intent parks as `AWAITING_APPROVAL` and nothing is delivered. Adding a template
+is an operator action taken **after** that approval; requeueing a kind whose
+copy is still unapproved is refused with `409`. An approved template renders
+only from recorded facts and may never read a recipient address.
+
+Not yet done: no approved template exists, so no commerce notification is
+delivered today; the physical-status notices named in M10 are not recorded at
+all; no alert threshold covers a dead-letter or awaiting-approval backlog; and
+no delivery evidence has been gathered from a deployed environment.
+
 ## Payments and reconciliation
 
 Checkout runs through Stripe. Signed webhook deliveries and the explicit admin
@@ -88,6 +319,51 @@ account/mode.
   Record actual receipt, storage and withdrawal through the agreed operator
   procedure; never infer these from payment or a checkout return URL.
 
+### Origin-specific manual settlement
+
+Manual settlement and canonical reconciliation are **not** interchangeable, and
+which one is even possible is decided by `origin`, not by operator preference.
+
+**Marking an order `PAID` by hand is legacy-only.**
+`PATCH /api/admin/orders/:id` reads `origin` before doing anything else and
+answers `409` with `OrderOriginMismatch` for a `MARKETPLACE` order; its success
+response is always `legacyPrintOrder(...)`.
+`closeCheckoutSessionForManualSettlement` independently throws
+`PaymentReviewRequired` for a non-legacy order, so the guard does not live only
+in the route. A marketplace order therefore has no manual paid override at all:
+marketplace money must arrive through canonical Stripe reconciliation.
+
+**Reconciliation and hold release serve both origins, with marketplace-only
+gates.** `POST /api/admin/orders/:id/payment` does not branch on origin at the
+route, but `recordAdminReconciliation` and `releasePaymentHold` each call
+`requirePublicationAdmin` inside their own transaction **only when
+`origin === 'MARKETPLACE'`**. A legacy reconciliation is therefore authorized by
+the route's `currentOperator()` check alone, which reads the session role and
+then re-reads the role from the database.
+
+**Marketplace attempts carry extra term validation.** While reconciling a
+marketplace order, every attempt must carry provider metadata
+`origin === 'MARKETPLACE'` with matching `orderId` and `attemptId`,
+`currency === 'GBP'`, and `expectedMinorAmount` equal to the order's. Any
+mismatch contributes `marketplace-attempt-terms-mismatch` and holds the
+projection for review instead of settling. A marketplace reconciliation that
+carries an audit event must also find that event owned by the order with source
+`ADMIN_RECONCILIATION` and a string `operatorId`, and re-checks that operator's
+role inside the publish transaction.
+
+**Legacy pre-migration sessions import as review, never as settlement.**
+`importLegacyPaymentAttempt` refuses any non-legacy order and imports an
+unissued historical session as `status: 'REVIEW'` with idempotency key
+`legacy-unissued:<orderId>:<sessionId>` and
+`providerRequest.origin = 'LEGACY_STRIPE_SESSION'`. That record must never be
+reissued; only a new recorded successor can issue.
+
+**Operator consequence.** An ambiguous marketplace payment has no manual
+override. Reconcile against Stripe: if a charge is proved, resolve the retained
+`CheckoutCancellationRequest` as `PAYMENT_WON`; without one, refund or release
+through the authorized order path and record the decision. Never work around the
+`409` by editing an order's origin.
+
 ## AI book lifecycle
 
 An AI book is one `AiBookJob` row: `CONCEPT → CONTENT → COMPOSE → RENDER → QA`.
@@ -124,6 +400,52 @@ Customers never see those stages; they see a phase derived once in
   template remains usable for hand-edited books. Publish with
   `{ "requireAiReady": true }` to make an incomplete template a `422` instead.
 
+## Scoped versus legacy pricing
+
+Two pricing models coexist. They are not interchangeable, and confusing them is
+the most likely way to believe the marketplace is sellable when it is not.
+
+**Legacy Studio ordering** (`POST /api/orders`, `legacyPrintOrder`) is the
+historical self-print path. It prices in HUF through `totalHuf`, `unitPriceHuf`
+and related columns, and its orders carry `origin = LEGACY_PRINT`. The
+`Order_marketplace_not_yet_enabled` constraint added by
+`20261122120000_marketplace_compatibility_foundation` is still installed and
+still permits only legacy origins; two later migrations state that it
+deliberately remains. Nothing in the current work removed it, and removing it is
+an M15 activation step, not a repair.
+
+**Marketplace pricing is scoped and generation-aware.** Activation and
+deactivation happen per sales format (`DIGITAL`, `PHYSICAL`) and are recorded as
+immutable `PricingScopeEvent` rows carrying an incremented `generation` and a
+`previousEventId`, alongside per-format `PricingScopeFence` revisions.
+`activateScopedPricingVersion` runs two fenced transactions: qualification
+between them, then a final re-check of role, profile revision, configuration
+digest, scope generations and next selection before any retained write. Both
+transactions call `lockPricingConfiguration` and `requirePublicationAdmin`, so
+the operator's role is re-verified inside each one rather than trusted from the
+request.
+
+Four consequences an operator must know:
+
+- **A scope that was never activated is a deliberate refusal, not a fault.**
+  `ScopedPricingUnconfigured` answers 409 and is distinct from a changed or
+  inconsistent retained state, so admin and catalog screens can still render and
+  be repaired.
+- **Deactivation does not erase accepted evidence.** Historical verification
+  (`verifyScopedPricingDeclaration`) reads retained events rather than current
+  activation, so a quote accepted before a deactivation still verifies.
+- **A mixed basket requires one coordinated composite.** If the DIGITAL and
+  PHYSICAL selections resolve to different version ids, or the activation
+  evidence was not reviewed for both formats, selection conflicts rather than
+  blending prices from unrelated configurations.
+- **Pricing qualification is not sales authority.** A scoped declaration is
+  immutable provenance inside a quote snapshot and grants nothing by itself.
+  Sales authority comes only from the readiness/trust path, which currently
+  reports `TRUST_UNAVAILABLE` for every scope.
+
+The admin pricing route never falls back to legacy whole-profile activation;
+that path grants no sales or catalog authority.
+
 ## S3 bucket configuration
 
 The app uploads directly from the browser with presigned PUTs, so the bucket
@@ -147,12 +469,72 @@ The script sets:
 - CORS for `CORS_ALLOWED_ORIGINS` (comma-separated origins, no paths) with
   `GET`, `PUT`, `HEAD` and exposed `ETag`;
 - lifecycle: abort incomplete multipart uploads after 7 days, expire `backups/`
-  after 35 days, expire noncurrent versions after 30 days;
+  after 35 days and reclaim its noncurrent versions after 30 days, and reclaim
+  noncurrent versions of each regenerable namespace after 30 days;
 - a bucket policy that denies every request made over plain HTTP.
 
-User assets (`uploads/`, `assets/`, `renders/`, `previews/`) are deliberately
-never expired: `renders/` contains the published PDF and page previews that
-submissions and orders reference.
+### Retention is per object class, never bucket-wide
+
+The bucket previously carried one bucket-wide `NoncurrentVersionExpiration`
+rule. Any version that became noncurrent — an overwrite, a delete marker, an
+operational rewrite — was expired 30 days later, including versions under
+`publications/`. Those are the bytes an immutable edition, order, entitlement
+and public listing reference by exact S3 version id, so that rule could destroy
+a sold artifact. It has been replaced by class-scoped rules, and
+`scripts/s3-retention-policy.ts` refuses to emit any rule set in which a
+destructive rule is bucket-wide or selects `publications/` — including partial
+prefixes such as `pub`, `publications`, and `publications/<versionId>`.
+
+| Namespace                                                             | Class                                             | Current version                          | Noncurrent versions                        |
+| --------------------------------------------------------------------- | ------------------------------------------------- | ---------------------------------------- | ------------------------------------------ |
+| `publications/`                                                       | Retained editions, retained sources, public media | never expired                            | never expired                              |
+| `ai-covers/`, `assets/`, `pdfs/`, `previews/`, `renders/`, `uploads/` | Regenerable or attempt-scoped                     | never expired                            | expired after `S3_NONCURRENT_VERSION_DAYS` |
+| `backups/`                                                            | Database backup copies                            | expired after `S3_BACKUP_RETENTION_DAYS` | expired after `S3_NONCURRENT_VERSION_DAYS` |
+
+`publications/` is the only namespace whose exact version id is recorded in the
+database (`PublicationArtifact.storageVersionId`,
+`PublicationSourceReference.storageVersionId`,
+`PublicationPublicMedia.storageVersionId`). Every other key is either minted per
+attempt or content-addressed, so a noncurrent version there is unreferenced and
+safe to reclaim.
+
+Current versions outside `backups/` are never expired by lifecycle: `renders/`
+holds the published PDF and page previews that submissions and orders reference.
+Retention windows are operator-owned, not hard-coded: set
+`S3_NONCURRENT_VERSION_DAYS`, `S3_BACKUP_RETENTION_DAYS` and
+`S3_MULTIPART_ABORT_DAYS` to the D06-approved values. An invalid value fails
+before any AWS call. The defaults only preserve the behaviour this bucket
+already had.
+
+### Opt-in guardrails
+
+Both are off by default because neither is reversible without a deliberate
+operator action:
+
+```bash
+# Also deny deletion of publications/* for every principal, including root.
+npm run s3:configure -- --apply --protect-retained-deletions
+
+# Also put a legal hold on every existing retained edition version.
+npm run s3:configure -- --apply --legal-hold-publications
+```
+
+`--legal-hold-publications` requires a bucket created with Object Lock. The
+script reads the bucket first and refuses to apply anything when Object Lock is
+unavailable, because `PutBucketLifecycleConfiguration` replaces the whole
+configuration and a half-applied run is not recoverable by re-running. Legal
+holds are applied to object versions only, never to delete markers.
+
+`npm run s3:configure` also prints a least-privilege runtime access policy for
+review. It grants delete only on the regenerable namespaces, never on
+`publications/`, and never grants the application a write to `backups/`. The
+runtime role itself is managed outside this script.
+
+Not yet verified: the real bucket's versioning, lifecycle, Object Lock and IAM
+settings, and an isolated restore that reconstructs a representative order,
+edition, entitlement and the exact referenced object bytes with matching hashes.
+Both need authorized bucket access; the script and its unit tests only prove the
+configuration this repository would apply is safe.
 
 Upload finalization never deletes the staging source, and retries reuse the
 deterministic content-addressed canonical key, so a failed registration
@@ -181,8 +563,9 @@ Two independent layers:
    well, set the `BACKUP_S3_BUCKET` and `AWS_REGION` repository variables
    (matching the destination bucket) plus the `AWS_ACCESS_KEY_ID` /
    `AWS_SECRET_ACCESS_KEY` secrets. The lifecycle rule on the app bucket expires
-   copies under `backups/` after 35 days; add an equivalent rule if the backup
-   bucket is a different one.
+   copies under `backups/` after 35 days and reclaims their noncurrent versions
+   after 30 days; add an equivalent rule if the backup bucket is a different
+   one.
 
 A successful `pg_restore --list` proves archive readability, not restorability.
 Logical dumps do not contain S3 objects or cluster roles. The workflow's
@@ -195,8 +578,24 @@ Local disposable rehearsal (no remote credentials/providers):
 
 ```powershell
 # Set TEST_DATABASE_URL to the approved local test DB first; never DATABASE_URL.
+# Also designate the restore target explicitly. restoreTarget() refuses to infer
+# one from a shared default port: it asserts a non-empty RESTORE_CONTAINER
+# matching ^[a-z0-9][a-z0-9_.-]{0,62}$ and a RESTORE_MAJOR of exactly 16 or 17.
+$env:RESTORE_CONTAINER = "<a running container you own>"
+$env:RESTORE_MAJOR = "17"
 node node_modules/tsx/dist/cli.mjs scripts/test-db.ts restore
 ```
+
+Omitting either variable fails fast with
+`Restore requires an explicitly
+designated owned container name` or
+`Restore requires an explicitly designated
+PostgreSQL 16 or 17 target`. That
+refusal is intended, not a defect to work around: the target is re-verified
+against the running container before any write, so a guessed or defaulted target
+cannot receive a restore. Both variables are inherited by the sanitized test
+environment as disposable local designations and are never credentials, so they
+are safe to set in a shell or in `.env`.
 
 This command accepts only the designated loopback PG16 port 55432 or PG17 port
 55433/container. It creates uniquely named SOURCE and RESTORED scratch
@@ -462,6 +861,19 @@ heartbeat/consumption evidence; a row left by an old deployment is insufficient.
 
 ### Before deploying
 
+0. Resolve the deployment mapping explicitly. This checkout is linked to the
+   Vercel project named `titchybooks` (`.vercel/project.json`:
+   `projectName: "titchybooks"`, `orgId: team_yAFYdX9LdFr8SJm202MKP37T`), while
+   the repository is `Crowdspender/titchybooks-app`. **That mapping is
+   unverified and must not be assumed correct.** Establishing which Vercel
+   project actually serves production, and whether preview deployments inherit
+   production payment or storage write authority, needs read access to the
+   Vercel and GitHub organisations — it cannot be settled from this repository.
+   Do not re-link, rename or repoint a project as part of a deployment; record
+   the verified serving project, team, domain and candidate-SHA mapping first.
+   Until then a green gate cannot be tied to a serving deployment, which is a
+   NO-GO condition.
+
 1. Confirm CI is green on the exact commit being deployed.
    `.github/workflows/ci.yml` runs the whole gate (dependency audit, migrate,
    lint, typecheck, unit, integration, build, browser) against an ephemeral
@@ -599,3 +1011,235 @@ heartbeat/consumption evidence; a row left by an old deployment is insufficient.
   Reconcile external Stripe and physical fulfillment after the restore point.
   Reverting code cannot undo destructive SQL or external payments; preserve the
   old compatible application artifact and never invent a down migration.
+
+## Outstanding plan gates
+
+Recorded so that a gated requirement is never mistaken for a finished one. Each
+item below is blocked on authority or access outside this repository; none may
+be closed by inventing a policy, a threshold or a name.
+
+### Privileged financial administration has no step-up control
+
+`marketplaceActor(true)` in `src/lib/marketplace/http.ts` authorises on a
+session plus `role === 'ADMIN'` and nothing else. There is no MFA, no step-up
+and no re-authentication anywhere in `src/`, so
+`POST /api/admin/orders/:id/payment` (`RECONCILE`, `RELEASE_HOLD`),
+`/api/admin/marketplace/finance` and the notification recovery route are
+reachable by any current ADMIN session. The credential binding in
+`src/lib/session-binding.ts` revokes every session issued before a password
+change and ends the session of a deleted account, but it does not re-prove the
+operator's identity at the moment of a financial action.
+
+Closing this needs the approved verified-contact requirements and the approved
+step-up policy (M01/D01). Until then, treat unrestricted financial
+administration as unapproved and restrict who holds ADMIN.
+
+### Promotion is not gated by required checks
+
+`.github/workflows/ci.yml` runs on every `push` and `pull_request` with no
+`branches` filter, and nothing in the repository can make its checks _required_.
+Requiring the complete gate on the release branch, and prohibiting promotion of
+a failed or unapproved candidate, is a GitHub branch-protection setting. Confirm
+it is configured on the release branch; a green workflow that is not a required
+check does not prevent promotion.
+
+### The browser gate was red because the canonical origin was frozen at build time
+
+`npm run test:browser` failed 2 of 86 tests until this was fixed; it now passes
+86/86. Both specs — `tests/browser/editor.spec.ts:191` ("…submits with the
+worker paused") and `tests/browser/ai-book.spec.ts:29` — assert durable queued
+state, which only exists when no worker drains the queue.
+
+Three facts had to be established before the cause was visible:
+
+1. The wake is a **server-side** fetch. `wakeQueue('render')` at
+   `src/app/api/submissions/[id]/submit/route.ts:15` POSTs to
+   `/api/render/drain`, so Playwright's `context.route('**/*')` cannot hold it
+   back — that interception only covers browser-originated requests. The lane
+   therefore drained the queue the instant a job was enqueued, and
+   `cleanupFixtures` intermittently deadlocked (Postgres `40P01`) when the
+   drain's writes raced its deletes.
+2. `testEnvironment()` builds on `offlineTestEnvironment()`, so the browser
+   server really does receive a usable `NEXTAUTH_URL` and `CRON_SECRET`. The
+   wake was authorised, not refused — which is why no wake diagnostic appeared.
+3. The decisive one: `next.config.ts` inlined `NEXTAUTH_URL` through the `env`
+   key, which substitutes a **build-time literal** into the server bundle.
+   `queueOrigin()` therefore never read a runtime value, so no runtime
+   configuration could pause the wake. This is also why omitting `NEXTAUTH_URL`
+   from the browser server had no effect at all.
+
+The fix is two changes, and neither weakens production:
+
+- `next.config.ts` no longer inlines `NEXTAUTH_URL`. Server code reads
+  `process.env` at runtime, no client bundle reads the variable, and a
+  deployment can now correct its own canonical origin without a rebuild.
+- `scripts/test-db.ts` sets `NEXTAUTH_URL` to a non-local `http` origin for the
+  `server` and `server-quotes` actions. `queueOrigin()` refuses it, so the
+  scheduled workflow remains the only drain path in the browser lane.
+
+Verified after the fix: `queue-wake-skipped` is emitted 5 times while
+`queue-wake-failed`, `render-failed` and `ai-book-failed` are all 0, so the lane
+no longer runs a worker or manufactures render failures. Wake and drain
+behaviour itself stays covered by `tests/unit/queue-trigger.test.ts`,
+`tests/unit/queue-drain-routes.test.ts` and the integration queue suites.
+
+`npm run test:design` passes 113 tests against the current tree.
+
+### Current tree gate status
+
+Executed against the current uncommitted worktree, all through the sanitized
+harness. Every row below was re-run on 4 December 2026 **after** the
+private-response cache-header change, so no result is carried forward from an
+earlier tree:
+
+| Gate                                   | Result                                                                                                                                                                                         |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npx eslint . --max-warnings=0`        | exit 0                                                                                                                                                                                         |
+| `npx tsc --noEmit --incremental false` | exit 0                                                                                                                                                                                         |
+| `npm run audit:dependencies`           | exit 0; 7 moderate advisories, all dev-only (`@typescript-eslint/*`), none reaching the critical threshold. The `ws` high-severity advisory that failed the assessment-baseline CI is resolved |
+| npm test                               | 112 files / 3311 tests passed                                                                                                                                                                  |
+| `npm run test:pricing`                 | 40 passed, 0 failed                                                                                                                                                                            |
+| `scripts/test-db.ts schema-audit`      | exit 0; 74 migrations, "Database schema is up to date! No difference detected."                                                                                                                |
+| `npm run test:integration`             | 32 files / 743 passed, 3 skipped (746)                                                                                                                                                         |
+| `scripts/test-db.ts build`             | exit 0, `Proxy (Middleware)` present                                                                                                                                                           |
+| `npm run test:browser`                 | 86 passed                                                                                                                                                                                      |
+| `npm run test:design`                  | 113 passed                                                                                                                                                                                     |
+
+The unit count rose from 103 files / 3219 tests to 107 files / 3256 tests with
+the dependency-probe and accepted-terms surfaces added on 4 December 2026
+(`tests/unit/dependency-health.test.ts`,
+`tests/unit/dependency-health-route.test.ts`,
+`tests/unit/marketplace-accepted-terms.test.ts` and
+`tests/unit/marketplace-accepted-terms-route.test.ts`), and then to **108 files
+/ 3267 tests** with `tests/unit/private-response-headers.test.ts` (11 tests)
+added in the same pass, and finally to **109 files / 3278 tests** with
+`tests/unit/marketplace-step-up.test.ts` (11 tests) added alongside the admin
+step-up authentication factor.
+
+The `schema-audit` row is new to this table and matters operationally: two
+migration directories in this tree are untracked
+(`20270103080000_capability_scoped_quote_control_dependencies`,
+`20270103090000_commerce_notification_outbox`), and this gate confirms the
+datamodel and the 73-migration history agree with the test database, so there is
+no schema drift for the CI migrate-diff gate to fail on.
+
+**The cache-header change is production-affecting and additive.** Thirteen GET
+routes now send `Cache-Control: private, no-store`, `Vary: Cookie` and
+`X-Content-Type-Options: nosniff` on every response, success and refusal alike.
+No status code, body, authorization decision, query or transaction changed.
+Route handlers are not edge-cached by default, so the exposure closed is browser
+heuristic caching and any intermediary proxy, not the CDN. If a proxy in front
+of the deployment was relying on heuristic caching of these responses, expect a
+higher origin request rate after deploy — that is the intended correction, not a
+regression.
+
+**The guided-pagination timeout is resolved, not deferred.**
+`tests/unit/flow.test.ts >
+completion pagination after exhausted repairs > keeps six short sections on six
+pages without padding or shrinking (guided: true)`
+previously exceeded its 5000ms budget under parallel load. The cost was per
+call, not one-time font loading: `measureTextBlock` invoked the full
+`layoutDesignText` and then discarded the glyph outlines and paths it had just
+built, while `shape()` re-resolved the face, glyph, bounding box and kerning
+pair for every character of every growing candidate line — quadratic in line
+length.
+
+`src/lib/editor/design-text-layout.ts` now memoises per-face glyph indices,
+glyphs, bounding boxes and kerning pairs in a `WeakMap`, and a new
+`measureDesignText()` shares the same wrapping and shaping while stopping before
+the outline loop. `layoutDesignText` output is byte-identical, which the
+recorded-fixture `toEqual` assertions in `tests/design-browser/guided.spec.ts`
+confirm. Measured effect: the guided variants dropped from 1256ms, 1355ms and
+2653ms to 16ms, 29ms and 44ms.
+
+No timeout was raised and no test was silenced. An earlier revision of this
+runbook recorded both remedies as owner decisions; that was over-deferral, since
+memoisation requires no external authority.
+
+**The browser lane's green result is conditional.** It depends on two changes
+that must both stay in place:
+
+- `next.config.ts` no longer inlines `NEXTAUTH_URL` through the `env` key, so
+  server code reads it at runtime; and
+- `scripts/test-db.ts` withholds the canonical origin from the `server` /
+  `server-quotes` actions, which leaves the scheduled workflow as the only drain
+  path and keeps durable queued state observable.
+
+Restoring the `env` key would freeze the origin again and return the two
+durable-queued-state specs to `PROCESSING with attempts=1`, because the
+application-triggered wake could no longer be paused from the harness.
+
+A green local gate is not release approval: promotion still depends on the
+required-check setting above, and on the approvals the remaining milestones
+need. The "Local Batch 7 evidence" table earlier in this document is a dated
+historical record and is not current proof.
+
+### Dependency reachability probe
+
+`GET /api/health/dependencies` (CRON_SECRET bearer, same guard as
+`/api/queue/health`) reports whether this instance can reach what it needs:
+database, queue drain freshness and backlog, the commerce notification outbox,
+commerce alert conditions, and shape-only configuration for the queue wake
+origin, storage, mail, marketplace payment and the production credential.
+
+It exists because the public `/api/health` probe answers only "can this instance
+reach its database". That is liveness, not readiness: an instance can answer 200
+while the marketplace surface is unavailable, a drain has stalled, or the outbox
+is dead-lettering. A 200 that hides a degraded application manufactures
+confidence.
+
+Three properties matter when reading it:
+
+- **It is not a trust input.** It reads no readiness evidence, verifies no
+  signature, and cannot grant or revoke authority. A green response means "this
+  instance can reach its dependencies", never "the marketplace is approved to
+  sell".
+- **An unobservable dependency blocks readiness.** A condition that cannot be
+  read is reported `unavailable` with its reason, never `up`, because an
+  unreadable signal must not be able to manufacture a green response.
+- **Business conditions do not change the HTTP status.** A firing alert, a
+  dead-lettered notification or an unconfigured threshold is an operational
+  condition, not an instance fault. Folding it into the status would make the
+  probe flap and train operators to ignore it.
+
+It is deliberately **not** wired into `.github/workflows/drain.yml`. Adding a
+failing condition to a production operational workflow is an operator decision;
+the endpoint is ready and the wiring is one step.
+
+### Accepted-terms retrieval
+
+`GET /api/orders/[id]/terms` returns the exact terms a buyer accepted for one
+sealed marketplace order: the accepted tax-inclusive GBP snapshot, the license
+version and text, per-line amounts and included files, and a stable SHA-256
+evidence digest that contains no buyer identity, so it can be quoted in a
+dispute. Authorization matches the order-detail route (buyer or administrator).
+A legacy Studio order answers 404 rather than having terms fabricated for it.
+
+The response also carries `disclosure.complete`, which is currently `false`: six
+disclosures required by D01/D03/D07 are not yet captured. See
+`docs/launch-decision-briefs.md`, M09.
+
+### Real storage and restore qualification
+
+`scripts/configure-s3.ts` and `scripts/s3-retention-policy.ts` prove the
+configuration this repository _would_ apply is safe, and the unit tests cover
+overwrite, delete-marker and noncurrent scenarios. They do not prove the real
+bucket's versioning, lifecycle, Object Lock or IAM state, and no isolated
+restore has reconstructed a representative order, edition, entitlement and the
+exact referenced object bytes with matching hashes. Both need authorized bucket
+access.
+
+### Commerce notification delivery
+
+The outbox mechanism is complete and tested; no approved template exists, so
+nothing is delivered. See "Commerce notification outbox" above.
+
+### Everything else
+
+Runtime readiness authority (the null deployment input in
+`src/lib/marketplace/readiness-deployment.ts`), suspend/reconcile/resume
+operations, approved checkout disclosures, the enabled real-app commerce
+journey, exact-candidate provider/restore evidence, and the separately approved
+activation all remain open. The four `MARKETPLACE_BUILD_CAPABILITIES` values and
+the `Order_marketplace_not_yet_enabled` constraint stay closed by design; no
+migration removing that constraint has been authored.

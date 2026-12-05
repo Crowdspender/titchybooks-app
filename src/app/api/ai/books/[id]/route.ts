@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { deriveAiBookPhase } from "@/lib/ai/job-status";
 import { restoreCoverArt } from "@/lib/ai/covers";
 import { aiQueueSignal } from "@/lib/queue-health";
+import { PRIVATE_RESPONSE_HEADERS } from "@/lib/constants";
 
 export const dynamic = "force-dynamic";
 
@@ -20,16 +21,16 @@ export async function GET(
 ) {
   const session = await auth();
   if (!session?.user?.id) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers: PRIVATE_RESPONSE_HEADERS });
   }
 
   const { id } = await params;
   const job = await prisma.aiBookJob.findUnique({ where: { id } });
   if (!job) {
-    return NextResponse.json({ error: "Not found" }, { status: 404 });
+    return NextResponse.json({ error: "Not found" }, { status: 404, headers: PRIVATE_RESPONSE_HEADERS });
   }
   if (job.userId !== session.user.id && session.user.role !== "ADMIN") {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    return NextResponse.json({ error: "Forbidden" }, { status: 403, headers: PRIVATE_RESPONSE_HEADERS });
   }
 
   const [submission, queue] = await Promise.all([
@@ -86,5 +87,5 @@ export async function GET(
     },
     // Structured QA detail is an operator concern, not customer copy.
     qaReport: session.user.role === "ADMIN" ? (stageOutput.qaReport ?? null) : null,
-  });
+  }, { headers: PRIVATE_RESPONSE_HEADERS });
 }

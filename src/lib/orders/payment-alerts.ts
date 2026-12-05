@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { marketplaceDiagnostic } from "@/lib/marketplace/diagnostics";
 
 /**
  * Durable payment-reconciliation alerts.
@@ -106,14 +107,17 @@ export async function recordPaymentAlert(
       },
     });
   } catch (error) {
-    console.error(
-      JSON.stringify({
-        event: "payment-alert-record-failed",
-        kind: input.kind,
-        dedupeKey,
-        error: error instanceof Error ? error.message : String(error),
-      }),
-    );
+    // The free-text message is deliberately not emitted: it can embed a session
+    // id, an order reference or a customer value that no pattern reliably
+    // recognises. The correlation id and the failure name are enough to act.
+    marketplaceDiagnostic({
+      event: "payment-alert-record-failed",
+      severity: "error",
+      responder: "commerce-oncall",
+      recovery:
+        "The durable alert row was not written, so /admin/orders will not show this condition. Re-read the order payment history before acting; the underlying condition is still live.",
+      context: { kind: input.kind, dedupeKey, failure: error },
+    });
   }
 }
 

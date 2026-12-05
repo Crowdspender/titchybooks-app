@@ -1,4 +1,12 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+// Route handlers are invoked directly here, outside a Next.js request scope, so
+// the real `after()` throws and would turn an accepted response into a 500.
+// Every other next/server export stays real; the wakeQueue/after wiring itself
+// is covered by the dedicated queue unit suites.
+vi.mock('next/server', async importOriginal => ({
+  ...await importOriginal<typeof import('next/server')>(),
+  after: () => {},
+}));
 import { Prisma } from '@prisma/client';
 import { db, createDraft, createUser, cleanupFixtures } from '../fixtures/database';
 import { imageElement, sceneWithText, textElement } from '../fixtures/scenes';
@@ -194,7 +202,11 @@ describe('editor API and transactional submission', () => {
     const draft = await createDraft(session.user!.id);
     await db.submissionPage.delete({ where: { submissionId_pageLabel: { submissionId: draft.id, pageLabel: 'PAGE_7' } } });
     expect((await submit(request(), params(draft.id))).status).toBe(400);
-    expect(await db.renderJob.count()).toBe(0);
+    // Scoped to this draft, as the enqueue assertion above already is. A
+    // whole-table count made this test depend on the render queue being globally
+    // empty, so a job left behind by another lane failed it even though the
+    // rollback under test had behaved correctly.
+    expect(await db.renderJob.count({ where: { submissionId: draft.id } })).toBe(0);
     expect((await db.submission.findUniqueOrThrow({ where: { id: draft.id } })).status).toBe('DRAFT');
   });
 

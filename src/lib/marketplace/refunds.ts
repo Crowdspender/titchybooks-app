@@ -7,6 +7,7 @@ import { requirePublicationAdmin } from './publications';
 import { marketplaceOrderView } from './order-readers';
 import { marketplacePaymentProofSchema, marketplaceSettlementItem } from './settlement';
 import { allocateRefundItem, allocateShippingRefund, refundRequestSchema, ZERO_REFUND, type RefundTotals } from './refund-allocation';
+import { recordCommerceNotification } from './notifications';
 import { integer, pence } from './pricing/money';
 import { projectPayment } from '@/lib/orders/payment-state';
 
@@ -197,5 +198,11 @@ export async function resolveMarketplaceRefund(tx: Prisma.TransactionClient, ope
     }
   }
   await tx.$executeRaw`SET CONSTRAINTS "RefundResolution_finance_complete" IMMEDIATE`;
+  // The terminal outcome and the intent to tell the buyer commit together.
+  // Delivery is a separate retryable step, so a mail failure cannot undo a
+  // resolved refund and a crash cannot lose the committed intent.
+  await recordCommerceNotification(tx, { dedupeKey: `refund-resolved:${refund.id}`, kind: 'refund-resolved',
+    orderId: order.id, recipientUserId: order.userId,
+    payload: { refundId: refund.id, status, amountPence: refund.amountPence } });
   return { resolution, created: true };
 }

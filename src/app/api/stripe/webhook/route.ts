@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import type Stripe from "stripe";
 import { getStripeClient } from "@/lib/stripe";
 import { processSignedPaymentEvent } from "@/lib/orders/payment-events";
+import { CORRELATION_HEADER, correlationIdFromRequest, marketplaceDiagnostic, runWithCorrelation } from "@/lib/marketplace/diagnostics";
 
 export const dynamic = "force-dynamic";
 
@@ -16,18 +17,37 @@ export const dynamic = "force-dynamic";
  * transaction; payment history never overwrites physical fulfillment.
  */
 export async function POST(request: NextRequest) {
+  // One id for the whole delivery, so the webhook, the attempt it touches and
+  // the reconciliation it triggers are one trace rather than three.
+  const correlationId = correlationIdFromRequest(request);
+  const respond = (body: unknown, status: number) => {
+    const response = NextResponse.json(body, { status });
+    response.headers.set(CORRELATION_HEADER, correlationId);
+    return response;
+  };
+
   const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
   if (!webhookSecret) {
-    console.error(JSON.stringify({ event: "stripe-webhook-misconfigured" }));
-    return NextResponse.json(
-      { error: "Webhook endpoint is not configured" },
-      { status: 503 },
-    );
+    marketplaceDiagnostic({
+      event: "stripe-webhook-misconfigured",
+      severity: "error",
+      correlationId,
+      responder: "platform-oncall",
+      recovery: "Set STRIPE_WEBHOOK_SECRET to the signing secret of the endpoint in the correct Stripe account and mode. Deliveries are being rejected, so no payment state is advancing.",
+      context: { endpoint: "stripe-webhook" },
+    });
+    return respond({ error: "Webhook endpoint is not configured" }, 503);
   }
 
   const signature = request.headers.get("stripe-signature");
   if (!signature) {
-    return NextResponse.json({ error: "Missing stripe-signature header" }, { status: 400 });
+    marketplaceDiagnostic({
+      event: "stripe-webhook-unsigned",
+      severity: "warn",
+      correlationId,
+      context: { endpoint: "stripe-webhook" },
+    });
+    return respond({ error: "Missing stripe-signature header" }, 400);
   }
 
   // constructEvent needs the exact raw bytes that Stripe signed.
@@ -35,23 +55,38 @@ export async function POST(request: NextRequest) {
   let event: Stripe.Event;
   try {
     event = getStripeClient().webhooks.constructEvent(rawBody, signature, webhookSecret);
-  } catch {
-    return NextResponse.json({ error: "Invalid signature" }, { status: 400 });
+  } catch (error) {
+    marketplaceDiagnostic({
+      event: "stripe-webhook-signature-rejected",
+      severity: "warn",
+      correlationId,
+      responder: "platform-oncall",
+      recovery: "Confirm the signing secret matches this endpoint and that no proxy rewrote the raw body. An unsigned delivery is never processed.",
+      context: { endpoint: "stripe-webhook", failure: error },
+    });
+    return respond({ error: "Invalid signature" }, 400);
   }
 
   try {
-    await processSignedPaymentEvent(event);
-  } catch {
+    await runWithCorrelation(correlationId, () => processSignedPaymentEvent(event));
+  } catch (error) {
     // Non-2xx makes Stripe retry the delivery with backoff.
-    console.error(
-      JSON.stringify({
-        event: "stripe-webhook-error",
+    marketplaceDiagnostic({
+      event: "stripe-webhook-error",
+      severity: "error",
+      correlationId,
+      responder: "commerce-oncall",
+      recovery: "Reconcile the order from canonical provider state. Never create a replacement Checkout session to clear a failed delivery; the durable event and its failure evidence are retained.",
+      context: {
+        endpoint: "stripe-webhook",
         eventId: event.id,
+        eventType: event.type,
         outcome: "canonical-reconciliation-failed",
-      }),
-    );
-    return NextResponse.json({ error: "Processing failed" }, { status: 500 });
+        failure: error,
+      },
+    });
+    return respond({ error: "Processing failed" }, 500);
   }
 
-  return NextResponse.json({ received: true });
+  return respond({ received: true }, 200);
 }
