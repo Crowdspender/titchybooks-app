@@ -86,7 +86,15 @@ for (const width of [390, 1440]) {
     const overview = await page.request.get('/api/admin/marketplace/finance'); expect(overview.status()).toBe(200);
     expect(overview.headers()['cache-control']).toContain('private, no-store');
     const body = { action: 'POLICY', confirmed: false, data: { digitalHoldDays: 0, physicalHoldDays: 0, evidenceReference: 'Unconfirmed synthetic test only' } };
-    expect((await page.request.post('/api/admin/marketplace/finance', { headers: { Origin: new URL(page.url()).origin }, data: body })).status()).toBe(400);
+    const origin = { Origin: new URL(page.url()).origin };
+    // Step-up is enforced before the body is parsed, so the unconfirmed-write
+    // rejection below is only reachable once the operator has confirmed their
+    // password. Assert the refusal FIRST: without it the 400 would pass for the
+    // wrong reason and the step-up control would be untested here.
+    expect((await page.request.post('/api/admin/marketplace/finance', { headers: origin, data: body })).status()).toBe(403);
+    expect((await page.request.post('/api/admin/marketplace/step-up', { headers: origin, data: { password: 'Not-the-operator-password-42!' } })).status()).toBe(403);
+    expect((await page.request.post('/api/admin/marketplace/step-up', { headers: origin, data: { password } })).status()).toBe(200);
+    expect((await page.request.post('/api/admin/marketplace/finance', { headers: origin, data: body })).status()).toBe(400);
     expect((await page.request.post('/api/admin/marketplace/finance', { headers: { Origin: 'https://untrusted.example.invalid' }, data: { ...body, confirmed: true } })).status()).toBe(403);
     expect((await page.request.get('/api/admin/marketplace/finance?orderId=unknown-order')).status()).toBe(404);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

@@ -77,3 +77,21 @@ export const ACCEPTED_IMAGE_TYPES = [
 ] as const;
 
 export const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
+
+/**
+ * Headers for authenticated JSON responses that can carry private or personal
+ * data. Route handlers are not edge-cached by default, but an absent
+ * Cache-Control still permits heuristic caching by a browser or an intermediary
+ * proxy, so a private GET states it explicitly. `Vary: Cookie` is the second
+ * half of the guarantee: it stops a shared cache reusing one user's response for
+ * another even if it ignores `no-store`.
+ *
+ * PDF and marketplace responses carry their own stricter sets; see
+ * `privatePdfHeaders` in `src/lib/pdf/download.ts` and
+ * `MARKETPLACE_PRIVATE_HEADERS` in `src/lib/marketplace/http.ts`.
+ */
+export const PRIVATE_RESPONSE_HEADERS = {
+  "Cache-Control": "private, no-store",
+  Vary: "Cookie",
+  "X-Content-Type-Options": "nosniff",
+} as const;

@@ -256,7 +256,10 @@ describe('OFFLINE UNIT: TEST-TRUST / fixture storage', () => {
     const policies = digitalPolicyContents(), vector = pricingDependencyVector(sandboxPricing(), ['DIGITAL']);
     for (const ref of vector.references) expect(policies[ref.kind]).toEqual({ componentDigests: [ref.componentDigest] });
   });
-  it('generates genuine bounded geometry and distinct bcrypt identities in memory', async () => {
+  // Real bcrypt identities plus two synthetic PDFs: CPU-bound, so the budget
+  // bounds a hang rather than a loaded run. Under full-suite parallel load a
+  // starved worker exceeds the 5000ms default; no assertion is relaxed.
+  it('generates genuine bounded geometry and distinct bcrypt identities in memory', { timeout: 60000 }, async () => {
     for (const kind of ['print', 'reading'] as const) { const pdf = await syntheticPdf(kind); expect(pdf.sha256).toBe(sha256(pdf.bytes)); expect(pdf.inspection.pageCount).toBeGreaterThan(0); }
     const identities = await syntheticIdentities(); expect(new Set(identities.map(i => i.password)).size).toBe(4);
     for (const identity of identities) expect(await compare(identity.password, identity.passwordHash)).toBe(true);
@@ -370,7 +373,7 @@ describe('OFFLINE UNIT: copy, exact patches, environment and native guard', () =
   it('blocks TCP/fetch/DNS/native engines in a guarded child before dispatch', () => {
     const env = buildEnvironment(process.cwd());
     const script = "import net from 'node:net';import dns from 'node:dns';let n=0;for(const f of [()=>net.connect(1,'127.0.0.1'),()=>dns.lookup('localhost'),()=>process.dlopen({},'query_engine.node')]){try{f()}catch(e){if(e.code?.startsWith('OFFLINE_'))n++}}try{await fetch('https://api.stripe.com')}catch(e){if(e.code==='OFFLINE_SOCKET_FORBIDDEN')n++}console.log(n);";
-    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env, encoding: 'utf8', timeout: 10000 });
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env, encoding: 'utf8', timeout: 60000 });
     expect(result.status).toBe(0); expect(result.stdout.trim()).toBe('4');
   });
   it('the base runner cannot select a developer DB through environment fallback', () => { expect(offlineTestEnvironment().TEST_DATABASE_URL).toBe(''); });

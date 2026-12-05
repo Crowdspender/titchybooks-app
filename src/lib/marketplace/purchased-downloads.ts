@@ -7,6 +7,7 @@ import { artifactFilename } from '@/lib/pdf/artifacts';
 import { PdfTransferError, preparePdfTransfer, type PdfTransferOutcome } from '@/lib/pdf/transport';
 import { findPurchasedEdition, requirePurchasedArtifact } from './purchases';
 import { MAX_PUBLICATION_PDF_BYTES } from './retained-storage';
+import { CORRELATION_HEADER, currentCorrelationId, marketplaceDiagnostic, newCorrelationId } from './diagnostics';
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 type AuditOutcome = PdfTransferOutcome | 'DENIED' | 'RATE_LIMITED';
@@ -82,12 +83,34 @@ export async function purchasedPdfResponse(request: Request, id: string, actorId
       'Content-Length': String(transfer.size), 'Content-Disposition': `attachment; filename="${artifactFilename(kind, authorized.view.title)}"` } });
   } catch (cause) {
     const status = cause instanceof PdfTransferError ? cause.status : 503;
+    // The durable audit row id is the natural correlation anchor: it ties this
+    // log line to the recorded request without exposing the buyer.
+    const correlationId = auditId ?? currentCorrelationId() ?? newCorrelationId();
     if (auditId) {
       try { await observe(request.signal.aborted ? 'CANCELED' : status === 429 ? 'RATE_LIMITED' : status < 500 && (status !== 404 || !transportAuthorized) ? 'DENIED' : 'FAILED'); }
-      catch { console.error(JSON.stringify({ event: 'purchased-download-audit-unavailable', requestId: auditId })); }
+      catch (auditError) {
+        marketplaceDiagnostic({
+          event: 'purchased-download-audit-unavailable',
+          severity: 'error',
+          correlationId,
+          responder: 'storage-oncall',
+          recovery: 'The durable download audit row could not be written. Access was already refused or failed; never treat a missing audit row as a completed transfer.',
+          context: { entitlementId: id, failure: auditError },
+        });
+      }
     }
-    if (!(cause instanceof PdfTransferError)) console.error(JSON.stringify({ event: 'purchased-download-unavailable', requestId: auditId }));
+    if (!(cause instanceof PdfTransferError)) {
+      marketplaceDiagnostic({
+        event: 'purchased-download-unavailable',
+        severity: 'error',
+        correlationId,
+        responder: 'storage-oncall',
+        recovery: 'Verify the retained object bytes and version id before concluding anything is wrong with the edition. An AI generation outage does not make an already-qualified stored PDF unsellable: qualification is sealed and its retained bytes do not depend on the AI queue.',
+        context: { entitlementId: id, status, failure: cause },
+      });
+    }
     const response = pdfErrorResponse(request, status, cause instanceof PdfTransferError ? cause.message : 'The PDF request could not be started. Please retry.');
+    response.headers.set(CORRELATION_HEADER, correlationId);
     if (retryAfter) response.headers.set('Retry-After', String(retryAfter));
     // HEAD errors remain metadata-only too, even for native browser Accept headers.
     return method === 'HEAD' ? new NextResponse(null, { status: response.status, headers: response.headers }) : response;

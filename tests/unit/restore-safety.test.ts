@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { assertScratch, canonicalCheck, cleanupOwnedScratch, restoreTarget, scratchNames } from '../../scripts/test-restore.mts';
+import { assertScratch, canonicalCheck, cleanupOwnedScratch, restoreTarget, scratchNames, summarizeCriticalCases } from '../../scripts/test-restore.mts';
 import { assertOwnedShutdownContainer } from '../../scripts/test-checkout-shutdown.mts';
 
 afterEach(() => vi.unstubAllEnvs());
@@ -60,10 +60,20 @@ describe('disposable restore target safety', () => {
       expect(drop).not.toHaveBeenCalled();
     }
   });
-  it.each(['55432', '55433'])('accepts the explicit local PG target on %s', port => {
+  it.each([['55432', 16], ['55433', 17]] as const)('accepts an explicitly designated local PG target on %s', (port, major) => {
     const url = raw.replace('55433', port); vi.stubEnv('TEST_DATABASE_URL', url);
-    expect(restoreTarget(url).major).toBe(port === '55432' ? 16 : 17);
+    vi.stubEnv('RESTORE_CONTAINER', `titchybook-restore-pg${major}`); vi.stubEnv('RESTORE_MAJOR', String(major));
+    expect(restoreTarget(url)).toMatchObject({ container: `titchybook-restore-pg${major}`, major, base: 'app_test' });
   });
+  // A target is never inferred. Every refusal must happen before any Docker call.
+  for (const [container, major] of [['', '16'], ['Titchybook Restore', '16'], ['titchybook-restore-pg16', '15'],
+    ['titchybook-restore-pg16', ''], ['titchybook-restore-pg16', '16.4'], ['-leading-dash', '16'], ['titchybook-restore-pg16', '18']] as const) {
+    it(`refuses an undeclared or unsafe designation (${container || 'none'}, ${major || 'none'})`, () => {
+      vi.stubEnv('TEST_DATABASE_URL', raw);
+      vi.stubEnv('RESTORE_CONTAINER', container); vi.stubEnv('RESTORE_MAJOR', major);
+      expect(() => restoreTarget(raw)).toThrow();
+    });
+  }
   it.each([
     raw.replace('127.0.0.1', 'remote.example.invalid'),
     raw.replace('app_test', 'application'),
@@ -75,10 +85,12 @@ describe('disposable restore target safety', () => {
     raw + '?options=unsafe',
   ])('fails closed before any Docker operation for %s', url => {
     vi.stubEnv('TEST_DATABASE_URL', url);
+    vi.stubEnv('RESTORE_CONTAINER', 'titchybook-restore-pg17'); vi.stubEnv('RESTORE_MAJOR', '17');
     expect(() => restoreTarget(url)).toThrow();
   });
   it('cannot silently substitute another supplied URL', () => {
     vi.stubEnv('TEST_DATABASE_URL', raw);
+    vi.stubEnv('RESTORE_CONTAINER', 'titchybook-restore-pg17'); vi.stubEnv('RESTORE_MAJOR', '17');
     expect(() => restoreTarget(raw.replace('app_test', 'other_test'))).toThrow();
   });
   it('normalizes only observed associative AND grouping, not changed financial rules', () => {
@@ -152,6 +164,52 @@ describe('disposable restore target safety', () => {
   });
   it('allows only the public schema override', () => {
     vi.stubEnv('TEST_DATABASE_URL', raw + '?schema=public');
+    vi.stubEnv('RESTORE_CONTAINER', 'titchybook-restore-pg17'); vi.stubEnv('RESTORE_MAJOR', '17');
     expect(restoreTarget(raw + '?schema=public').base).toBe('app_test');
   });
+});
+describe('critical restore case reporting', () => {
+  const races = 'scratch-only committed acceptance races and retained sold editions';
+  const production = 'scratch-only committed acceptance production recovery replacement and physical release';
+  const restored = 'scratch-only restored production recovery replacement and physical release guards';
+  function vitestReport(entries: Array<[string, string]>) {
+    const assertionResults = entries.map(([title, status]) => ({ ancestorTitles: [], fullName: title, title, status, failureMessages: [] }));
+    return { numTotalTests: assertionResults.length, numPassedTests: assertionResults.filter(a => a.status === 'passed').length,
+      numFailedTests: assertionResults.filter(a => a.status === 'failed').length,
+      numPendingTests: assertionResults.filter(a => a.status !== 'passed' && a.status !== 'failed').length,
+      testResults: [{ assertionResults }] };
+  }
+  it('identifies executed versus skipped critical cases instead of trusting a zero exit code', () => {
+    const summary = summarizeCriticalCases(vitestReport([[races, 'passed'], [production, 'passed'],
+      [restored, 'skipped'], ['ordinary committed acceptance', 'passed']]), [races, production]);
+    expect(summary.counts).toEqual({ total: 3, executed: 2, skipped: 1, failed: 0 });
+    expect(summary.executed).toEqual([races, production]);
+    expect(summary.skipped).toEqual([restored]);
+    expect(summary.run).toEqual({ total: 4, passed: 3, failed: 0, pending: 1 });
+  });
+  it('fails closed when a required critical case was skipped rather than executed', () => {
+    expect(() => summarizeCriticalCases(vitestReport([[races, 'passed'], [production, 'skipped']]), [races, production]))
+      .toThrow(/did not execute/);
+  });
+  it('fails closed when a critical case failed', () => {
+    expect(() => summarizeCriticalCases(vitestReport([[races, 'failed']]), [races])).toThrow(/failed/);
+  });
+  it('fails closed when a renamed critical case no longer matches the lane filter', () => {
+    expect(() => summarizeCriticalCases(vitestReport([['committed acceptance races and retained sold editions', 'passed']]), [races]))
+      .toThrow(/did not execute/);
+  });
+  const malformed: Array<[string, unknown]> = [
+    ['a non-object report', 'not json'],
+    ['a null report', null],
+    ['a missing testResults', { numTotalTests: 1, numPassedTests: 1, numFailedTests: 0, numPendingTests: 0 }],
+    ['missing run counts', { testResults: [{ assertionResults: [] }] }],
+    ['a malformed assertion', { numTotalTests: 1, numPassedTests: 1, numFailedTests: 0, numPendingTests: 0,
+      testResults: [{ assertionResults: [{ fullName: 1, status: 'passed' }] }] }],
+    ['an unrecognized critical status', vitestReport([[races, 'unknown']])],
+  ];
+  for (const [label, report] of malformed) {
+    it(`refuses ${label} rather than assuming a critical case ran`, () => {
+      expect(() => summarizeCriticalCases(report, [races])).toThrow();
+    });
+  }
 });

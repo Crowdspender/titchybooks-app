@@ -59,6 +59,27 @@ jobs:
             exit 1
           fi
 
+      - name: Drain commerce notification outbox
+        env:
+          PROD_URL: ${{ secrets.PROD_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          # Commerce notification intents are committed inside the settlement and
+          # refund transactions, so this step can only move them to SENT, to a
+          # later attempt, or to the dead-letter queue. It never touches paid
+          # state. Assert the exact 200 for the same reason as the queues above:
+          # a 302 SSO redirect or a 401 secret mismatch must fail loudly rather
+          # than look like an empty drain.
+          code=$(curl -sS -o /tmp/notification-drain.json -w '%{http_code}' -X POST "$PROD_URL/api/notifications/drain" \
+            -H "authorization: Bearer $CRON_SECRET" \
+            --max-time 90)
+          cat /tmp/notification-drain.json; echo
+          echo "[notification drain http $code]"
+          if [ "$code" != 200 ]; then
+            echo "::error::Commerce notification drain returned HTTP $code, expected 200 (302 = Vercel SSO protection, 401 = CRON_SECRET mismatch)"
+            exit 1
+          fi
+
       - name: Check queue health
         env:
           PROD_URL: ${{ secrets.PROD_URL }}

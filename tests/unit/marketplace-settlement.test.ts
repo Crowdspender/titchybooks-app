@@ -151,9 +151,11 @@ function recoveryFixture() {
     marketplaceSettlement: { findUnique: async () => settlement,
       create: vi.fn(async () => (settlement = { id: 'settlement' })) },
     fulfillmentJob: { create: vi.fn(async () => ({ id: 'job' })) },
-    downloadEntitlement: { create: vi.fn(async () => ({})) },
+    downloadEntitlement: { create: vi.fn(async () => ({ id: 'entitlement' })) },
     fulfillmentItem: { create: vi.fn(async () => ({})) },
     commissionEntry: { create: vi.fn(async () => ({})) },
+    // The notification outbox commits its intent inside this same transaction.
+    commerceNotification: { createMany: vi.fn(async () => ({ count: 1 })) },
   };
   Object.assign(mocks.db, tx, { $transaction: async (callback: (client: typeof tx) => Promise<unknown>) => {
     expect(transactionOpen).toBe(false);
@@ -202,7 +204,12 @@ it('recovers a signed historical payment while fresh mixed checkout is unavailab
   const log = vi.spyOn(console, 'error').mockImplementation(() => {});
   mocks.read.mockRejectedValueOnce(new Error('Synthetic canonical read unavailable'));
   expect((await receiveStripeWebhook(request())).status).toBe(500);
-  expect(log).toHaveBeenCalledOnce();
+  // The reconciliation wrapper adds one correlated record on top of the
+  // pre-existing failure line, and neither may reproduce rejected input.
+  expect(log).toHaveBeenCalledTimes(2);
+  const emitted = log.mock.calls.map(call => String(call[0]));
+  expect(emitted.some(line => line.includes('payment-reconciliation-failed'))).toBe(true);
+  expect(emitted.join('\n')).not.toContain('do-not-retain@example.invalid');
   expect(events.get(eventId)).toMatchObject({ status: 'FAILED', orderId: sold.id, attemptId: proof.attemptId });
   expect(JSON.stringify(events.get(eventId))).not.toContain('do-not-retain@example.invalid');
   expect(order()).toMatchObject({ status: 'PENDING_PAYMENT', paymentHold: true });

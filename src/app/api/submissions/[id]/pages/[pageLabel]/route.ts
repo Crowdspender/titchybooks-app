@@ -4,13 +4,14 @@ import { auth } from '@/auth';
 import { prisma } from '@/lib/prisma';
 import { editorPageLabelSchema, parseEditorScene } from '@/lib/editor/schema';
 import { errorResponse, savePage, SubmissionError } from '@/lib/editor/submission-store';
+import { PRIVATE_RESPONSE_HEADERS } from '@/lib/constants';
 
 export const dynamic = 'force-dynamic';
 type Context = { params: Promise<{ id: string; pageLabel: string }> };
 
 export async function GET(_request: Request, { params }: Context) {
   const session = await auth();
-  if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401, headers: PRIVATE_RESPONSE_HEADERS });
   try {
     const { id, pageLabel } = await params;
     const label = editorPageLabelSchema.parse(pageLabel);
@@ -24,7 +25,7 @@ export async function GET(_request: Request, { params }: Context) {
       where: { templateId, pageLabel: label }, orderBy: { order: 'asc' },
       select: { pageLabel: true, elementJson: true },
     }) : [];
-    return NextResponse.json({ page: { ...page, scene: parseEditorScene(page.sceneJson) }, templateElements });
+    return NextResponse.json({ page: { ...page, scene: parseEditorScene(page.sceneJson) }, templateElements }, { headers: PRIVATE_RESPONSE_HEADERS });
   } catch (error) { return errorResponse(error); }
 }
 

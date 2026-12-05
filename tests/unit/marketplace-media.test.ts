@@ -97,10 +97,21 @@ describe('anonymous basket display route', () => {
   });
   it('preserves the closed catalog gate without leaking its internal configuration', async () => {
     vi.mocked(catalogBasket).mockRejectedValueOnce(new MarketplaceUnavailable('catalog'));
-    const response = await post(JSON.stringify(selection));
-    expect(response.status).toBe(503);
-    expect(response.headers.get('Cache-Control')).toContain('no-store');
-    expect(await response.json()).toEqual({ error: new MarketplaceUnavailable('catalog').message });
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const failure = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const response = await post(JSON.stringify(selection));
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Cache-Control')).toContain('no-store');
+      expect(await response.json()).toEqual({ error: new MarketplaceUnavailable('catalog').message });
+      // A deliberately closed gate is an expected state, not an incident: it is
+      // correlated, but it raises no responder and no recovery step.
+      expect(failure).not.toHaveBeenCalled();
+      const record = JSON.parse(String(info.mock.calls[0][0]));
+      expect(record).toMatchObject({ event: 'marketplace-request-failed', severity: 'info', context: { status: 503 } });
+      expect(record.responder).toBeUndefined();
+      expect(record.recovery).toBeUndefined();
+    } finally { info.mockRestore(); failure.mockRestore(); }
   });
   it.each(['{invalid', '', JSON.stringify({ ...selection, price: 1 }),
     JSON.stringify({ version: 1, lines: [{ ...line, quantity: 0 }] }),
@@ -133,7 +144,17 @@ describe('anonymous basket display route', () => {
       expect(response.status).toBe(500);
       const body = await response.text();
       expect(body).not.toContain('private-master-key'); expect(body).not.toContain('buyer@example.invalid');
-      expect(log).toHaveBeenCalledWith('Marketplace operation failed', 'Error');
+      const emitted = log.mock.calls.map(call => String(call[0]));
+      // The diagnostic must not reproduce the failure's free-text message: it is
+      // unbounded and can embed a storage key or customer data.
+      expect(emitted.join('\n')).not.toContain('private-master-key');
+      expect(emitted.join('\n')).not.toContain('buyer@example.invalid');
+      const record = JSON.parse(emitted.find(line => line.includes('marketplace-request-failed'))!);
+      expect(record).toMatchObject({ event: 'marketplace-request-failed', severity: 'error', responder: 'commerce-oncall' });
+      expect(record.context.failure.errorName).toBe('Error');
+      expect(record.context.failure.errorMessage).toBeUndefined();
+      // A customer can quote the returned id and an operator can find the record.
+      expect(response.headers.get('x-correlation-id')).toBe(record.correlationId);
     } finally { log.mockRestore(); }
   });
 });

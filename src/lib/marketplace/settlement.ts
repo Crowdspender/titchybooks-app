@@ -6,6 +6,7 @@ import type { OrderLifecycleCommand, OrderLifecycleResult } from '@/lib/orders/l
 import { projectPayment } from '@/lib/orders/payment-state';
 import { marketplaceOrderView } from './order-readers';
 import { requirePublicationAdmin } from './publications';
+import { recordCommerceNotification } from './notifications';
 import { commissionSchema } from './pricing/schema';
 
 const amount = z.number().int().min(0).max(99999999);
@@ -122,11 +123,13 @@ export async function applyMarketplaceSettlement(
   const physical = plans.filter(plan => plan.item.format === 'PHYSICAL');
   const job = physical.length ? await tx.fulfillmentJob.create({ data: { orderId: current.id, settlementId: settlement.id,
     shippingSnapshot: json(current.shippingSnapshot), createdAt: paidAt } }) : null;
+  const digitalEntitlements: string[] = [];
   for (const { item, eligibility, commissionRule, manifest } of plans) {
     if (item.format === 'DIGITAL') {
-      await tx.downloadEntitlement.create({ data: { settlementId: settlement.id, orderItemId: item.id, buyerId: current.userId,
+      const entitlement = await tx.downloadEntitlement.create({ data: { settlementId: settlement.id, orderItemId: item.id, buyerId: current.userId,
         versionId: item.versionId, printArtifactId: item.printArtifactId, readingArtifactId: item.readingArtifactId,
         licenseSnapshot: json(current.licenseSnapshot), createdAt: paidAt } });
+      digitalEntitlements.push(entitlement.id);
     } else {
       await tx.fulfillmentItem.create({ data: { jobId: job!.id, orderItemId: item.id, versionId: item.versionId,
         printArtifactId: item.printArtifactId, quantity: item.quantity, manifest: json(manifest), createdAt: paidAt } });
@@ -135,6 +138,16 @@ export async function applyMarketplaceSettlement(
       orderId: current.id, orderItemId: item.id, authorId: item.authorId, versionId: item.versionId, eligibility,
       quantity: item.quantity, eligibleNetPence: item.eligibleNetPence, commissionRule: json(commissionRule),
       amountPence: BigInt(item.commissionPence), createdAt: paidAt } });
+  }
+  // The intent to notify the buyer commits with the money. Delivery is a
+  // separate retryable step, so a mail transport failure can never roll back a
+  // paid order and a crash can never lose the committed intent.
+  await recordCommerceNotification(tx, { dedupeKey: `order-paid:${settlement.id}`, kind: 'order-paid',
+    orderId: current.id, recipientUserId: current.userId,
+    payload: { settlementId: settlement.id, amountPence: current.expectedMinorAmount!, currency: current.currency } });
+  for (const entitlementId of digitalEntitlements) {
+    await recordCommerceNotification(tx, { dedupeKey: `download-available:${entitlementId}`, kind: 'download-available',
+      orderId: current.id, recipientUserId: current.userId, payload: { entitlementId } });
   }
   // Detect omitted side effects before Prisma's interactive COMMIT can report
   // false success on a deferred-constraint rollback. All errors escape intact.

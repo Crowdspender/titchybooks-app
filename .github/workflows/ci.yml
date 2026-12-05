@@ -55,3 +55,53 @@ jobs:
             playwright-report/
             test-results/
           retention-days: 7
+  # Committed acceptance races only run inside invocation-owned restore scratch
+  # databases, so ordinary CI never executes them. This lane owns a disposable
+  # container per PostgreSQL major and designates it explicitly: the orchestrator
+  # refuses to infer a target from a shared default port, refuses non-owned and
+  # non-test names, and fails when a required critical case is skipped instead of
+  # executed or when the migrated scratch schema drifts from prisma/schema.prisma.
+  restore:
+    name: restore qualification (PG${{ matrix.pg }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [16, 17]
+    env:
+      RESTORE_CONTAINER: titchybook-restore-pg${{ matrix.pg }}
+      RESTORE_MAJOR: ${{ matrix.pg }}
+      TEST_DATABASE_URL: postgresql://titchybook_test:local_test_only@127.0.0.1:55432/titchybook_restore_test
+      DATABASE_URL: postgresql://titchybook_test:local_test_only@127.0.0.1:55432/titchybook_restore_test
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate
+      - name: start disposable PostgreSQL ${{ matrix.pg }}
+        run: |
+          docker run -d --name "$RESTORE_CONTAINER" \
+            -e POSTGRES_USER=titchybook_test \
+            -e POSTGRES_PASSWORD=local_test_only \
+            -e POSTGRES_DB=titchybook_restore_test \
+            -p 127.0.0.1:55432:5432 "postgres:${{ matrix.pg }}"
+          for attempt in $(seq 1 30); do
+            if docker exec "$RESTORE_CONTAINER" pg_isready -U titchybook_test -d titchybook_restore_test; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs "$RESTORE_CONTAINER"
+          exit 1
+      - run: node node_modules/tsx/dist/cli.mjs scripts/test-db.ts restore
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: restore-evidence-pg${{ matrix.pg }}
+          path: test-results/batch7-restore-pg${{ matrix.pg }}/
+          retention-days: 7

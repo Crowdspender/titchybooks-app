@@ -3,6 +3,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { compare, hash } from 'bcryptjs';
 import { cleanupFixtures, createUser, db } from '../fixtures/database';
 import { prisma } from '@/lib/prisma';
+import { sessionBinding, verifySessionBinding, verifySessionEpoch } from '@/lib/session-binding';
 import { POST as reset } from '@/app/api/auth/reset-password/route';
 
 vi.mock('bcryptjs', async () => {
@@ -32,11 +33,21 @@ afterAll(async () => { await prisma.$disconnect(); await db.$disconnect(); });
 
 it('redeems once, clears both fields, validates the new password, and refuses reuse', async () => {
   const { user, token } = await issued();
+  const bindingBeforeReset = sessionBinding(user.passwordHash);
   expect((await reset(request(token))).status).toBe(200);
   const stored = await db.user.findUniqueOrThrow({ where: { id: user.id } });
   expect(await compare('Reset-fixture-password-42!', stored.passwordHash)).toBe(true);
   expect(stored.passwordResetToken).toBeNull();
   expect(stored.passwordResetExpires).toBeNull();
+  // Every session issued before the reset must stop authenticating, not merely
+  // lose privilege: the credential binding in its token no longer matches.
+  expect(verifySessionBinding(bindingBeforeReset, stored.passwordHash)).toBe('REVOKED');
+  expect(verifySessionBinding(sessionBinding(stored.passwordHash), stored.passwordHash)).toBe('VALID');
+  // The epoch moves in the same statement, so the reset revokes on both axes
+  // and cannot be half-applied by a concurrent reader.
+  expect(stored.sessionEpoch).toBe(1);
+  expect(verifySessionEpoch(0, stored.sessionEpoch)).toBe('STALE');
+  expect(verifySessionEpoch(stored.sessionEpoch, stored.sessionEpoch)).toBe('CURRENT');
   expect((await reset(request(token, 'Second-password-42!'))).status).toBe(400);
   expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).passwordHash).toBe(stored.passwordHash);
 });
@@ -73,7 +84,11 @@ it('refuses an expired or unknown token without changing the password', async ()
   const { user, token } = await issued(new Date(0));
   expect((await reset(request(token))).status).toBe(400);
   expect((await reset(request(randomBytes(32).toString('hex')))).status).toBe(400);
-  expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).passwordHash).toBe(user.passwordHash);
+  const stored = await db.user.findUniqueOrThrow({ where: { id: user.id } });
+  expect(stored.passwordHash).toBe(user.passwordHash);
+  // A refused redemption must not revoke anything either: a failed attempt
+  // cannot be used to sign the real owner out.
+  expect(stored.sessionEpoch).toBe(0);
 });
 
 it.each(['expiry', 'replacement'])('rechecks %s after hashing without consuming newer recovery authority', async condition => {

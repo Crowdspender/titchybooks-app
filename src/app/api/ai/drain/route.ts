@@ -4,6 +4,7 @@ import { processAiBookJob } from "@/lib/ai/pipeline";
 import { drainBudgetMs, isCronAuthorized, runDrain } from "@/lib/queue-drain";
 import { recordDrainRun } from "@/lib/queue-health";
 import { continueQueue, drainDispatchDeadline, wakeQueue } from "@/lib/queue-trigger";
+import { PRIVATE_RESPONSE_HEADERS } from "@/lib/constants";
 
 // Serverless drain for the AI book queue. Job submission and each drain wake
 // the next invocation directly; .github/workflows/drain.yml remains a backup.
@@ -13,7 +14,7 @@ export const maxDuration = 60;
 
 async function drain(req: Request) {
   if (!isCronAuthorized(req)) {
-    return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: "unauthorized" }, { status: 401, headers: PRIVATE_RESPONSE_HEADERS });
   }
   const startedAt = Date.now();
   const dispatchDeadline = drainDispatchDeadline(maxDuration * 1_000, startedAt);
@@ -31,7 +32,7 @@ async function drain(req: Request) {
   // on GitHub's throttled cron. An empty queue stops the continuation chain.
   after(() => continueQueue("ai", dispatchDeadline));
   if (summary.claimed > 0) wakeQueue("render", 0, dispatchDeadline);
-  return NextResponse.json({ queue: "ai", ...summary });
+  return NextResponse.json({ queue: "ai", ...summary }, { headers: PRIVATE_RESPONSE_HEADERS });
 }
 
 export async function POST(req: Request) {

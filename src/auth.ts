@@ -2,11 +2,16 @@ import NextAuth from "next-auth";
 import Credentials from "next-auth/providers/credentials";
 import { prisma } from "@/lib/prisma";
 import { clientIp, consumeRateLimit, releaseRateLimit } from "@/lib/rate-limit";
+import { sessionBinding, SessionRevokedError, verifySessionBinding, verifySessionEpoch } from "@/lib/session-binding";
 import { compare } from "bcryptjs";
 
 declare module "next-auth" {
   interface User {
     role: string;
+    // Credential binding issued at sign-in; never exposed through the session.
+    sessionBinding?: string | null;
+    // Revocation counter the token was issued at; never exposed through the session.
+    sessionEpoch?: number;
   }
   interface Session {
     user: {
@@ -22,6 +27,8 @@ declare module "@auth/core/jwt" {
   interface JWT {
     id: string;
     role: string;
+    binding?: string | null;
+    epoch?: number;
   }
 }
 
@@ -91,6 +98,8 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
           email: user.email,
           name: user.name,
           role: user.role,
+          sessionBinding: sessionBinding(user.passwordHash),
+          sessionEpoch: user.sessionEpoch,
         };
       },
     }),
@@ -110,6 +119,10 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       if (user) {
         token.id = user.id!;
         token.role = user.role;
+        token.binding = user.sessionBinding ?? null;
+        // Only stamped at sign-in. A refresh must not restamp it, or a revoked
+        // token would silently re-adopt the account's current epoch.
+        token.epoch = user.sessionEpoch ?? 0;
       }
       return token;
     },
@@ -121,9 +134,25 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       // this callback rejects, signing out a user whose JWT is still valid. Degrade
       // to USER instead — fail closed for privilege, keep the session alive.
       try {
-        const currentUser = await prisma.user.findUnique({ where: { id: token.id }, select: { role: true } });
-        session.user.role = currentUser?.role ?? "USER";
-      } catch {
+        const currentUser = await prisma.user.findUnique({
+          where: { id: token.id },
+          select: { role: true, passwordHash: true, sessionEpoch: true },
+        });
+        // A credential change, an explicit revocation or a deleted account must
+        // end the session outright: downgrading the role would leave a session
+        // issued before a password reset usable for everything a customer can
+        // still reach. The epoch check needs no session secret, so it still
+        // applies in environments where the credential binding is UNENFORCED.
+        if (
+          !currentUser ||
+          verifySessionBinding(token.binding, currentUser.passwordHash) === "REVOKED" ||
+          verifySessionEpoch(token.epoch, currentUser.sessionEpoch) === "STALE"
+        ) {
+          throw new SessionRevokedError();
+        }
+        session.user.role = currentUser.role;
+      } catch (error) {
+        if (error instanceof SessionRevokedError) throw error;
         session.user.role = "USER";
       }
       return session;

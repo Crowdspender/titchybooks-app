@@ -8,6 +8,21 @@ Companion document: [Separate preservation proposal](preservation-proposal.md).
 Only the requested review documents have been created; no application code or
 existing approved plan has been changed.
 
+> **Addendum, December 4, 2026.** The paragraphs above are preserved exactly as
+> written and record what was true when this register was authored. They no
+> longer describe the working tree. Uncommitted engineering work has since been
+> carried out under the marketplace production-readiness plan: session-epoch
+> invalidation, unified scoped pricing, the commerce notification outbox, the
+> dependency reachability probe, accepted-terms retrieval, and documentation. No
+> approval, credential, provider acceptance, migration against a database the
+> owner controls, commit, deployment or activation was performed, and all four
+> capability flags remain `false`. For what is true now, read
+> [phase-0/CURRENT_STATE_ADDENDUM.md](phase-0/CURRENT_STATE_ADDENDUM.md). For
+> the outstanding owner decisions, read
+> [launch-decision-briefs.md](launch-decision-briefs.md). The open items below
+> (G01/G02 and D01-D08) are unchanged and still require the authority they name;
+> nothing in the engineering work closed or pre-empted any of them.
+
 ## 1. Current implementation versus proposed design
 
 Verified from local code, without provider or database access:
@@ -545,14 +560,15 @@ be rewritten.
 
 ## 10. Premium AI cover images
 
-Premium cover generation is a per-job opt-in gated by the administrator-controlled
-`User.aiCoverPremium` flag. It is intentionally not tied to print quantity tiers or
-marketplace download entitlements: AI jobs have no pre-payment step, while those
-models price downstream print or purchased-edition transactions. A future paid
-upgrade can grant the same flag without changing the pipeline. Cover descriptions
-are persisted on `AiBookJob`, included in request idempotency digests, generated in
-COMPOSE, and stored as ordinary owned assets. Permanent generation failures fall
-back to the default cover; transient failures use the existing job retry budget.
+Premium cover generation is a per-job opt-in gated by the
+administrator-controlled `User.aiCoverPremium` flag. It is intentionally not
+tied to print quantity tiers or marketplace download entitlements: AI jobs have
+no pre-payment step, while those models price downstream print or
+purchased-edition transactions. A future paid upgrade can grant the same flag
+without changing the pipeline. Cover descriptions are persisted on `AiBookJob`,
+included in request idempotency digests, generated in COMPOSE, and stored as
+ordinary owned assets. Permanent generation failures fall back to the default
+cover; transient failures use the existing job retry budget.
 
 ## Review and authorization sequence
 

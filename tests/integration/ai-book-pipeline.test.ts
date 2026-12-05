@@ -841,7 +841,10 @@ describe('autonomous AI book pipeline', () => {
     expect(ai.prompts.at(-1)).toContain(BODY_TEXT);
   });
 
-  it('exhausts retries on persistent QA failure and leaves the submission PENDING', async () => {
+  // Retry exhaustion drives the full layout/pagination path several times: 17.7s
+  // measured in isolation against the lane's 30000ms default, so the budget
+  // bounds a hang rather than a loaded run. No assertion is relaxed.
+  it('exhausts retries on persistent QA failure and leaves the submission PENDING', { timeout: 120000 }, async () => {
     ai.texts['story-back-closing'] = 'MMMM '.repeat(104);
     const { jobId } = await enqueueAiBookJob(user.id, 'a very long book', templateId);
 

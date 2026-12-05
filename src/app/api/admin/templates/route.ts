@@ -1,7 +1,7 @@
 ﻿import { NextResponse } from "next/server";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
-import { SubmissionMode, SubmissionStatus } from "@/lib/constants";
+import { SubmissionMode, SubmissionStatus, PRIVATE_RESPONSE_HEADERS } from "@/lib/constants";
 import { createEmptySubmissionPageSeeds } from "@/lib/editor/validation";
 import { summarizePreflight } from "@/lib/ai/template-preflight";
 import { evaluateTemplateReadiness } from "@/lib/ai/template-readiness";
@@ -21,7 +21,7 @@ const createTemplateSchema = z.object({
 export async function GET() {
   const session = await auth();
   if (!session?.user?.id || session.user.role !== "ADMIN") {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    return NextResponse.json({ error: "Forbidden" }, { status: 403, headers: PRIVATE_RESPONSE_HEADERS });
   }
 
   const templates = await prisma.submission.findMany({
@@ -78,7 +78,7 @@ export async function GET() {
     };
   });
 
-  return NextResponse.json({ templates: result });
+  return NextResponse.json({ templates: result }, { headers: PRIVATE_RESPONSE_HEADERS });
 }
 
 // POST /api/admin/templates - Create new template

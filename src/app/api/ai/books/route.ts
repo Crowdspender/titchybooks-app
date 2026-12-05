@@ -7,6 +7,7 @@ import { deriveAiBookPhase } from "@/lib/ai/job-status";
 import { restoreCoverArt } from "@/lib/ai/covers";
 import { consumeRateLimit, tooManyRequests } from "@/lib/rate-limit";
 import { wakeQueue } from "@/lib/queue-trigger";
+import { PRIVATE_RESPONSE_HEADERS } from "@/lib/constants";
 
 export const dynamic = "force-dynamic";
 
@@ -36,7 +37,7 @@ const BOOK_JOB_SPACING = { limit: 1, windowMs: 10_000 };
 export async function GET() {
   const session = await auth();
   if (!session?.user?.id) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers: PRIVATE_RESPONSE_HEADERS });
   }
 
   // Ownership is applied in the query, not by the caller: a list endpoint that
@@ -108,7 +109,7 @@ export async function GET() {
     };
   });
 
-  return NextResponse.json({ premiumCovers: account?.aiCoverPremium === true, jobs: result });
+  return NextResponse.json({ premiumCovers: account?.aiCoverPremium === true, jobs: result }, { headers: PRIVATE_RESPONSE_HEADERS });
 }
 
 // POST /api/ai/books - start an autonomous AI book creation job

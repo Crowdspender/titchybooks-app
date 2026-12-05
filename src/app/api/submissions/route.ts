@@ -6,6 +6,7 @@ import { enqueueInTransaction } from "@/lib/pdf/render-job";
 import { errorResponse, SubmissionError } from "@/lib/editor/submission-store";
 import {
   PAGE_LABELS,
+  PRIVATE_RESPONSE_HEADERS,
   SubmissionMode,
   SubmissionStatus,
 } from "@/lib/constants";
@@ -36,7 +37,7 @@ const createEditorDraftSchema = z.object({
 export async function GET() {
   const session = await auth();
   if (!session?.user?.id) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers: PRIVATE_RESPONSE_HEADERS });
   }
 
   const submissions = await prisma.submission.findMany({
@@ -48,7 +49,7 @@ export async function GET() {
     orderBy: { createdAt: "desc" },
   });
 
-  return NextResponse.json({ submissions });
+  return NextResponse.json({ submissions }, { headers: PRIVATE_RESPONSE_HEADERS });
 }
 
 export async function POST(request: Request) {

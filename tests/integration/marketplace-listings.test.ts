@@ -10,6 +10,7 @@ import { createListing, editListing, listingMetadataSchema, publishRightsPolicy,
 import { catalogBasket, catalogMedia, catalogProduct, catalogSearch } from '@/lib/marketplace/catalog';
 import * as readiness from '@/lib/marketplace/readiness';
 import { activatePricingVersion, publishPricingVersion, savePricingDraft } from '@/lib/marketplace/pricing/profiles';
+import { activateScopedPricingVersion, deactivateScopedPricingVersion } from '@/lib/marketplace/pricing/scopes';
 import { syntheticMarketplacePricing } from '../fixtures/marketplace-pricing';
 import { canonicalJson } from '@/lib/pricing/offer';
 
@@ -61,8 +62,16 @@ it('shows only selected approved retail prices and never draft costs or commissi
     const { version } = await publishPricingVersion(tx, f.admin.id, profile.id, { expectedRevision: 1, approved: true, evidenceReference: 'Synthetic approval' });
     expect((await catalogProduct(tx, f.listing.slug)).prices).toBeNull();
     const client = { $transaction: (work: (value: Prisma.TransactionClient) => Promise<unknown>) => work(tx) } as unknown as typeof db;
+    // Whole-profile legacy activation is retained provenance only. It must never
+    // display a price: the catalog prices exclusively from scoped decisions.
     await activatePricingVersion(f.admin.id, profile.id, { expectedRevision: 2, versionId: version.id, formats: ['DIGITAL', 'PHYSICAL'],
-      destinations: [{ billingCountry: 'GB', shippingCountry: 'GB', postcode: 'SW1A 1AA' }], reason: 'Synthetic activation',
+      destinations: [{ billingCountry: 'GB', shippingCountry: 'GB', postcode: 'SW1A 1AA' }], reason: 'Synthetic legacy activation',
+      acknowledgeWarnings: true, acknowledgeManualQuotes: true, hardLimitOverrideReason: null }, client);
+    expect((await catalogProduct(tx, f.listing.slug)).prices).toBeNull();
+    expect((await catalogSearch(tx, {})).products[0].prices).toBeNull();
+    await activateScopedPricingVersion(f.admin.id, profile.id, { expectedRevision: 3, versionId: version.id, formats: ['DIGITAL', 'PHYSICAL'],
+      expectedGenerations: { DIGITAL: 0, PHYSICAL: 0 },
+      destinations: [{ billingCountry: 'GB', shippingCountry: 'GB', postcode: 'SW1A 1AA' }], reason: 'Synthetic scoped activation',
       acknowledgeWarnings: true, acknowledgeManualQuotes: true, hardLimitOverrideReason: null }, client);
     const product = await catalogProduct(tx, f.listing.slug);
     expect(product.prices).toMatchObject({ currency: 'GBP', physical: { singleCopyPence: 300 }, digital: { licensePence: 199 } });
@@ -74,6 +83,11 @@ it('shows only selected approved retail prices and never draft costs or commissi
     const basket = await catalogBasket(tx, { version: 1, lines: [{ listingId: f.listing.id, versionId: f.version.id, format: 'PHYSICAL', quantity: 20 }] });
     expect(basket.lines[0].product?.prices).toMatchObject({ currency: 'GBP', physical: { singleCopyPence: 300 }, digital: { licensePence: 199 } });
     for (const secret of ['configuration', 'Digest', 'commission', 'productionPence', 'costs', 'rootSubmissionId', f.admin.email, f.author.email]) expect(JSON.stringify(basket)).not.toContain(secret);
+    // Withdrawing one scope must withdraw the mixed row's prices too: a row that
+    // offers both formats needs one coordinated composite reviewed for both.
+    await deactivateScopedPricingVersion(tx, f.admin.id, profile.id, { formats: ['PHYSICAL'], expectedGenerations: { PHYSICAL: 1 }, reason: 'Synthetic physical withdrawal' });
+    expect((await catalogProduct(tx, f.listing.slug)).prices).toBeNull();
+    expect((await catalogSearch(tx, {})).products[0].prices).toBeNull();
   });
 });
 
