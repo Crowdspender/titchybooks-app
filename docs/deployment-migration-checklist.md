@@ -1,7 +1,77 @@
 # Deployment and Migration Safety Checklist
 
-Date: 5 December 2026. Status: **not authorised to execute. Nothing has been
-committed, pushed, deployed or migrated against a database you own.**
+## Controlling execution update — December 6, 2026
+
+The owner canceled the Sonus pre-commit/release review requirement and authorized
+production environment configuration, verification-flow changes, and all 11 Neon
+migrations. Current Neon content is synthetic/test data; preservation or a reset
+approval is not a prerequisite. **Only the final push to `origin/master` still
+requires explicit owner confirmation.** Historical permission statements below
+are superseded by this update, not additional approval gates.
+
+### Completed production preparation
+
+- The source candidate is committed through `3cb33b9` on
+  `marketplace-readiness-engineering`; subsequent documentation-only changes
+  record this preparation. Repowiki and the historical untracked candidate
+  manifest remain excluded from the release commit.
+- All 11 formerly pending migrations are finished in Neon's live ledger, at
+  13:51:43–13:51:47 UTC on December 6. Fresh Prisma status/deploy checks report
+  **82 applied, no pending migrations** and datamodel diff reports **no difference**.
+  No reset or activation SQL was required.
+- The live database reports `SchemaProtocol` `commerce=2` and retains
+  `Order_marketplace_not_yet_enabled`; migration completion grants no sales or
+  human authentication authority.
+- The authenticated browser identified **`dave-frenchs-projects/titchybooks-app`**
+  as the project serving `app.titchybooks.com`, with production branch **master**.
+  Production-only `AUTH_ENVIRONMENT=PRODUCTION`,
+  `WEBAUTHN_RP_ID_PRODUCTION=app.titchybooks.com`, and
+  `WEBAUTHN_ORIGINS_PRODUCTION=https://app.titchybooks.com` were saved there.
+  These settings await a new deployment.
+- The CLI-linked `david-frenchs-projects/titchybooks` is a different project and
+  was not changed. Do not deploy or set environment variables through that link.
+- Email verification stays enforced before acceptance/payment, including legacy
+  customer payment admission. No bypass or verification backfill was added.
+  Resend accepted a probe from `noreply@app.titchybooks.com` and reported
+  `delivered` to its simulator; its domain is verified. This used the available
+  local key, not proof of Vercel-key equality or a real customer's inbox delivery.
+
+### Applied migration set
+
+1. `20261204130000_user_session_epoch`
+2. `20270103080000_capability_scoped_quote_control_dependencies`
+3. `20270103090000_commerce_notification_outbox`
+4. `20270104090000_coordinated_auth_recovery_verification_continuity`
+5. `20270104100000_auth_recovery_verification_continuity_enforcement`
+6. `20270104110000_webauthn_credential_activation_guard`
+7. `20270104120000_history_aware_quote_continuity`
+8. `20270104130000_pricing_dependency_state_insert_guard`
+9. `20270104140000_auth_principal_account_binding_guard`
+10. `20270104150000_governed_auth_continuity_truncate_guard`
+11. `20270104160000_auth_grant_manifest_provenance_guard`
+
+### Remaining access and deployment checks
+
+- Existing `NEXTAUTH_URL` and `EMAIL_FROM` values are protected by Vercel's emailed
+  verification-code step. The owner must complete that directly in Vercel to
+  confirm `https://app.titchybooks.com` and `noreply@app.titchybooks.com`.
+  Production `RESEND_API_KEY` is present but was not revealed or changed.
+- Human-approved `AUTH_BOOTSTRAP_ROOTS_PRODUCTION` and actual governed enrollment
+  remain unverified; RP/origin settings alone do not unblock privileged actions.
+  Synthetic test roots must never be installed in Production.
+- After final owner confirmation, push only a verified fast-forward candidate to
+  `origin/master`; never force-push or deploy through the wrong CLI project.
+- Verify the Vercel deployment's commit, production alias, healthy database,
+  verification GET=405/Allow=POST, SEND/CONFIRM/replay behavior, and a real browser
+  passkey registration/assertion on the custom domain. The current old build is
+  healthy but returns 404 for the not-yet-deployed verification route.
+- Keep `prisma/activation/` quarantined and all marketplace sales gates unchanged.
+
+See `launch-readiness-report.md` for qualification results and evidence limits.
+
+## Historical checklist — December 5, 2026
+
+The status statements below describe that earlier checkpoint only.
 
 Companion documents: [owner approval pack](owner-approval-pack.md),
 [external dependency requirements](external-dependency-requirements.md),

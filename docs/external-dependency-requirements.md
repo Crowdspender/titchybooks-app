@@ -308,8 +308,15 @@ zero-defect factor.
 
 ## 3.2 External inputs required before any privileged ceremony can run
 
-These are **operator-supplied external inputs**, not application configuration
-the repository may generate. All production values are intentionally empty.
+These are **deployment-supplied external inputs**. Production placeholders in
+the repository remain empty. On 2026-12-06 the owner authorized configuring
+`AUTH_ENVIRONMENT=PRODUCTION`, `WEBAUTHN_RP_ID_PRODUCTION=app.titchybooks.com`
+and `WEBAUTHN_ORIGINS_PRODUCTION=https://app.titchybooks.com` in the actual
+serving Vercel project's Production environment only. The authenticated browser
+subsequently saved all three values to `dave-frenchs-projects/titchybooks-app`,
+which serves the custom domain from branch `master`. They await the next
+deployment. CLI access still points to a different project and was not used.
+A placeholder file does not prove live values are absent.
 
 | Input                        | Required form                                                                                             | Consequence if absent or malformed                                                                                                 |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
@@ -322,28 +329,33 @@ the repository may generate. All production values are intentionally empty.
 roots for initial privileged enrolment and permission grants. They are **not**
 application credentials. They must never be generated inside the application,
 from a script, or by an AI agent, and a synthetic signing authority must stay
-confined to isolated test fixtures. Production trust roots, signer appointments
-and checkpoint inputs remain unset.
+confined to isolated test fixtures. Production trust roots were not observed in
+the displayed Vercel variable list; their presence and approved contents remain
+unverified. No signer appointments or checkpoint inputs were supplied by this
+configuration operation.
 
 ## 3.3 External review dependency
 
-An **independent Sonus review of the complete frozen candidate is mandatory
-before any commit.** No Sonus interface is available in the discovered tooling,
-so that review cannot be produced or claimed here. It must be obtained through
-an owner-provided Sonus channel, and its scope, binding, findings and
-disposition recorded. Findings that change the candidate require fresh
-qualification and an appropriately refreshed independent review. Planning or
-implementation assistance is not that review, and a built-in code review must
-not be silently substituted for it.
+**Owner waiver effective 2026-12-06:** the independent Sonus review requirement
+is canceled for this candidate and no longer blocks commits or deployment.
+No completed review or substitute review is claimed. This supersedes the former
+mandatory pre-commit requirement. Do not reintroduce it in future sessions
+without a new owner instruction; see `change-inventory-and-commit-plan.md`.
 
 ## 3.4 What is still required from outside this repository
 
-- Owner-supplied production values for the four inputs in §3.2, under separate
-  approval, with the two-person approval roots held outside the application.
+- Human-supplied two-person approval roots held outside the application. The
+  nonsecret production RP/origin/environment values in §3.2 are already saved.
+  Configuration is authorized; generating substitute human authority is not.
+- Vercel's emailed-code verification for existing protected values, to confirm
+  `NEXTAUTH_URL=https://app.titchybooks.com` and
+  `EMAIL_FROM=noreply@app.titchybooks.com`. The Production Resend key is present;
+  the available local key/domain passed a provider-simulator delivery check, but
+  Vercel-key equality and actual customer inbox delivery are not yet proven.
 - A named independent Security Custodian, distinct from the Marketplace Owner,
   for incident-override authority. Two UI roles held by one person do not
   establish independence.
-- The Sonus review channel in §3.3.
+- No Sonus review channel is required: the owner waived §3.3 on 2026-12-06.
 - Everything in Parts 1 and 2, which this candidate does not change.
 
 ---

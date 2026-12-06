@@ -1,6 +1,33 @@
 # Readiness Clarifications and Prioritized Decision Register
 
-Status: design for review only. Architecture is approved in principle;
+## Controlling owner decisions — 2026-12-06
+
+- The independent Sonus pre-commit/release review requirement is explicitly
+  **waived and canceled**. No completed or substitute review is claimed. Future
+  sessions must not block on this former gate without a new owner instruction.
+- The owner authorizes production environment configuration, verification-flow
+  changes and the 11 pending Neon migrations without another approval prompt.
+  Current Neon content is synthetic/test data and may be destructively changed
+  if needed; no production-data preservation constraint blocks this work.
+- Only the final push to `origin/master` still needs explicit confirmation.
+- Email ownership verification remains enforced before acceptance and payment;
+  no bypass or blanket verification backfill is being implemented.
+- The previously accepted dependency-audit failure remains a known risk, not a
+  claim of remediation. Human bootstrap approvals and marketplace sales release
+  evidence are distinct from a Sonus code review and are not silently waived.
+
+These decisions supersede conflicting historical status paragraphs below.
+Current execution evidence is in `launch-readiness-report.md` and
+`deployment-migration-checklist.md`. All 11 migrations are now finished on Neon;
+Prisma reports 82 applied, none pending, and no datamodel drift. The three
+Production-only WebAuthn variables are saved in the actual serving Vercel
+project. Email verification is retained in the already-committed implementation;
+no runtime change or bypass is required for this decision. Live endpoint and
+passkey success remain post-deployment checks, not completed evidence.
+
+## Historical decision register
+
+Status at that earlier checkpoint: design for review only. Architecture is approved in principle;
 implementation, preservation execution, migrations, provider access, credential
 access, commits, deployment, and activation are not authorized.
 

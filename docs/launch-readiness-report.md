@@ -1,5 +1,126 @@
 > # Titchybooks Marketplace — Launch Readiness Report
 
+## 2026-12-06 owner-authorized production preparation
+
+This section supersedes historical permissions and Sonus-gate statements below.
+The owner has **canceled and waived the independent Sonus review requirement**
+for this candidate. No independent review is claimed. The low-severity
+GHSA-6hxq-p678-4hr2 audit gate was separately waived; neither waiver means the
+underlying security advisory is fixed.
+
+The owner authorizes environment configuration and all 11 pending Neon
+migrations, identifies current production data as synthetic/test content, and
+permits destructive changes if useful. No reset is needed for the forward
+migration path. **Final `origin/master` promotion still awaits explicit owner
+confirmation.** Marketplace sales flags and dual-control authentication policy
+are not bypassed by these permissions.
+
+### Customer verification decision: enforced, not deferred
+
+Keep current-address verification before quote acceptance and payment admission,
+including the legacy payment route. Browsing/non-binding quotes remain available.
+Existing test accounts must confirm a freshly issued email link; no bulk
+verification, password-reset shortcut, or migration backfill is permitted by
+this implementation decision. A missing mail transport is a release blocker,
+not a reason to silently remove the gate.
+
+`POST /api/account/security/email` accepts authenticated `SEND` and token-based
+`CONFIRM`. Successful sending returns `sent: true`; mail failure returns 503;
+confirmation returns `verified: true`. `GET` returns 405 with `Allow: POST`.
+The sender must be `noreply@app.titchybooks.com`, with an authorized Resend key
+and verified sending domain. On December 6, the available local key successfully
+queried Resend: `app.titchybooks.com` is **verified**. A transport probe from that
+exact sender to Resend's `delivered@resend.dev` simulator was accepted and its
+subsequent provider event was **delivered**. This proves the available key/sender
+work, not delivery to a real customer inbox or equality with Vercel's stored key.
+Vercel has a Production `RESEND_API_KEY`; its value was not revealed or changed.
+A live SEND/CONFIRM journey remains a post-deployment check.
+
+### Required Production-only Vercel configuration
+
+| Variable | Value |
+| --- | --- |
+| `AUTH_ENVIRONMENT` | `PRODUCTION` |
+| `WEBAUTHN_RP_ID_PRODUCTION` | `app.titchybooks.com` |
+| `WEBAUTHN_ORIGINS_PRODUCTION` | `https://app.titchybooks.com` (no trailing slash) |
+| `NEXTAUTH_URL` | `https://app.titchybooks.com` |
+| `EMAIL_FROM` | `noreply@app.titchybooks.com` |
+| `RESEND_API_KEY` | Valid sending key for this domain; secret, never recorded here |
+| `AUTH_BOOTSTRAP_ROOTS_PRODUCTION` | Independently held human approval roots; never synthetic fixtures |
+
+The authenticated IDE browser confirmed the actual project:
+`dave-frenchs-projects/titchybooks-app`. Its production branch is **master**;
+`app.titchybooks.com` and `titchybooks-app.vercel.app` both map to Production.
+`AUTH_ENVIRONMENT`, `WEBAUTHN_RP_ID_PRODUCTION`, and
+`WEBAUTHN_ORIGINS_PRODUCTION` were saved with the exact values above, scoped to
+**Production only**. No preview or development origins were added.
+
+`NEXTAUTH_URL` and `EMAIL_FROM` were not changed: accessing the existing protected
+values requires Vercel's emailed verification code. The owner must complete that
+verification directly in Vercel before their stored values can be confirmed.
+`EMAIL_FROM` currently also has Preview scope; Production-only configuration is
+recommended for the live sender. `AUTH_BOOTSTRAP_ROOTS_PRODUCTION` was not observed
+in the displayed list; its presence and human-approved contents remain unverified.
+No synthetic roots, grants, or MFA bypass were introduced.
+
+The CLI-accessible `david-frenchs-projects/titchybooks` is a different project and
+was not changed. Vercel's environment-variable API can configure these values
+with an account/token authorized for the actual project and team; the current
+CLI identity does not provide that verified access. The successful writes above
+used the authenticated dashboard, not the CLI/API.
+
+Saved environment changes take effect on the **next deployment**, not the
+currently serving build. Canonical-origin configuration must be present at build
+time. RP/origin configuration does not replace human bootstrap approvals and
+passkey enrollment. No deployment or master push has occurred in this preparation.
+
+### Qualification and migration status
+
+At source commit `3cb33b9`, both isolated PG16 and PG17 rehearsals applied all 82
+migrations with no datamodel drift; each integration run passed 894 tests in 39
+files with 3 skips. These are not browser, design, restore, or Vercel evidence.
+The earlier 71-applied/11-pending Neon status is superseded. The live ledger now
+records all 11 requested migrations finished on December 6 at
+13:51:43–13:51:47 UTC, with no rollback entries. Fresh `prisma migrate status`
+reports **82 migrations, up to date**; `prisma migrate deploy` reports **no pending
+migrations**; `migrate diff --exit-code` reports **no difference detected**.
+`SchemaProtocol` is `commerce=2`; the `Order_marketplace_not_yet_enabled` constraint
+is still present. No reset, authority backfill, or activation SQL was needed.
+The ledger has 83 historical rows: 82 successful applications plus one rolled-back
+attempt of `20260921090000_repair_business_and_render_jobs` from September 21.
+That old attempt is resolved history, not an unresolved failure in this rollout.
+
+The three pricing-dependency tables were created by that set, not populated
+pre-existing tables; the earlier claim of violating existing rows was retracted.
+Only `User` and `CheckoutQuote` received `ALTER TABLE` changes as pre-existing
+tables; trigger/function checks remain distinct from Prisma datamodel drift.
+
+Fresh checks against unchanged runtime/test source at `3cb33b9`:
+
+| Check | Result |
+| --- | --- |
+| `npm run typecheck` | Passed |
+| Full guarded unit lane | 121 files / 3,525 tests passed |
+| PG16 focused integration: email-verification, auth-governance, schema-trigger-audit, admin-step-up-guard | 4 files / 89 tests passed |
+| Fresh guarded production build | Passed |
+| Browser: auth, security-console, marketplace | 31 tests passed, including real passkey operations, verification enforcement, and CSP/HSTS |
+
+The reused PG16/PG17 fixture containers were checked against their recorded IDs,
+invocation labels, loopback port bindings, database majors, and temporary-only
+storage before the database/browser checks. These are working-tree checks using
+installed dependencies, not a new clean-install qualification, a full browser/
+design/restore rerun, the older manifest's frozen binding, or live Vercel evidence.
+The browser lane deliberately has no Resend transport and uses LOCAL synthetic
+authority; it does not prove customer inbox delivery or production human grants.
+
+The currently serving pre-promotion build returns HTTP 200 from `/api/health`
+with `checks.database=up`, and Auth.js advertises the correct production-domain
+sign-in/callback URLs. `/api/account/security/email` still returns **404** because
+that route is not in the deployed revision. After owner-confirmed master
+promotion, verify GET=405/Allow=POST, authenticated SEND, single-use CONFIRM,
+replay denial, and an actual browser passkey ceremony; no live success is claimed
+ahead of that deployment.
+
 ## 2026-12-05 coordinated authentication and pricing candidate — still NO-GO
 
 This addendum is the newest and supersedes the M04, verified-contact,
@@ -284,10 +405,9 @@ matching binding, successful gates, and critical-case evidence must be checked
 before any qualification claim. It is excluded from the binding to avoid
 self-reference.
 
-**Independent Sonus review remains outstanding and is mandatory before any
-commit.** No Sonus interface exists in this environment. A built-in code review
-must not be substituted for it, and this planning and implementation assistance
-is not that review.
+**Independent Sonus review was explicitly waived by the owner on 2026-12-06.**
+It is no longer a commit or release prerequisite. No review was completed or
+substituted; the current owner decision at the top of this report controls.
 
 The eight-file matrix is `auth-governance`, `auth-recovery`, `auth-reset`,
 `email-verification`, `admin-step-up-guard`, `pricing-continuity`,
@@ -330,13 +450,12 @@ invocation-owned loopback database on each major.
   separately from required cases and inspect each new critical-case report.
 - Interactive browser-use verification and screenshots of the current security
   UI, followed by a complete frozen handoff.
-- The remaining documentation set and the **mandatory independent Sonus
-  review**. No Sonus interface is available in this environment, so that review
-  cannot be produced or claimed. A built-in code review must not be silently
-  substituted for it.
+- The remaining documentation set. **Sonus review is waived by the owner
+  effective 2026-12-06** and must not be treated as an outstanding gate.
 - G01's independent destination, eight approvals and verified capture; D01–D08;
   M03 authorized bucket inspection; M08 provider coverage.
-- **An owner decision on a dependency advisory.** A clean `npm ci` from the
+- **Dependency advisory: owner risk acceptance recorded on 2026-12-06.**
+  The audit failure is waived, not fixed. Historical evidence: a clean `npm ci` from the
   updated lockfile installed 831 packages and audited 838, reporting 10
   vulnerabilities (3 low, 7 moderate, 0 high, 0 critical). One advisory —
   GHSA-6hxq-p678-4hr2, **low** — is in `@simplewebauthn/server <=13.3.1`, which

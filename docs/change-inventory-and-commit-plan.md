@@ -1,5 +1,41 @@
 # Change Inventory and Commit Plan
 
+## 2026-12-06 owner waiver and production preparation authority
+
+This dated decision supersedes conflicting historical approval statements below.
+The owner explicitly **waived and canceled the independent Sonus review gate**,
+effective December 6, 2026. It is no longer a prerequisite for commit or release
+of this candidate. No Sonus review was completed or substituted; future sessions
+must not reintroduce this canceled gate without a new owner requirement.
+
+The coordinated candidate is committed through `3cb33b9` on
+`marketplace-readiness-engineering`. The owner authorizes production environment
+configuration, the 11 pending Neon migrations, and necessary verification-flow
+changes. The owner states all current Neon data is synthetic/test content and
+permits destructive changes if needed; routine forward migrations remain the
+preferred path. No production-data preservation gate blocks this work.
+**The final push to `origin/master` still requires explicit owner confirmation.**
+This permission does not manufacture human signing approvals, waive MFA, or
+activate marketplace sales capabilities. The earlier dependency-audit waiver
+for GHSA-6hxq-p678-4hr2 remains a risk acceptance, not a clean audit result.
+
+Email verification remains enforced before acceptance/payment: no bypass or
+verification backfill. All 11 migrations are now finished on Neon (82 applied,
+none pending, no datamodel drift). Production-only WebAuthn values were saved to
+the actual serving project, `dave-frenchs-projects/titchybooks-app`, and await a
+new deployment. Existing protected environment values still require Vercel's
+emailed verification step; human bootstrap authority remains unverified.
+
+The release-preparation commit includes only `.env.example` and the six authored
+readiness/approval/checklist documents. It excludes every Repowiki path and the
+untracked historical `docs/candidate-manifest-20261205.json`. The rejected
+`scripts/tmp-rehearsal.ps1` is not recreated or included. Runtime, tests and
+migration source remain unchanged from `3cb33b9`.
+
+Deployment progress, test results, provider evidence limits, and exact remaining
+configuration checks are recorded in `launch-readiness-report.md` and
+`deployment-migration-checklist.md`.
+
 ## 2026-12-05 current-candidate correction
 
 This addendum supersedes the historical state and counts below. It does not
@@ -387,9 +423,9 @@ paths are preserved and must not be committed or discarded.
 
 ### Still outstanding
 
-- **Independent Sonus review — mandatory before any commit.** No Sonus interface
-  is available in this environment, so that review cannot be claimed, and
-  built-in CodeReview must not be silently substituted for it.
+- **Independent Sonus review — waived by the owner on 2026-12-06.** This is
+  no longer an outstanding commit or deployment gate. No completed review or
+  substitute review is claimed; see the controlling addendum above.
 - **Production-only inputs and decisions:** real humans and eligible alternates,
   authentication trust roots/bootstrap/checkpoints, exact RP/origin
   configuration, audit retention/access/export/custody and recovery procedures,

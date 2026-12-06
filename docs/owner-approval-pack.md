@@ -1,6 +1,21 @@
 # Owner Approval Pack — Digital-Only UK/GBP Launch
 
-Date: 5 December 2026. Status: **awaiting owner decisions.**
+## Controlling update — December 6, 2026
+
+The owner waived and canceled the Sonus pre-commit/release review requirement.
+Production environment configuration, verification-flow changes, and all 11 Neon
+migrations are authorized without further approval gates. Synthetic production
+data may be reset if needed; no reset was necessary. The live database now has
+82 successfully applied migrations and no datamodel drift. The correct Vercel
+project's Production RP/origin/environment variables are saved; protected-value
+verification and human bootstrap inputs remain unresolved as detailed in
+`launch-readiness-report.md`.
+
+**Final push to `origin/master` still requires explicit owner confirmation.**
+This update supersedes historical permission statements below. It does not
+create human signing authority, remove MFA, or activate marketplace sales.
+
+## Historical approval pack — December 5, 2026
 
 Companion documents: [launch readiness report](launch-readiness-report.md),
 [launch decision briefs](launch-decision-briefs.md) (full briefs, 11
@@ -288,8 +303,9 @@ cheapest option with no external service dependency.
 > readiness evidence, provider activation, production migration, deployment or
 > marketplace sales. `READINESS_DEPLOYMENT_INPUT` remains `null` and all four
 > `MARKETPLACE_BUILD_CAPABILITIES` remain `false`. B1 is closed as a decision;
-> the independent Sonus review of the frozen candidate remains mandatory before
-> any commit.
+> the independent Sonus review requirement was subsequently **waived by the
+> owner effective 2026-12-06**. It no longer blocks a commit or release; no
+> review is claimed.
 >
 > **One residual the owner must accept explicitly.**
 > `@simplewebauthn/server@9.0.3` rejects a valid ES256 signature whose DER
@@ -480,6 +496,9 @@ barrier and broke 19 integration assertions.
 **B1 and C1 are answered and no longer need a signature here.** B1's shape,
 window and assurance level were decided (see the superseding note in Part B),
 and C1's verified-contact requirement was decided as a gate on **acceptance and
-payment** rather than a deferral. What remains unsigned is everything else in
-this table, plus the mandatory independent Sonus review of the frozen candidate
-before any commit.
+payment** rather than a deferral. The owner reaffirmed secure production
+preparation on 2026-12-06: environment configuration and all 11 pending Neon
+migrations are authorized; current database content is synthetic/test data and
+may be reset if useful. Final `origin/master` push still needs explicit
+confirmation. The Sonus review is **waived and canceled**, not an unsigned gate.
+Other human signer/authority inputs are not fabricated by this permission.
