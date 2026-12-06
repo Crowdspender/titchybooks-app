@@ -13,6 +13,7 @@ import type { PreviewOffer } from "@/lib/pricing/offer";
 import { ZONES, type Zone } from "@/lib/pricing/constants";
 import { isLegacyPrintOrder, legacyPrintOrder } from "@/lib/orders/origin";
 import { MarketplaceUnavailable } from "@/lib/marketplace/readiness";
+import { BuyerEmailUnverifiedError } from "@/lib/auth/email-verification";
 
 export const dynamic = "force-dynamic";
 
@@ -73,6 +74,13 @@ export async function POST(
         currency: "GBP", attemptId: attempt.id }, { headers });
     } catch (error) {
       if (error instanceof MarketplaceUnavailable) return NextResponse.json({ error: error.message, code: error.code }, { status: 503, headers });
+      // Verified-email admission. The buyer's accepted GBP terms, the issued
+      // attempt and any observed provider session are all retained; only the
+      // payable URL is withheld. Nothing is held for review and no replacement
+      // session is created, so verifying and retrying resumes the same attempt.
+      if (error instanceof BuyerEmailUnverifiedError) {
+        return NextResponse.json({ error: error.message, code: error.code, verificationPath: "/dashboard/security" }, { status: error.status, headers });
+      }
       if (error instanceof PaymentReviewRequired || (error instanceof Error && error.message === "Provider session needs review")) return review();
       console.error(JSON.stringify({ event: "marketplace-checkout-session-failed", orderId: row.id }));
       return NextResponse.json({ error: "Payment is unavailable. Your accepted GBP amount is unchanged; check the order page before retrying." }, { status: 502, headers });

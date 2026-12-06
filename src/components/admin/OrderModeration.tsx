@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { OrderPaymentState } from "@prisma/client";
 import OrderPaymentHistory from "./OrderPaymentHistory";
+import AdminStepUpPanel from "@/components/marketplace/AdminStepUpPanel";
 import MarketplaceOrderDetails from "@/components/orders/MarketplaceOrderDetails";
 import type { MarketplaceOrderView } from "@/lib/marketplace/order-readers";
 import { fulfillmentStateLabel } from "@/lib/marketplace/fulfillment-status";
@@ -249,6 +250,20 @@ export default function OrderModeration() {
                 body: JSON.stringify(body),
             });
             const data = await res.json();
+            if (res.status === 403) {
+                // Refused before execution: the capability, the passkey
+                // elevation, the session or the same-origin check stopped the
+                // request before any order write, so nothing was settled and
+                // nothing was edited. Keep the open draft exactly as entered
+                // and never replay the mutation automatically once a passkey
+                // is confirmed.
+                setEditError(
+                    data.error ||
+                        "This change was refused. Confirm your passkey, then save again.",
+                );
+                toast.error("Change refused before it was applied");
+                return;
+            }
             if (!res.ok) throw new Error(data.error || "Update failed");
             toast.success(
                 manual
@@ -338,6 +353,19 @@ export default function OrderModeration() {
                     Order Moderation
                 </h1>
             </div>
+
+            {
+                /* Every PATCH on this queue — including manual settlement and
+                nonfinancial edits — and both payment POST actions require a
+                currently granted capability plus a fresh fifteen-minute
+                WebAuthn elevation. Reads stay available without one. */
+            }
+            <section
+                className="mb-6 max-w-2xl"
+                aria-label="Privileged action confirmation"
+            >
+                <AdminStepUpPanel />
+            </section>
 
             {(queueError || loadError) && (
                 <div className="card p-4 mb-4">

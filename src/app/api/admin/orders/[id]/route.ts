@@ -11,6 +11,13 @@ import { recordPaymentAlert } from "@/lib/orders/payment-alerts";
 import { adminUpdateOrderSchema } from "@/lib/pricing/schema";
 import { legacyPrintOrder, OrderOriginMismatch } from "@/lib/orders/origin";
 import { adminOrderView, withFulfillmentReview } from "@/lib/marketplace/order-readers";
+import { correlationIdFromRequest } from "@/lib/marketplace/diagnostics";
+import {
+  consumePrivilegedMutationLimit,
+  elevatedRefusalResponse,
+  requireElevatedCapability,
+  reassertElevatedAuthorization,
+} from "@/lib/marketplace/step-up-guard";
 
 export const dynamic = "force-dynamic";
 
@@ -74,22 +81,40 @@ export async function PATCH(
     );
   }
 
-  const target = await prisma.order.findUnique({ where: { id }, select: { origin: true } });
-  if (!target) return NextResponse.json({ error: "Not found" }, { status: 404 });
-  if (target.origin === "MARKETPLACE") {
-    const error = new OrderOriginMismatch();
-    return NextResponse.json({ error: error.message, code: error.code }, { status: 409 });
-  }
-
   try {
+    // Every PATCH on this route is gated, including manual settlement and
+    // nonfinancial edits. An edit that is not financial today becomes financial
+    // the moment it can change an order's settled state, so a per-branch gate
+    // would leave that path open. GET above stays readable without elevation.
+    await consumePrivilegedMutationLimit(request, session.user.id);
+    const authorization = await requireElevatedCapability({
+      actorId: session.user.id,
+      surface: "orders/[id]",
+      action: null,
+      correlationId: correlationIdFromRequest(request),
+    });
+
+    const target = await prisma.order.findUnique({ where: { id }, select: { origin: true } });
+    if (!target) return NextResponse.json({ error: "Not found" }, { status: 404 });
+    if (target.origin === "MARKETPLACE") {
+      const error = new OrderOriginMismatch();
+      return NextResponse.json({ error: error.message, code: error.code }, { status: 409 });
+    }
+
     // A manual settlement must not leave a still-payable Checkout session behind:
     // close an open unpaid one first, or require reconciliation if payment started.
+    // This provider-side closure happens outside a database transaction and its
+    // outcome is retained, so an elevation that lapses afterwards withholds the
+    // local settlement without erasing the closure or blindly repeating it.
     if (parsed.data.status === "PAID") {
       await closeCheckoutSessionForManualSettlement(id);
     }
-    const result = await prisma.$transaction(tx => applyOrderLifecycle(tx, id, {
-      source: "admin", operatorId: session.user.id, update: parsed.data,
-    }));
+    const result = await prisma.$transaction(async tx => {
+      await reassertElevatedAuthorization(tx, authorization, "orders/[id]", null);
+      return applyOrderLifecycle(tx, id, {
+        source: "admin", operatorId: session.user.id, update: parsed.data,
+      });
+    });
     if (!result.ok) {
       if (result.reason === "not-found") return NextResponse.json({ error: "Not found" }, { status: 404 });
       if (result.reason === "conflict") {
@@ -106,6 +131,10 @@ export async function PATCH(
     return NextResponse.json({ order: legacyPrintOrder(result.order) },
       { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
+    // An authorization refusal is not an unconfirmed mutation and must not be
+    // reported as one.
+    const refusal = elevatedRefusalResponse(error);
+    if (refusal) return refusal;
     if (error instanceof PaymentReviewRequired) {
       return NextResponse.json({ error: error.message, code: "PAYMENT_REVIEW_REQUIRED" }, { status: 409 });
     }

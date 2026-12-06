@@ -31,6 +31,9 @@ const MAX_RETRY_DELAY_MS = 60 * 60_000;
  * operator never has to guess which one is missing.
  */
 export const COMMERCE_NOTIFICATION_MIGRATION = '20270103090000_commerce_notification_outbox';
+export const COMMERCE_NOTIFICATION_RECOVERY =
+  `Financial transition refused: verify the approved ${COMMERCE_NOTIFICATION_MIGRATION} migration on the intended database with the release operator. ` +
+  'Keep sales closed; do not bypass the outbox or create a replacement Checkout session. After authorized repair, replay the retained event and reconcile canonical provider state.';
 
 /**
  * A deploy-ordering fault, not a transient one. recordCommerceNotification runs
@@ -122,6 +125,12 @@ export async function recordCommerceNotification(
     // P2021 is Prisma's "table does not exist". Every other failure is rethrown
     // untouched so no real fault is masked by this classification.
     if (failure instanceof Prisma.PrismaClientKnownRequestError && failure.code === 'P2021') {
+      marketplaceDiagnostic({
+        event: 'commerce-notification-schema-unavailable', severity: 'error', responder: 'platform-oncall',
+        recovery: COMMERCE_NOTIFICATION_RECOVERY,
+        context: { migration: COMMERCE_NOTIFICATION_MIGRATION, orderId: input.orderId, kind: input.kind,
+          outcome: 'financial-transaction-refused' },
+      });
       throw new CommerceNotificationUnavailable(
         'The commerce notification outbox table does not exist, so the financial transition that ' +
         `records this intent was rolled back. Apply prisma/migrations/${COMMERCE_NOTIFICATION_MIGRATION} ` +

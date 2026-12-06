@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { randomBytes, createHash } from "crypto";
 import { sendPasswordResetEmail } from "@/lib/email";
+import { applicationOrigin } from "@/lib/deployment-environment";
+import { marketplaceDiagnostic } from "@/lib/marketplace/diagnostics";
 import { consumeRateLimit, clientIp, tooManyRequests } from "@/lib/rate-limit";
 
 export async function POST(request: Request) {
@@ -36,6 +38,17 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: true });
     }
 
+    const origin = applicationOrigin();
+    if (!origin) {
+      marketplaceDiagnostic({
+        event: "password-reset-origin-unavailable", severity: "error", responder: "platform-oncall",
+        recovery: "Configure this deployment's safe canonical origin before retrying password reset. No token was created or sent.",
+      });
+      // Configuration failure has the same response for every account and
+      // cannot invalidate an existing token or emit one to a fallback host.
+      return NextResponse.json({ success: true });
+    }
+
     // Find user by email
     const user = await prisma.user.findUnique({ where: { email } });
 
@@ -62,7 +75,7 @@ export async function POST(request: Request) {
     console.log('✅ [FORGOT-PASSWORD] Reset token saved to database');
 
     // Generate and send password reset email
-    const resetUrl = `${process.env.NEXTAUTH_URL || "http://localhost:3000"}/reset-password?token=${resetToken}`;
+    const resetUrl = `${origin}/reset-password?token=${resetToken}`;
     
     // Send password reset email
     const emailSent = await sendPasswordResetEmail({

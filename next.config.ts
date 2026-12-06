@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { applicationOrigin } from "./src/lib/deployment-environment";
 
 // Exact S3 origin for browser-side uploads (presigned PUT) and asset reads
 // (presigned GET). Both env vars exist at build time on Vercel and locally
@@ -46,8 +47,8 @@ const productionCsp = [
  *      queue wake to production.
  *   2. A Vercel production build prefers NEXTAUTH_URL (the operator's custom
  *      domain), then the stable VERCEL_PROJECT_PRODUCTION_URL.
- *   3. Every other build — local development, CI and the test lanes — prefers
- *      NEXTAUTH_URL and falls back to VERCEL_URL.
+ *   3. Vercel development accepts only a loopback origin, never an inherited
+ *      production URL. Other local/CI builds retain the configured precedence.
  *
  * Vercel supplies VERCEL_URL and VERCEL_PROJECT_PRODUCTION_URL as bare
  * hostnames, so the scheme is added before validation.
@@ -55,8 +56,8 @@ const productionCsp = [
  * Deliberately does not throw: an unresolvable origin leaves the key unsubstituted
  * so process.env is still read at runtime, which is exactly the previous
  * behaviour (wake refused, scheduled drain workflow remains). Failing the build
- * would be a new deploy blocker that cannot be verified from here. A preview is
- * the one case that must not fall back to that runtime read — see
+ * would be a new deploy blocker that cannot be verified from here. Preview and
+ * Vercel development must not fall back to that runtime read — see
  * canonicalOriginEnvValue().
  */
 export function resolveCanonicalOrigin(
@@ -77,10 +78,8 @@ export function resolveCanonicalOrigin(
       ? candidate.trim()
       : `https://${candidate.trim()}`;
     try {
-      const url = new URL(raw);
-      const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
-      // Mirrors queueOrigin(): https always, http only on a loopback host.
-      if (url.protocol === "https:" || (local && url.protocol === "http:")) return url.origin;
+      const origin = applicationOrigin(raw, env);
+      if (origin) return origin;
       // A configured candidate that fails acceptance must never be replaced
       // silently. Without this warning a stale `http://` on the custom domain
       // quietly resolves to VERCEL_PROJECT_PRODUCTION_URL, so Stripe return
@@ -90,14 +89,13 @@ export function resolveCanonicalOrigin(
       // warning is the only available signal, because the substituted value
       // cannot be compared with the configured one at runtime.
       console.warn(
-        `[next.config] Rejected canonical-origin candidate "${candidate}": it is not an ` +
-          "https origin and not an http origin on a loopback host. Falling through to the " +
-          "next candidate — verify the origin this deployment actually serves.",
+        "[next.config] Rejected canonical-origin candidate: it is unsafe or outside this deployment's origin boundary. " +
+          "Falling through to the next candidate — verify the origin this deployment actually serves.",
       );
     } catch {
       console.warn(
-        `[next.config] Rejected canonical-origin candidate "${candidate}": it is not a ` +
-          "parseable URL. Falling through to the next candidate rather than substituting garbage.",
+        "[next.config] Rejected canonical-origin candidate: it is not a parseable URL. " +
+          "Falling through to the next candidate rather than substituting garbage.",
       );
     }
   }
@@ -114,30 +112,24 @@ export function resolveCanonicalOrigin(
  * preview. Inlining an empty string guarantees the preview never reaches
  * production, which is the property that matters.
  *
- * It does NOT make every consumer refuse, and this comment must not claim that
- * it does. Verified against the five readers: queueOrigin() returns null and
- * the wake probe reports `unconfigured`, but src/lib/stripe.ts uses `??`, which
- * does not treat "" as nullish, so a RELATIVE success_url is built; and
- * src/lib/email.ts and src/app/api/auth/forgot-password/route.ts use `||`, which
- * falls back to http://localhost:3000, so a password-reset link carrying a live
- * token can be emitted pointing at localhost. A preview in this state is
- * therefore broken rather than safely refused. Making those three readers fail
- * closed is a separate change and needs owner approval.
+ * Vercel development receives the same refusal if no loopback origin resolves.
+ * URL-producing consumers validate this value and refuse empty/unsafe origins;
+ * none may supply an implicit localhost fallback.
  */
 export function canonicalOriginEnvValue(
   env: Record<string, string | undefined> = process.env,
 ): string | undefined {
   const origin = resolveCanonicalOrigin(env);
   if (origin) return origin;
-  return env.VERCEL_ENV === "preview" ? "" : undefined;
+  return ['preview', 'development'].includes(env.VERCEL_ENV ?? '') ? "" : undefined;
 }
 
 const canonicalOrigin = canonicalOriginEnvValue();
 if (!canonicalOrigin) {
   console.warn(
     "[next.config] No canonical origin resolved (NEXTAUTH_URL, VERCEL_PROJECT_PRODUCTION_URL, VERCEL_URL). " +
-      "NEXTAUTH_URL is left as a runtime read; the application-triggered queue wake will be refused and " +
-      "only the scheduled drain workflow will run.",
+      "Preview/development fallback is blocked; other builds retain a validated runtime read. " +
+      "URL-dependent operations refuse an empty or unsafe origin. Check the scheduled drain separately.",
   );
 }
 

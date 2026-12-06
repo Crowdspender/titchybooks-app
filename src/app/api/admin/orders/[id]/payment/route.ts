@@ -6,6 +6,13 @@ import { isStripeConfigured } from '@/lib/stripe';
 import { consumeRateLimit, tooManyRequests } from '@/lib/rate-limit';
 import { PaymentReviewRequired } from '@/lib/orders/payment-attempts';
 import { recordAdminReconciliation, releasePaymentHold } from '@/lib/orders/payment-reconciliation';
+import { correlationIdFromRequest } from '@/lib/marketplace/diagnostics';
+import {
+  consumePrivilegedMutationLimit,
+  elevatedRefusalResponse,
+  requireElevatedCapability,
+  reassertElevatedAuthorizationNow,
+} from '@/lib/marketplace/step-up-guard';
 
 export const dynamic = 'force-dynamic';
 const headers = { 'Cache-Control': 'private, no-store' };
@@ -53,15 +60,26 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const parsed = actionSchema.safeParse(body);
   if (!parsed.success) return NextResponse.json({ error: 'A valid action and explicit current-facts review are required.' }, { status: 400, headers });
   const { id } = await params;
-  if (!await prisma.order.findUnique({ where: { id }, select: { id: true } })) {
-    return NextResponse.json({ error: 'Order not found' }, { status: 404, headers });
-  }
-  // Pre-flight rejection: no provider call was attempted, so the client must
-  // surface this error instead of treating it as an unknown committed outcome.
-  if (!isStripeConfigured()) return NextResponse.json({ error: 'Payment reconciliation is not configured.', attempted: false }, { status: 503, headers });
-  const limit = await consumeRateLimit(`payment-review:admin:${operatorId}`, { limit: 30, windowMs: 60 * 60_000 });
-  if (!limit.allowed) return tooManyRequests(limit, 'Too many reconciliation requests. Try again later.');
   try {
+    // Both actions are gated: RECONCILE records canonical payment facts that
+    // later settlement depends on, and RELEASE_HOLD removes a hold that exists
+    // precisely because those facts were not yet trusted.
+    await consumePrivilegedMutationLimit(request, operatorId);
+    const authorization = await requireElevatedCapability({
+      actorId: operatorId,
+      surface: 'orders/[id]/payment',
+      action: parsed.data.action,
+      correlationId: correlationIdFromRequest(request),
+    });
+    if (!await prisma.order.findUnique({ where: { id }, select: { id: true } })) {
+      return NextResponse.json({ error: 'Order not found' }, { status: 404, headers });
+    }
+    // Pre-flight rejection: no provider call was attempted, so the client must
+    // surface this error instead of treating it as an unknown committed outcome.
+    if (!isStripeConfigured()) return NextResponse.json({ error: 'Payment reconciliation is not configured.', attempted: false }, { status: 503, headers });
+    const limit = await consumeRateLimit(`payment-review:admin:${operatorId}`, { limit: 30, windowMs: 60 * 60_000 });
+    if (!limit.allowed) return tooManyRequests(limit, 'Too many reconciliation requests. Try again later.');
+    await reassertElevatedAuthorizationNow(authorization, 'orders/[id]/payment', parsed.data.action);
     if (parsed.data.action === 'RELEASE_HOLD') {
       await releasePaymentHold(id, operatorId, parsed.data.fingerprint, parsed.data.explanation);
       return NextResponse.json({ released: true }, { headers });
@@ -69,6 +87,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const result = await recordAdminReconciliation(id, operatorId);
     return NextResponse.json({ paymentState: result.state, paymentHold: result.hold, settled: result.settled }, { headers });
   } catch (error) {
+    const refusal = elevatedRefusalResponse(error);
+    if (refusal) return refusal;
     if (error instanceof PaymentReviewRequired) return NextResponse.json({ error: error.message, code: error.code }, { status: 409, headers });
     return NextResponse.json({ error: 'Canonical payment state could not be confirmed. History is retained; reconcile again before fulfillment.' }, { status: 502, headers });
   }

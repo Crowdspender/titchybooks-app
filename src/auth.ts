@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { clientIp, consumeRateLimit, releaseRateLimit } from "@/lib/rate-limit";
 import { sessionBinding, SessionRevokedError, verifySessionBinding, verifySessionEpoch } from "@/lib/session-binding";
 import { compare } from "bcryptjs";
+import { issueAuthSession } from "@/lib/auth/session-registry";
 
 declare module "next-auth" {
   interface User {
@@ -12,6 +13,10 @@ declare module "next-auth" {
     sessionBinding?: string | null;
     // Revocation counter the token was issued at; never exposed through the session.
     sessionEpoch?: number;
+    // Raw identity of the server-recorded session issued at password sign-in.
+    // Required for elevation; a token without one can never authorize a
+    // protected action.
+    authSessionIdentity?: string | null;
   }
   interface Session {
     user: {
@@ -19,6 +24,9 @@ declare module "next-auth" {
       email: string;
       name?: string | null;
       role: string;
+      // Raw session identity, resolved against the server-side registry by every
+      // protected action. Never treated as authority on its own.
+      authSessionIdentity?: string | null;
     };
   }
 }
@@ -29,6 +37,7 @@ declare module "@auth/core/jwt" {
     role: string;
     binding?: string | null;
     epoch?: number;
+    authSession?: string | null;
   }
 }
 
@@ -93,6 +102,30 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
           releaseRateLimit(ipKey, ipRl.windowExpiresAt),
         ]);
 
+        // Record a server-side session identity so this session can later be
+        // elevated. A failure here must not sign the user out: it only removes
+        // the ability to elevate, which fails closed. Ordinary access is
+        // unchanged either way.
+        let authSessionIdentity: string | null = null;
+        try {
+          const issued = await prisma.$transaction((tx) =>
+            issueAuthSession(tx, {
+              userId: user.id,
+              privileged: user.role === "ADMIN",
+              // There is no separate integer password epoch: a password change is
+              // already caught by the credential binding above, and an explicit
+              // revocation advances sessionEpoch. Both are recorded so an
+              // elevation can be re-checked against the session it came from.
+              passwordEpoch: user.sessionEpoch,
+              sessionEpoch: user.sessionEpoch,
+              recoveryEpoch: user.authRecoveryEpoch,
+            }),
+          );
+          authSessionIdentity = issued.identity;
+        } catch {
+          authSessionIdentity = null;
+        }
+
         return {
           id: user.id,
           email: user.email,
@@ -100,6 +133,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
           role: user.role,
           sessionBinding: sessionBinding(user.passwordHash),
           sessionEpoch: user.sessionEpoch,
+          authSessionIdentity,
         };
       },
     }),
@@ -123,11 +157,18 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         // Only stamped at sign-in. A refresh must not restamp it, or a revoked
         // token would silently re-adopt the account's current epoch.
         token.epoch = user.sessionEpoch ?? 0;
+        // Only stamped at sign-in, like the epoch: a refresh must never
+        // manufacture a registry identity the server did not issue.
+        token.authSession = user.authSessionIdentity ?? null;
       }
       return token;
     },
     async session({ session, token }) {
       session.user.id = token.id;
+      // A token minted before the session registry existed carries no identity.
+      // It keeps ordinary access until its epoch is revoked, but it can never
+      // elevate or authorize a protected action.
+      session.user.authSessionIdentity = token.authSession ?? null;
       // JWT roles are identity hints, not current authority. All auth() consumers,
       // including the proxy and privileged resource routes, receive the current role.
       // A lookup failure must not throw: Auth.js clears the session cookie when

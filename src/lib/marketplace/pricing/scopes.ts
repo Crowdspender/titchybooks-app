@@ -11,6 +11,7 @@ import { MarketplacePricingError } from './money';
 import { parsePricingConfiguration, pricingIdentity } from './schema';
 import { reviewedPricingFormatsSchema } from './simulation';
 import { selectPricingProfile, validateProfileSelection, type SelectableProfile } from './selection';
+import { syncDependencyContinuity } from './continuity';
 
 export type PricingSalesFormat = 'DIGITAL' | 'PHYSICAL';
 const generation = z.number().int().min(0).max(2_147_483_646);
@@ -45,6 +46,13 @@ function reviewedVersion(state: ScopedPricingState, version: PricingProfileVersi
 
 function conflict(message = 'Scoped pricing changed. Reload and review before continuing.'): never {
   throw new SubmissionError(409, message);
+}
+
+/** A scope that has never been activated is a deliberate refusal, not an
+ * integrity failure. Callers that must still render (catalog display, admin
+ * screens) can distinguish this from a changed or inconsistent retained state. */
+export class ScopedPricingUnconfigured extends SubmissionError {
+  constructor(message = 'Scoped pricing is not configured.') { super(409, message); }
 }
 function expectedFormats(formats: readonly PricingSalesFormat[], expected: z.infer<typeof expectedGenerationsSchema>) {
   if (digest(Object.keys(expected).sort()) !== digest([...formats].sort())) conflict('Supply the exact selected-format generations.');
@@ -114,7 +122,7 @@ export function selectScopedPricingSnapshot(rawStates: unknown, versions: readon
 /** Fresh selection samples time only after loading the fenced pricing facts. */
 export async function selectedScopedPricingVersion(tx: Prisma.TransactionClient, formats: readonly PricingSalesFormat[], code: string | null, now: Date | (() => Date)) {
   const { states, fences } = await readScopedPricingStates(tx, formats);
-  if (reviewedPricingFormatsSchema.parse(formats).some(format => !fences.some(fence => fence.format === format))) conflict('Scoped pricing is not configured.');
+  if (reviewedPricingFormatsSchema.parse(formats).some(format => !fences.some(fence => fence.format === format))) throw new ScopedPricingUnconfigured();
   const ids = [...new Set(states.filter(state => state.action === 'ACTIVATE').map(state => state.versionId))];
   const versions = await tx.pricingProfileVersion.findMany({ where: { id: { in: ids } }, orderBy: { id: 'asc' } });
   return selectScopedPricingSnapshot(states, versions, formats, code, typeof now === 'function' ? now() : now);
@@ -169,14 +177,97 @@ export async function readScopedPricingDeclaration(tx: Prisma.TransactionClient,
     ORDER BY "format" COLLATE "C"`;
   return verifyScopedPricingDeclaration(raw, version, formats, events, evaluatedAt);
 }
-export async function requireCurrentScopedPricingDeclaration(tx: Prisma.TransactionClient, raw: unknown, version: PricingProfileVersion,
-  formats: readonly PricingSalesFormat[], code: string | null, clock: () => Date = () => new Date()) {
+/**
+ * Acceptance basis. Historical provenance is reconstructed from the retained
+ * immutable events at the quote's own timepoint — never from today's state
+ * evaluated with an old timestamp — and the current applicable selection is then
+ * recomputed after the locks.
+ *
+ * The former whole-declaration freshness equality is deliberately gone: composite
+ * identity, unrelated activation generations and the global revision are retained
+ * provenance, not staleness reasons. Semantic staleness is decided by the
+ * per-key, per-scope continuity generations in `./continuity`, which is what
+ * preserves an unaffected digital quote across an equivalent replacement.
+ */
+export async function requireHistoryAwareScopedPricingDeclaration(tx: Prisma.TransactionClient, raw: unknown, version: PricingProfileVersion,
+  formats: readonly PricingSalesFormat[], code: string | null, evaluatedAt: Date, clock: () => Date = () => new Date()) {
   const declaration = checkedDeclaration(raw, version, formats);
-  const selected = await selectedScopedPricingVersion(tx, formats, code, clock).catch(error => {
+  await requireQuoteTimeScopedSelection(tx, declaration, version, formats, code, evaluatedAt);
+  // Recompute the current applicable selection after the locks. This still proves
+  // the scope is fenced, live and internally consistent for this basket, without
+  // demanding that today's winner be the composite the quote recorded.
+  await selectedScopedPricingVersion(tx, formats, code, clock).catch(error => {
     if (error instanceof MarketplacePricingError && (error.code === 'INVALID_CODE' || error.code === 'INVALID_CONFIGURATION')) conflict();
+    if (error instanceof ScopedPricingUnconfigured) conflict('Scoped pricing is no longer configured for this basket.');
     throw error;
   });
-  if (digest(declaration) !== digest(createScopedPricingDeclaration(selected))) conflict();
+}
+
+/** Rebuilds which profiles held live authority at the quote's own timepoint from
+ * the retained event chain, then requires the declared composite to be the winner
+ * that a selection at that instant would have produced. */
+async function requireQuoteTimeScopedSelection(tx: Prisma.TransactionClient, declaration: ScopedPricingDeclaration, version: PricingProfileVersion,
+  formats: readonly PricingSalesFormat[], code: string | null, evaluatedAt: Date) {
+  if (!Number.isFinite(evaluatedAt.getTime())) conflict();
+  const events = await tx.pricingScopeEvent.findMany({
+    where: { format: { in: [...formats] }, createdAt: { lte: evaluatedAt } },
+    orderBy: [{ profileId: 'asc' }, { format: 'asc' }, { generation: 'desc' }],
+    select: { id: true, profileId: true, format: true, action: true, versionId: true, generation: true },
+  });
+  const effective = new Map<string, (typeof events)[number]>();
+  for (const event of events) {
+    const key = `${event.profileId}:${event.format}`;
+    if (!effective.has(key)) effective.set(key, event);
+  }
+  for (const descriptor of declaration.selections) {
+    const retained = effective.get(`${descriptor.profileId}:${descriptor.format}`);
+    if (!retained || retained.id !== descriptor.eventId || retained.generation !== descriptor.generation) {
+      conflict('The quote no longer describes the pricing review that was current when it was issued.');
+    }
+  }
+  const live = [...effective.values()].filter(event => event.action === 'ACTIVATE');
+  if (new Set(live.map(event => `${event.profileId}:${event.format}`)).size !== live.length) conflict();
+  const versions = await tx.pricingProfileVersion.findMany({ where: { id: { in: [...new Set(live.map(event => event.versionId))] } }, orderBy: { id: 'asc' } });
+  for (const format of formats) {
+    const candidates = live.filter(event => event.format === format).map(event => {
+      const candidate = versions.find(row => row.id === event.versionId && row.profileId === event.profileId);
+      if (!candidate) conflict();
+      return selection(candidate);
+    });
+    if (!candidates.length) conflict('The quote no longer describes the pricing that was selected when it was issued.');
+    let chosen;
+    try { chosen = selectPricingProfile(candidates, code, evaluatedAt).profile; }
+    catch (error) {
+      if (error instanceof MarketplacePricingError) conflict('The quote no longer describes the pricing that was selected when it was issued.');
+      throw error;
+    }
+    if (chosen.versionId !== version.id) conflict('The quote no longer describes the pricing that was selected when it was issued.');
+  }
+}
+
+/** Admin display and precondition read only. It never grants sales authority:
+ * activation and deactivation recheck every generation inside their own fenced
+ * transactions. An unconfigured or inconsistent retained state is reported as
+ * unavailable so an operator can still reach the screen and repair it. */
+export async function readScopedPricingAdminStates(client: Pick<typeof prisma, '$transaction'> = prisma) {
+  try {
+    const { states } = await client.$transaction(tx => readScopedPricingStates(tx, ['DIGITAL', 'PHYSICAL']));
+    return { states, available: true as const };
+  } catch (error) {
+    if (error instanceof SubmissionError || error instanceof z.ZodError) return { states: [] as ScopedPricingState[], available: false as const };
+    throw error;
+  }
+}
+
+/** Bounded retained scope decisions for one profile. Display provenance only. */
+export async function readScopedPricingAdminEvents(profileId: string, take: number, client: Pick<typeof prisma, 'pricingScopeEvent'> = prisma) {
+  pricingIdentity.parse(profileId);
+  const rows = await client.pricingScopeEvent.findMany({
+    where: { profileId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: Math.min(Math.max(Math.trunc(take), 1), 50),
+    select: { id: true, format: true, generation: true, action: true, versionId: true, actorId: true, reason: true,
+      hardLimitOverrideReason: true, activationEvidence: true, createdAt: true },
+  });
+  return rows.map(row => ({ ...row, createdAt: row.createdAt.toISOString() }));
 }
 
 async function admin(tx: Prisma.TransactionClient, actorId: string) {
@@ -248,6 +339,10 @@ export async function activateScopedPricingVersion(actorId: string, profileId: s
     for (const format of input.formats) records.push(await record(tx, actorId, profileId, format,
       states.find(state => state.profileId === profileId && state.format === format), final.id, 'ACTIVATE', input.reason, evidence, input.hardLimitOverrideReason));
     await tx.$executeRaw`SET CONSTRAINTS "PricingScopeEvent_selection" IMMEDIATE`;
+    // Derive the changed semantic keys from this admitted transition and advance
+    // exactly those continuity generations. An equivalent replacement advances
+    // only the keys whose content actually moved.
+    await syncDependencyContinuity(tx, { actorId, reason: input.reason, profileId, versionId: final.id });
     return { records };
   });
 }
@@ -260,10 +355,17 @@ export async function deactivateScopedPricingVersion(tx: Prisma.TransactionClien
   if (input.formats.some(format => !states.some(state => state.profileId === profileId && state.format === format && state.action === 'ACTIVATE'))) conflict();
   await validateNextSelection(tx, states, profileId, input.formats, null);
   const records = [];
+  const withdrawn = new Set<string>();
   for (const format of input.formats) {
     const prior = states.find(state => state.profileId === profileId && state.format === format)!;
+    withdrawn.add(prior.versionId);
     records.push(await record(tx, actorId, profileId, format, prior, prior.versionId, 'DEACTIVATE', input.reason, null, null));
   }
   await tx.$executeRaw`SET CONSTRAINTS "PricingScopeEvent_selection" IMMEDIATE`;
+  // An explicit withdrawal advances the affected authority generations, so a
+  // revoke -> re-enable history still invalidates a quote that recorded the
+  // earlier generation even though the final content is equal.
+  await syncDependencyContinuity(tx, { actorId, reason: input.reason, profileId,
+    versionId: withdrawn.size === 1 ? [...withdrawn][0] : null });
   return { records };
 }

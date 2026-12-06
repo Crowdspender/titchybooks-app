@@ -9,6 +9,7 @@ import { MarketplaceUnavailable, requireMarketplaceCapability } from './readines
 import { PublicationStorageError } from './retained-storage';
 import { BasketSelectionError } from './basket';
 import { MarketplacePricingError } from './pricing/money';
+import { BuyerEmailUnverifiedError } from '@/lib/auth/email-verification';
 import { CORRELATION_HEADER, correlationIdFromRequest, marketplaceDiagnostic, type DiagnosticSeverity, type ResponderRole } from './diagnostics';
 
 export const MARKETPLACE_PRIVATE_HEADERS = { 'Cache-Control': 'private, no-store, max-age=0', 'X-Content-Type-Options': 'nosniff' };
@@ -81,6 +82,12 @@ export function marketplaceError(error: unknown, context: MarketplaceErrorContex
   if (error instanceof SubmissionError || error instanceof MarketplaceAdminRequired || error instanceof MarketplaceUnavailable) {
     diagnose(clientSeverity(error.status), error.status);
     return fail({ error: error.message }, error.status);
+  }
+  // Verified-email admission. This is an expected, self-service state: the buyer
+  // can resolve it without an operator, so it is never an incident.
+  if (error instanceof BuyerEmailUnverifiedError) {
+    diagnose('warn', error.status, { code: error.code });
+    return fail({ error: error.message, code: error.code, verificationPath: '/dashboard/security' }, error.status);
   }
   if (error instanceof z.ZodError || error instanceof SyntaxError) {
     diagnose('info', 400);

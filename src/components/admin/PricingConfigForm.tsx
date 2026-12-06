@@ -15,6 +15,7 @@ import {
 } from "@/lib/pricing/constants";
 import { calculateOrder } from "@/lib/pricing/engine";
 import { CURRENCY_LABELS } from "@/lib/pricing/currency";
+import AdminStepUpPanel from "@/components/marketplace/AdminStepUpPanel";
 
 interface CurrencyRatesState {
     HUF: 1;
@@ -40,6 +41,7 @@ export default function PricingConfigForm() {
     const [version, setVersion] = useState<number>(0);
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
+    const [refusal, setRefusal] = useState("");
 
     useEffect(() => {
         let cancelled = false;
@@ -332,6 +334,7 @@ export default function PricingConfigForm() {
             return;
         }
         setSaving(true);
+        setRefusal("");
         try {
             const res = await fetch("/api/admin/pricing-config", {
                 method: "PUT",
@@ -339,6 +342,18 @@ export default function PricingConfigForm() {
                 body: JSON.stringify(config),
             });
             const data = await res.json();
+            if (res.status === 403) {
+                // Refused before execution: the capability, the passkey
+                // elevation, the session or the same-origin check stopped the
+                // request before any tariff or FX row was written. Keep every
+                // edited value on screen and never replay the save
+                // automatically once a passkey is confirmed.
+                const message = data.error ||
+                    "This save was refused. Confirm your passkey, then save again.";
+                setRefusal(message);
+                toast.error(message);
+                return;
+            }
             if (!res.ok) {
                 throw new Error(data.error || "Save failed");
             }
@@ -378,6 +393,24 @@ export default function PricingConfigForm() {
                     Version {version}
                 </span>
             </div>
+
+            {
+                /* Saving this configuration is a privileged mutation: it changes
+                customer-facing tariffs and FX for every new preview. Reading
+                the current configuration stays available without elevation. */
+            }
+            <section
+                className="max-w-2xl"
+                aria-label="Privileged action confirmation"
+            >
+                <AdminStepUpPanel />
+            </section>
+            {refusal && (
+                <p role="alert" className="text-sm">
+                    {refusal}{" "}
+                    Your edits are still on screen and nothing was saved.
+                </p>
+            )}
 
             {/* Global numbers */}
             <section className="card p-6">

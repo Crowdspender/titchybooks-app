@@ -208,6 +208,19 @@ model User {
   // compromise, "sign out everywhere", an operator-initiated revocation).
   // Bumped atomically; see src/lib/session-binding.ts verifySessionEpoch.
   sessionEpoch        Int       @default(0)
+  // Current-address email verification. Both columns are nullable with no
+  // backfill: an existing account is unverified until it proves ownership of the
+  // address it holds right now. `emailVerifiedRevision` must equal `emailRevision`
+  // for verification to count, so an A->B->A address change cannot restore a
+  // previous verification. src/lib/auth/email-verification.ts owns the writes and
+  // a database trigger is the backstop for every other writer.
+  emailRevision         Int       @default(0)
+  emailVerifiedAt       DateTime? @db.Timestamptz(3)
+  emailVerifiedRevision Int?
+  // Authentication recovery epoch. Distinct from `sessionEpoch`: this is advanced
+  // only by a governed recovery execution or an externally governed checkpoint,
+  // and every elevation is bound to the value it was issued at.
+  authRecoveryEpoch     Int       @default(0)
 
   assets                             Asset[]
   submissions                        Submission[]
@@ -270,6 +283,19 @@ model User {
   payoutObservations                 PayoutObservation[]
   payoutResolutions                  PayoutResolution[]
   commerceNotifications              CommerceNotification[]
+  // --- Coordinated authentication, recovery and verification (additive) ---
+  authSessions                        AuthSession[]
+  webAuthnCredentials                 WebAuthnCredential[]
+  webAuthnChallenges                  WebAuthnChallenge[]
+  authElevations                      AuthElevation[]
+  authPrincipalAccount                AuthPrincipalAccount?
+  authGrantEvents                     AuthGrantEvent[]                    @relation("AuthGrantEventActor")
+  recoveryRequestsAsSubject           AuthRecoveryRequest[]               @relation("AuthRecoverySubject")
+  recoveryApprovalsAsApprover         AuthRecoveryApproval[]              @relation("AuthRecoveryApprover")
+  securityAuditEventsAsActor          SecurityAuditEvent[]                @relation("SecurityAuditActor")
+  securityAuditEventsAsSubject        SecurityAuditEvent[]                @relation("SecurityAuditSubject")
+  emailVerificationTokens             EmailVerificationToken[]
+  pricingDependencyEvents             PricingDependencyEvent[]
   createdAt                          DateTime                            @default(now())
   updatedAt                          DateTime                            @updatedAt
 }
@@ -1385,6 +1411,12 @@ model CheckoutQuote {
   evaluatedAt      DateTime              @db.Timestamptz(3)
   expiresAt        DateTime              @db.Timestamptz(3)
   createdAt        DateTime              @default(now()) @db.Timestamptz(3)
+  // Version of the dependency-evidence contract this quote was issued under.
+  // NULL means the quote predates recorded evidence and therefore cannot be
+  // compared at acceptance: it fails closed and the buyer must request a fresh
+  // quote. Nothing is backfilled.
+  evidenceSchemaVersion Int?
+  dependencyEvidence    CheckoutQuoteDependency[]
 
   @@index([buyerId, createdAt])
   @@index([profileVersionId])
@@ -2255,4 +2287,470 @@ model CommerceNotification {
   @@index([status, nextAttemptAt])
   @@index([orderId])
   @@index([recipientUserId])
+}
+
+// ---------------------------------------------------------------------------
+// Coordinated authentication, governed authorization and recovery,
+// current-address verification, and scoped pricing continuity.
+//
+// Every model in this group is additive. No migration here verifies an existing
+// user, grants an existing ADMIN a new capability, enrolls a factor, or invents
+// quote dependency evidence for a historical quote.
+// ---------------------------------------------------------------------------
+
+/// Environment a credential, challenge or manifest is bound to. RP IDs and
+/// origins are configured per environment; production values stay unset locally.
+enum AuthEnvironment {
+  LOCAL
+  PREVIEW
+  PRODUCTION
+}
+
+enum AuthChallengePurpose {
+  ENROLLMENT
+  ELEVATION
+  PASSWORD_CHANGE
+  RECOVERY_SUBJECT_PROOF
+  RECOVERY_APPROVAL
+}
+
+enum WebAuthnEnrollmentStatus {
+  PENDING
+  ACTIVE
+  REVOKED
+}
+
+/// Independent capabilities. ADMIN remains necessary for the existing
+/// administrative routes but is never sufficient for one of these, and no
+/// capability here implies another.
+enum AuthCapability {
+  ACCOUNT_RECOVERY_APPROVAL
+  FACTOR_REPLACEMENT_APPROVAL
+  INCIDENT_OWNER_APPROVAL
+  INCIDENT_SECURITY_APPROVAL
+  FINANCIAL_APPROVAL
+  FINANCIAL_EXECUTION
+  PRICING_MANAGE
+  PRICING_APPROVE
+  ORDER_ADMINISTRATION
+  AUDIT_ACCESS
+}
+
+enum AuthRecoveryOperation {
+  PRIVILEGED_PASSWORD_RESET
+  FACTOR_REPLACEMENT
+  INCIDENT_RECOVERY
+}
+
+enum AuthRecoveryStatus {
+  REQUESTED
+  SUBJECT_PROVED
+  AWAITING_APPROVALS
+  READY
+  EXECUTED
+  REAUTH_REQUIRED
+  CLOSED
+  REJECTED
+  CANCELLED
+  EXPIRED
+}
+
+enum SecurityAuditCategory {
+  AUTHENTICATION
+  ENROLLMENT
+  GRANT
+  RECOVERY
+  APPROVAL
+  REVOCATION
+  PRIVILEGED_ADMISSION
+  PRIVILEGED_DENIAL
+  DISPATCH_OUTCOME
+  EMAIL_VERIFICATION
+}
+
+enum SecurityAuditOutcome {
+  ALLOWED
+  DENIED
+  FAILED
+}
+
+/// A governed human identity. Two accounts held by the same person share one
+/// principal, so they can never count as two independent approvers.
+model AuthPrincipal {
+  id          String   @id @default(cuid())
+  displayName String
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+
+  accounts  AuthPrincipalAccount[]
+  grants    AuthGrant[]
+  approvals AuthRecoveryApproval[]
+
+  @@index([displayName])
+}
+
+model AuthPrincipalAccount {
+  principalId String
+  principal   AuthPrincipal @relation(fields: [principalId], references: [id], onDelete: Restrict)
+  /// Unique so an account belongs to at most one governed human identity.
+  accountId   String        @unique
+  account     User          @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  manifestId  String?
+  manifest    AuthBootstrapManifest? @relation(fields: [manifestId], references: [id], onDelete: Restrict)
+  boundAt     DateTime      @default(now()) @db.Timestamptz(3)
+
+  @@id([principalId, accountId])
+  @@index([manifestId])
+}
+
+/// Server-recorded session identity issued at password authentication. A JWT
+/// minted before this table existed has no row here and therefore cannot
+/// elevate or authorize a protected action.
+model AuthSession {
+  id           String   @id @default(cuid())
+  /// SHA-256 of the random session identity. The raw value is never stored.
+  identityHash String   @unique
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  authenticatedAt DateTime @db.Timestamptz(3)
+  /// Absolute lifetime. Privileged sessions are capped at twelve hours.
+  expiresAt    DateTime @db.Timestamptz(3)
+  /// Epochs this session was issued at; an elevation must match all three.
+  passwordEpoch Int
+  sessionEpoch  Int
+  recoveryEpoch Int
+  privileged   Boolean  @default(false)
+  revokedAt    DateTime? @db.Timestamptz(3)
+  revokedReason String?
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+
+  elevations AuthElevation[]
+  challenges WebAuthnChallenge[]
+
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+}
+
+model WebAuthnCredential {
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  /// base64url. Unique so a credential can never be enrolled twice.
+  credentialId String   @unique
+  /// base64url COSE public key. No private authenticator key reaches the app.
+  publicKey    String
+  counter      Int      @default(0)
+  /// 'singleDevice' | 'multiDevice' (CredentialDeviceType).
+  deviceType   String
+  backedUp     Boolean  @default(false)
+  transports   String[]
+  rpId         String
+  environment  AuthEnvironment
+  /// Stable user handle. v9 generateRegistrationOptions takes a string userID.
+  userHandle   String
+  aaguid       String?
+  attestationFormat String?
+  status       WebAuthnEnrollmentStatus @default(PENDING)
+  manifestId   String?
+  manifest     AuthBootstrapManifest? @relation(fields: [manifestId], references: [id], onDelete: Restrict)
+  enrolledAt   DateTime @default(now()) @db.Timestamptz(3)
+  activatedAt  DateTime? @db.Timestamptz(3)
+  lastUsedAt   DateTime? @db.Timestamptz(3)
+  revokedAt    DateTime? @db.Timestamptz(3)
+  revokedReason String?
+
+  elevations AuthElevation[]
+
+  @@index([userId, status])
+  @@index([userId, environment])
+  @@index([manifestId])
+}
+
+model WebAuthnChallenge {
+  id        String   @id @default(cuid())
+  /// base64url of 32 random bytes.
+  challenge String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  sessionId String?
+  session   AuthSession? @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+  purpose   AuthChallengePurpose
+  environment AuthEnvironment
+  rpId      String
+  /// Digest of the action or enrollment this challenge is bound to, so a proof
+  /// for one action can never satisfy another.
+  actionDigest String?
+  expiresAt DateTime @db.Timestamptz(3)
+  consumedAt DateTime? @db.Timestamptz(3)
+  /// Set when a newer challenge for the same session and purpose replaced this one.
+  supersededAt DateTime? @db.Timestamptz(3)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  recoverySubjectProofs AuthRecoveryRequest[]  @relation("RecoverySubjectProof")
+  recoveryApprovals     AuthRecoveryApproval[]
+
+  @@index([userId, purpose, expiresAt])
+  @@index([sessionId, purpose])
+}
+
+/// A fifteen-minute immutable elevation. Activity never extends one; a new
+/// assertion creates a new row.
+model AuthElevation {
+  id            String   @id @default(cuid())
+  userId        String
+  user          User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  sessionId     String
+  session       AuthSession @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+  credentialId  String
+  credential    WebAuthnCredential @relation(fields: [credentialId], references: [id], onDelete: Restrict)
+  issuedAt      DateTime @db.Timestamptz(3)
+  /// Immutable, and clipped by session and grant expiry at issue time.
+  expiresAt     DateTime @db.Timestamptz(3)
+  passwordEpoch Int
+  sessionEpoch  Int
+  recoveryEpoch Int
+  revokedAt     DateTime? @db.Timestamptz(3)
+  revokedReason String?
+  createdAt     DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([userId, sessionId, expiresAt])
+  @@index([credentialId])
+}
+
+/// Governed bootstrap provenance. Activation requires two independent
+/// externally rooted approvals; production roots remain unset locally and are
+/// never chosen by an ADMIN or a request payload.
+model AuthBootstrapManifest {
+  id             String   @id @default(cuid())
+  environment    AuthEnvironment
+  revision       Int
+  manifestDigest String
+  /// Binds human identities, public credentials and explicit capabilities.
+  content        Json
+  approvalOneDigest String
+  approvalOneRoot   String?
+  approvalTwoDigest String
+  approvalTwoRoot   String?
+  approvedAt     DateTime? @db.Timestamptz(3)
+  activatedAt    DateTime? @db.Timestamptz(3)
+  supersededAt   DateTime? @db.Timestamptz(3)
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+
+  principalAccounts AuthPrincipalAccount[]
+  credentials       WebAuthnCredential[]
+  grants            AuthGrant[]
+
+  @@unique([environment, revision])
+  @@index([environment, activatedAt])
+}
+
+model AuthGrant {
+  id          String   @id @default(cuid())
+  principalId String
+  principal   AuthPrincipal @relation(fields: [principalId], references: [id], onDelete: Restrict)
+  capability  AuthCapability
+  manifestId  String?
+  manifest    AuthBootstrapManifest? @relation(fields: [manifestId], references: [id], onDelete: Restrict)
+  grantedAt   DateTime @default(now()) @db.Timestamptz(3)
+  expiresAt   DateTime? @db.Timestamptz(3)
+  revokedAt   DateTime? @db.Timestamptz(3)
+  revokedReason String?
+
+  events AuthGrantEvent[]
+
+  @@index([principalId, capability])
+  @@index([capability, revokedAt])
+}
+
+/// Append-only grant history. Application-role UPDATE and DELETE are forbidden.
+model AuthGrantEvent {
+  id         String   @id @default(cuid())
+  grantId    String
+  grant      AuthGrant @relation(fields: [grantId], references: [id], onDelete: Restrict)
+  action     String
+  actorId    String?
+  actor      User?    @relation("AuthGrantEventActor", fields: [actorId], references: [id], onDelete: Restrict)
+  manifestId String?
+  reason     String
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([grantId, createdAt])
+  @@index([actorId, createdAt])
+}
+
+model AuthRecoveryRequest {
+  id            String   @id @default(cuid())
+  subjectUserId String
+  subjectUser   User     @relation("AuthRecoverySubject", fields: [subjectUserId], references: [id], onDelete: Restrict)
+  subjectPrincipalId String?
+  operation     AuthRecoveryOperation
+  status        AuthRecoveryStatus @default(REQUESTED)
+  /// Immutable digest of the request content. Approvals bind to it and to the
+  /// revision, so an edited request invalidates every outstanding proof.
+  requestDigest String
+  revision      Int      @default(1)
+  requiresIncidentAuthority Boolean @default(false)
+  /// Proposed public credential for factor replacement. No private key is stored.
+  candidateCredentialId String?
+  candidatePublicKey    String?
+  candidateRpId         String?
+  candidateEnvironment  AuthEnvironment?
+  subjectProofChallengeId String? @unique
+  subjectProofChallenge WebAuthnChallenge? @relation("RecoverySubjectProof", fields: [subjectProofChallengeId], references: [id], onDelete: Restrict)
+  subjectProvedAt DateTime? @db.Timestamptz(3)
+  /// Twenty-four hours from creation.
+  expiresAt   DateTime @db.Timestamptz(3)
+  executedAt  DateTime? @db.Timestamptz(3)
+  closedAt    DateTime? @db.Timestamptz(3)
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+
+  approvals AuthRecoveryApproval[]
+
+  @@index([subjectUserId, status])
+  @@index([status, expiresAt])
+}
+
+model AuthRecoveryApproval {
+  id          String   @id @default(cuid())
+  requestId   String
+  request     AuthRecoveryRequest @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  /// The immutable revision the approver actually reviewed.
+  requestRevision Int
+  requestDigest   String
+  approverPrincipalId String
+  approverPrincipal AuthPrincipal @relation(fields: [approverPrincipalId], references: [id], onDelete: Restrict)
+  approverUserId String
+  approverUser   User @relation("AuthRecoveryApprover", fields: [approverUserId], references: [id], onDelete: Restrict)
+  capability  AuthCapability
+  proofChallengeId String @unique
+  proofChallenge WebAuthnChallenge @relation(fields: [proofChallengeId], references: [id], onDelete: Restrict)
+  /// Five-minute action-bound proof window.
+  proofExpiresAt DateTime @db.Timestamptz(3)
+  /// Governed evidence reference the approver recorded. Never a bare checkbox.
+  evidenceReference String
+  consumedAt  DateTime? @db.Timestamptz(3)
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([requestId, approverPrincipalId, capability])
+  @@index([requestId, consumedAt])
+  @@index([approverUserId, createdAt])
+}
+
+model SecurityAuditEvent {
+  id          String   @id @default(cuid())
+  environment AuthEnvironment
+  category    SecurityAuditCategory
+  outcome     SecurityAuditOutcome
+  action      String
+  scope       String?
+  actorUserId String?
+  actorUser   User?    @relation("SecurityAuditActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+  actorPrincipalId String?
+  subjectUserId String?
+  subjectUser User?    @relation("SecurityAuditSubject", fields: [subjectUserId], references: [id], onDelete: Restrict)
+  correlationId String
+  resultCode  String
+  /// Minimized evidence. Never a password, bearer token, full assertion, raw
+  /// email address or provider payload.
+  evidence    Json?
+  previousDigest String?
+  digest      String
+  occurredAt  DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([category, occurredAt])
+  @@index([correlationId])
+  @@index([actorUserId, occurredAt])
+  @@index([subjectUserId, occurredAt])
+}
+
+model SecurityAuditChainHead {
+  environment AuthEnvironment @id
+  headEventId String?
+  headDigest  String?
+  eventCount  BigInt   @default(0)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+}
+
+model EmailVerificationToken {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// SHA-256 of 32 random bytes. The raw token is never stored.
+  tokenHash String   @unique
+  /// Bound to the address revision it was issued for.
+  emailRevision Int
+  expiresAt DateTime @db.Timestamptz(3)
+  consumedAt DateTime? @db.Timestamptz(3)
+  invalidatedAt DateTime? @db.Timestamptz(3)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([userId, emailRevision])
+  @@index([expiresAt])
+}
+
+/// Immutable scoped dependency and authority event. Acceptance compares the
+/// generations and digests recorded on a quote against this history; it never
+/// re-evaluates today's state with an old timestamp.
+model PricingDependencyEvent {
+  id            String   @id @default(cuid())
+  /// SHARED_ECONOMICS | DIGITAL_ECONOMICS | PHYSICAL_ECONOMICS | SHIPPING |
+  /// SELECTOR | AUTHORITY
+  dependencyKey String
+  /// ALL | DIGITAL | PHYSICAL
+  scope         String
+  generation    Int
+  previousEventId String?
+  previousEvent PricingDependencyEvent?  @relation("PricingDependencyChain", fields: [previousEventId], references: [id], onDelete: Restrict)
+  successorEvents PricingDependencyEvent[] @relation("PricingDependencyChain")
+  contentDigest String
+  /// ACTIVATED | WITHDRAWN | REENABLED | CONTENT_CHANGED | SELECTOR_CHANGED
+  action        String
+  profileId     String?
+  versionId     String?
+  actorId       String?
+  actor         User?    @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  reason        String
+  createdAt     DateTime @default(now()) @db.Timestamptz(3)
+
+  state PricingDependencyState?
+
+  @@unique([dependencyKey, scope, generation])
+  @@index([dependencyKey, scope, createdAt])
+  @@index([previousEventId])
+}
+
+model PricingDependencyState {
+  dependencyKey String
+  scope         String
+  generation    Int
+  eventId       String @unique
+  event         PricingDependencyEvent @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  active        Boolean @default(true)
+  updatedAt     DateTime @updatedAt @db.Timestamptz(3)
+
+  @@id([dependencyKey, scope])
+  @@index([scope, dependencyKey])
+}
+
+model CheckoutQuoteDependency {
+  id            String   @id @default(cuid())
+  quoteId       String
+  quote         CheckoutQuote @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  dependencyKey String
+  scope         String
+  generation    Int
+  contentDigest String
+  createdAt     DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([quoteId, dependencyKey, scope])
+  @@index([dependencyKey, scope])
+}
+
+/// Application/schema protocol handshake for protected writes. New code and
+/// schema must never independently serve mismatched writes.
+model SchemaProtocol {
+  id        String   @id @default("commerce")
+  version   Int
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
 }

@@ -65,6 +65,25 @@ export default function FinanceAction(
         body: request.current,
       });
       const result = await response.json();
+      if (response.status === 403) {
+        // Refused BEFORE execution: a missing capability, a lapsed or revoked
+        // passkey elevation, a revoked admin role or a same-origin failure all
+        // stop the request before it reaches the financial service, so nothing
+        // was reserved, issued or released. Discard the frozen body and restore
+        // the form rather than offering ambiguous recovery, which would wrongly
+        // imply money may have moved and would push the operator toward
+        // reconciling a write that never happened. Entered values stay in the
+        // form, and nothing is replayed automatically once a passkey is confirmed.
+        request.current = null;
+        setFrozenBody("");
+        setAttempted(false);
+        setFailed(false);
+        setMessage(
+          result.error ??
+            "This action was refused. Confirm your passkey, then submit again.",
+        );
+        return;
+      }
       if (!response.ok) {
         throw new Error(result.error ?? "Finance operation failed.");
       }

@@ -6,6 +6,7 @@ import { assessDependencies, configurationCheck, type DependencyCheck } from "@/
 import { productionCredentialConfigured, stripeMarketplaceConfigurationBlockers } from "@/lib/marketplace/readiness";
 import { summarizeCommerceNotifications } from "@/lib/marketplace/notifications";
 import { evaluateMarketplaceAlerts } from "@/lib/marketplace/alert-observations";
+import { applicationOrigin, assertPreviewWriteAuthority } from "@/lib/deployment-environment";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -131,12 +132,8 @@ export async function GET(req: Request) {
   // well-formed; they are explicitly not provider verification and never
   // disclose a value. `stripeMarketplaceConfigurationBlockers` returns blocker
   // names only.
-  // Mirrors queueOrigin() in src/lib/queue-trigger.ts, which is not imported
-  // here so this probe keeps no dependency on the wake path. An origin that is
-  // not https, or http on localhost/127.0.0.1, makes the application-triggered
-  // wake refuse to fire and leaves .github/workflows/drain.yml as the only drain
-  // path. That is fail-safe but silent, so it is reported. Keep in step with
-  // that helper.
+  // Share the same origin and non-production credential refusal as the wake
+  // path without importing it or dispatching a drain from a health probe.
   const wakeOrigin = (() => {
     const raw = process.env.NEXTAUTH_URL?.trim();
     if (!raw) {
@@ -146,18 +143,17 @@ export async function GET(req: Request) {
       };
     }
     try {
-      const url = new URL(raw);
-      const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
-      return url.protocol === "https:" || (local && url.protocol === "http:")
+      assertPreviewWriteAuthority();
+      return applicationOrigin()
         ? { status: "up" as const, detail: "The application-triggered queue wake has a usable origin." }
         : {
             status: "degraded" as const,
-            detail: "NEXTAUTH_URL is not an https origin (or http on localhost), so the application-triggered wake is refused and only the scheduled workflow drains.",
+            detail: "NEXTAUTH_URL is unsafe or outside this deployment's origin boundary, so the application-triggered wake is refused and only the scheduled workflow drains.",
           };
     } catch {
       return {
         status: "degraded" as const,
-        detail: "NEXTAUTH_URL is not a parseable URL, so the application-triggered wake is refused.",
+        detail: "Non-production credential isolation is unconfirmed, so the application-triggered wake is refused.",
       };
     }
   })();

@@ -2,7 +2,7 @@ import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { SubmissionError } from '@/lib/editor/submission-store';
 import { requireMarketplaceCapability } from './readiness';
-import { selectedPricingVersion } from './pricing/profiles';
+import { ScopedPricingUnconfigured, selectedScopedPricingVersion, type PricingSalesFormat } from './pricing/scopes';
 import { catalogPrices } from './pricing/catalog-prices';
 import { MarketplacePricingError } from './pricing/money';
 import { normalizeBasketSelection } from './basket';
@@ -27,13 +27,40 @@ const publicSelection = {
 } satisfies Prisma.MarketplaceListingSelect;
 
 type PublicRow = Prisma.MarketplaceListingGetPayload<{ select: typeof publicSelection }>;
-type CatalogPricing = Awaited<ReturnType<typeof selectedPricingVersion>> | null;
-async function currentCatalogPricing(tx: Prisma.TransactionClient): Promise<CatalogPricing> {
-  try { return await selectedPricingVersion(tx, null, new Date()); }
+type CatalogPricing = Awaited<ReturnType<typeof selectedScopedPricingVersion>> | null;
+
+/** A row is priced from the scoped composite reviewed for exactly the formats it
+ * offers. Legacy profile activation is not catalog authority: a scope that was
+ * never activated, or a retained scope that no longer reconciles, displays no
+ * price at all rather than a price derived from a different review. */
+function rowFormats(row: Pick<PublicRow, 'physicalEnabled' | 'digitalEnabled'>): PricingSalesFormat[] {
+  return [...(row.digitalEnabled ? ['DIGITAL' as const] : []), ...(row.physicalEnabled ? ['PHYSICAL' as const] : [])];
+}
+async function scopedCatalogPricing(tx: Prisma.TransactionClient, formats: PricingSalesFormat[]): Promise<CatalogPricing> {
+  if (!formats.length) return null;
+  try { return await selectedScopedPricingVersion(tx, formats, null, () => new Date()); }
   catch (error) {
-    if (error instanceof MarketplacePricingError && error.code === 'INVALID_CONFIGURATION') return null;
+    if (error instanceof ScopedPricingUnconfigured) return null;
+    if (error instanceof MarketplacePricingError && (error.code === 'INVALID_CONFIGURATION' || error.code === 'INVALID_CODE')) return null;
+    if (error instanceof SubmissionError && error.status === 409) {
+      // Withholding a price is safe; hiding a retained-state conflict is not.
+      console.warn('Marketplace catalog withheld prices for an unreconciled scoped pricing state.', error.message);
+      return null;
+    }
     throw error;
   }
+}
+function pricingResolver(tx: Prisma.TransactionClient) {
+  const resolved = new Map<string, Promise<CatalogPricing>>();
+  return (row: Pick<PublicRow, 'physicalEnabled' | 'digitalEnabled'>) => {
+    const formats = rowFormats(row);
+    const key = formats.join(',');
+    const cached = resolved.get(key);
+    if (cached) return cached;
+    const pending = scopedCatalogPricing(tx, formats);
+    resolved.set(key, pending);
+    return pending;
+  };
 }
 function publicDto(row: PublicRow, pricing: CatalogPricing) {
   const image = (value: PublicRow['coverMedia']) => value ? {
@@ -70,14 +97,15 @@ export async function catalogSearch(tx: Prisma.TransactionClient, raw: unknown) 
     tx.marketplaceListing.count({ where }),
     tx.category.findMany({ where: { enabled: true }, select: { slug: true, name: true }, orderBy: { name: 'asc' } }),
   ]);
-  const pricing = await currentCatalogPricing(tx);
-  return { products: rows.map(row => publicDto(row, pricing)), total, page: input.page, pageSize: CATALOG_PAGE_SIZE, categories };
+  const resolvePricing = pricingResolver(tx);
+  return { products: await Promise.all(rows.map(async row => publicDto(row, await resolvePricing(row)))),
+    total, page: input.page, pageSize: CATALOG_PAGE_SIZE, categories };
 }
 export async function catalogProduct(tx: Prisma.TransactionClient, slug: string) {
   await requireCatalog(tx);
   const row = await tx.marketplaceListing.findFirst({ where: { AND: [visibleListingWhere, { slug }] }, select: publicSelection });
   if (!row) throw new SubmissionError(404, 'Book not found');
-  return publicDto(row, await currentCatalogPricing(tx));
+  return publicDto(row, await pricingResolver(tx)(row));
 }
 
 /** Public basket display only. A missing, changed, withdrawn, or unsupported
@@ -87,12 +115,12 @@ export async function catalogBasket(tx: Prisma.TransactionClient, raw: unknown) 
   const basket = normalizeBasketSelection(raw);
   const rows = await tx.marketplaceListing.findMany({ where: { AND: [visibleListingWhere,
     { id: { in: basket.lines.map(line => line.listingId) } }] }, select: publicSelection });
-  const pricing = await currentCatalogPricing(tx);
-  return { lines: basket.lines.map(line => {
+  const resolvePricing = pricingResolver(tx);
+  return { lines: await Promise.all(basket.lines.map(async line => {
     const row = rows.find(row => row.id === line.listingId && row.version.id === line.versionId &&
       (line.format === 'PHYSICAL' ? row.physicalEnabled : row.digitalEnabled));
-    return { selection: line, product: row ? publicDto(row, pricing) : null };
-  }) };
+    return { selection: line, product: row ? publicDto(row, await resolvePricing(row)) : null };
+  })) };
 }
 export type CatalogBasket = Awaited<ReturnType<typeof catalogBasket>>;
 

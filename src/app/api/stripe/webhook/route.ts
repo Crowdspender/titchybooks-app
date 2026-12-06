@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import type Stripe from "stripe";
 import { getStripeClient } from "@/lib/stripe";
 import { processSignedPaymentEvent } from "@/lib/orders/payment-events";
+import { CommerceNotificationUnavailable, COMMERCE_NOTIFICATION_MIGRATION, COMMERCE_NOTIFICATION_RECOVERY } from "@/lib/marketplace/notifications";
 import { CORRELATION_HEADER, correlationIdFromRequest, marketplaceDiagnostic, runWithCorrelation } from "@/lib/marketplace/diagnostics";
 
 export const dynamic = "force-dynamic";
@@ -71,17 +72,19 @@ export async function POST(request: NextRequest) {
     await runWithCorrelation(correlationId, () => processSignedPaymentEvent(event));
   } catch (error) {
     // Non-2xx makes Stripe retry the delivery with backoff.
+    const outboxUnavailable = error instanceof CommerceNotificationUnavailable;
     marketplaceDiagnostic({
-      event: "stripe-webhook-error",
+      event: outboxUnavailable ? "stripe-webhook-outbox-unavailable" : "stripe-webhook-error",
       severity: "error",
       correlationId,
-      responder: "commerce-oncall",
-      recovery: "Reconcile the order from canonical provider state. Never create a replacement Checkout session to clear a failed delivery; the durable event and its failure evidence are retained.",
+      responder: outboxUnavailable ? "platform-oncall" : "commerce-oncall",
+      recovery: outboxUnavailable ? COMMERCE_NOTIFICATION_RECOVERY : "Reconcile the order from canonical provider state. Never create a replacement Checkout session to clear a failed delivery; the durable event and its failure evidence are retained.",
       context: {
         endpoint: "stripe-webhook",
         eventId: event.id,
         eventType: event.type,
-        outcome: "canonical-reconciliation-failed",
+        outcome: outboxUnavailable ? "financial-transaction-refused" : "canonical-reconciliation-failed",
+        ...(outboxUnavailable ? { migration: COMMERCE_NOTIFICATION_MIGRATION } : {}),
         failure: error,
       },
     });

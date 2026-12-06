@@ -2,6 +2,8 @@ import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
 import { marketplaceActor, marketplaceBody, marketplaceError, marketplaceJson } from '@/lib/marketplace/http';
+import { correlationIdFromRequest } from '@/lib/marketplace/diagnostics';
+import { requireElevatedCapability, reassertElevatedAuthorization, reassertElevatedAuthorizationNow } from '@/lib/marketplace/step-up-guard';
 import { adminAuthorFinance, adminFinanceOverview, adminOrderFinance, financePageSchema } from '@/lib/marketplace/finance-readers';
 import { pricingIdentity } from '@/lib/marketplace/pricing/schema';
 import { reserveMarketplaceRefund, resolveMarketplaceRefund, externalRefundSchema } from '@/lib/marketplace/refunds';
@@ -62,6 +64,22 @@ export async function POST(request: Request) {
   try {
     const actor = await marketplaceActor(true);
     const body = schema.parse(await marketplaceBody(request));
+    // Every action below moves money, custody or a hold, and none of them is
+    // reversible by the operator afterwards, so all of them require a granted
+    // capability AND a fresh fifteen-minute WebAuthn elevation. GET is
+    // deliberately NOT gated: incident triage must stay readable during a
+    // shutdown, and reading is not a financial decision.
+    const authorization = await requireElevatedCapability({
+      actorId: actor.id,
+      surface: 'marketplace/finance',
+      action: body.action,
+      correlationId: correlationIdFromRequest(request),
+    });
+    // Final route-owned admission boundary for the branches that dispatch to a
+    // provider outside a transaction. Their services retain an already-observed
+    // provider result even if authority lapses mid-flight, so the check belongs
+    // before the call rather than after it.
+    await reassertElevatedAuthorizationNow(authorization, 'marketplace/finance', body.action);
     if (body.action === 'RECOVER_CHECKOUT_CANCELLATION') {
       const result = await recoverCheckoutCancellation(body.requestId, actor.id);
       return marketplaceJson({ id: result.id, orderId: result.orderId, status: result.status, created: result.created });
@@ -81,6 +99,7 @@ export async function POST(request: Request) {
     }
     if (body.action === 'RECONCILE_ORDER') {
       await prisma.$transaction(async tx => {
+        await reassertElevatedAuthorization(tx, authorization, 'marketplace/finance', body.action);
         await requirePublicationAdmin(tx, actor.id);
         // This endpoint must not reach the legacy HUF reconciliation workflow.
         await adminOrderFinance(tx, actor.id, body.orderId);
@@ -89,6 +108,7 @@ export async function POST(request: Request) {
       return marketplaceJson({ id: body.orderId, status: 'RECONCILED' });
     }
     const result = await prisma.$transaction(async tx => {
+      await reassertElevatedAuthorization(tx, authorization, 'marketplace/finance', body.action);
       const execute = async () => { switch (body.action) {
         case 'REQUEST_CHECKOUT_CANCELLATION': {
           const value = await requestCheckoutCancellation(tx, actor.id, body.orderId, body.data);

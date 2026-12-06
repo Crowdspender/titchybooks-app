@@ -124,6 +124,20 @@ export default function OrderPaymentHistory({ orderId, onClose, onChanged }: {
       });
       const data = await response.json().catch(() => ({}));
       outcomeUnknown = response.status >= 500 && data.attempted !== false;
+      if (response.status === 403) {
+        // Refused before execution: the capability, the passkey elevation, the
+        // session or the same-origin check stopped the request before the
+        // financial service ran, so nothing was reconciled and no hold moved.
+        // Keep the entered explanation, do not reload the facts, and never
+        // replay the mutation automatically once a passkey is confirmed.
+        outcomeUnknown = false;
+        setNotice("");
+        setError(
+          data.error ||
+            "This action was refused. Confirm your passkey above, then reload this history and submit again.",
+        );
+        return;
+      }
       if (!response.ok) {
         throw new Error(
           data.error ||

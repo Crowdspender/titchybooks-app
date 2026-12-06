@@ -12,6 +12,7 @@ import { MarketplaceUnavailable, stripeMarketplaceConfigurationBlockers } from '
 import { lockPricingConfiguration } from '@/lib/marketplace/pricing/profiles';
 import { requireMarketplaceSalesAdmission } from '@/lib/marketplace/readiness-admission';
 import { buildMarketplaceCheckoutRequest, buildCheckoutRequest, CheckoutSessionUnavailable, createCheckoutSession, retrieveOrderCheckoutSession, retrieveStripeAccountContext, stripeLivemode, type CheckoutSessionResult } from '@/lib/stripe';
+import { BuyerEmailUnverifiedError, requireVerifiedBuyer } from '@/lib/auth/email-verification';
 
 export class PaymentReviewRequired extends Error {
   readonly code = 'PAYMENT_REVIEW_REQUIRED';
@@ -22,13 +23,27 @@ export class PaymentReviewRequired extends Error {
 export const PAYMENT_RECOVERY_WINDOW_MS = 23 * 60 * 60_000;
 
 /** Caller owns configuration/asset fences before the Order lock. Sold terms
- * remain authoritative after listing withdrawal or pricing-profile expiry. */
+ * remain authoritative after listing withdrawal or pricing-profile expiry.
+ *
+ * Every call site locks the Order first, so the buyer row is always taken last
+ * and the lock order stays pricing -> assets -> Order -> User. That keeps this
+ * admission serializable against an email change or verification write without
+ * introducing a cycle against the acceptance path, which locks
+ * pricing -> assets -> User. */
 async function requireMarketplaceIssuance(tx: Prisma.TransactionClient, order: Order, attempt?: PaymentAttempt) {
   if (await tx.checkoutCancellationRequest.findUnique({ where: { orderId: order.id }, select: { id: true } })) throw new PaymentReviewRequired('Checkout cancellation permanently fences new issuance. Recover the retained cancellation request.');
   await lockAssetReferences(tx);
   const items = await tx.orderItem.findMany({ where: { orderId: order.id } });
   try { marketplaceOrderView({ ...order, items }); } catch { throw new PaymentReviewRequired(); }
+  // Release first: a marketplace that cannot sell must answer the same way for
+  // every buyer, so its closed state never depends on per-account verification.
   await requireMarketplaceSalesAdmission(tx, items.map(item => item.format));
+  // The buyer is the immutable order user, never a session, JWT or acting
+  // administrator: an administrator issuing on a buyer's behalf cannot substitute
+  // their own verified address. Holding the row also stops an address change from
+  // committing between this decision and the pointer this transaction writes.
+  await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${order.userId} FOR NO KEY UPDATE`;
+  await requireVerifiedBuyer(tx, order.userId);
   if (stripeMarketplaceConfigurationBlockers(process.env).length || order.status !== 'PENDING_PAYMENT' ||
       order.paymentHold || order.manualSettlement || !['UNPAID', 'FAILED'].includes(order.paymentState ?? '')) throw new PaymentReviewRequired();
   const ids = [...new Set(items.map(item => item.versionId))].sort();
@@ -83,8 +98,15 @@ export async function preparePaymentAttempt(orderId: string, submissionTitle: st
     const sequence = (previous?.sequence ?? 0) + 1;
     const id = randomUUID();
     const idempotencyKey = `order:${orderId}:${previous?.sessionId ? `after:${previous.sessionId}` : 'initial'}`;
+    // The marketplace request is frozen from the address that just passed the
+    // verified-buyer gate, read under the same lock, so an address supplied by the
+    // caller or read before this transaction can never stand in for the buyer's
+    // own. The request is written once and never rewritten by a later retry.
+    const marketplaceEmail = order.origin === 'MARKETPLACE'
+      ? (await tx.$queryRaw<{ email: string }[]>`SELECT "email" FROM "User" WHERE "id" = ${order.userId}`)[0]?.email ?? null
+      : null;
     const providerRequest = order.origin === 'MARKETPLACE'
-      ? buildMarketplaceCheckoutRequest({ orderId, customerEmail, amountMinor: order.expectedMinorAmount, idempotencyKey, attemptId: id })
+      ? buildMarketplaceCheckoutRequest({ orderId, customerEmail: marketplaceEmail, amountMinor: order.expectedMinorAmount, idempotencyKey, attemptId: id })
       : buildCheckoutRequest({ orderId, submissionTitle, customerEmail,
         amountMinor: order.expectedMinorAmount, currency: order.currency, idempotencyKey, attemptId: id });
     const attempt = await tx.paymentAttempt.create({ data: { id, orderId, sequence, idempotencyKey,
@@ -210,11 +232,17 @@ export async function issuePaymentAttempt(attemptId: string, client = prisma): P
         failureCode: null,
       } });
       const latest = await tx.paymentAttempt.findFirst({ where: { orderId: order.id }, orderBy: { sequence: 'desc' } });
-      let failure: PaymentReviewRequired | MarketplaceUnavailable | null = null;
+      let failure: PaymentReviewRequired | MarketplaceUnavailable | BuyerEmailUnverifiedError | null = null;
       if (order.origin === 'MARKETPLACE') {
         try { await requireMarketplaceIssuance(tx, order, current); }
         catch (error) {
-          if (!(error instanceof PaymentReviewRequired || error instanceof MarketplaceUnavailable)) throw error;
+          // Recording a provider result and publishing a payable URL are separate
+          // decisions. A verification refusal is a handled publication outcome:
+          // the observed session, the dispatch record and the attempt's canonical
+          // session id are all retained above, and only the order's payable pointer
+          // and the returned URL are withheld. A later retry after verification
+          // resumes this same session instead of minting a blind successor.
+          if (!(error instanceof PaymentReviewRequired || error instanceof MarketplaceUnavailable || error instanceof BuyerEmailUnverifiedError)) throw error;
           failure = error;
         }
       }
@@ -239,6 +267,10 @@ export async function issuePaymentAttempt(attemptId: string, client = prisma): P
     await client.$transaction(async tx => {
       await lockPaymentOrder(tx, attempt.orderId);
       const review = error instanceof PaymentReviewRequired || error instanceof CheckoutSessionUnavailable;
+      // A verification refusal is deliberately absent from `review`: it must never
+      // hold the order or condemn the attempt. The attempt keeps its recorded
+      // session and stays OPEN, so the buyer can verify and resume the same
+      // session rather than have a replacement minted for them.
       const changed = await tx.paymentAttempt.updateMany({ where: { id: attempt.id, sessionId: null,
         requestStartedAt: { not: null }, status: { in: ['PREPARED', 'AMBIGUOUS'] } }, data: {
         ...(error instanceof CheckoutSessionUnavailable ? { sessionId: error.sessionId } : {}),

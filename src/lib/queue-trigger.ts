@@ -3,6 +3,7 @@ import { AiBookJobStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { DRAIN_COMPLETION_RESERVE_MS } from "@/lib/queue-drain";
 import { marketplaceDiagnostic } from "@/lib/marketplace/diagnostics";
+import { applicationOrigin, assertPreviewWriteAuthority } from "@/lib/deployment-environment";
 
 export type WakeableQueue = "ai" | "render";
 
@@ -19,12 +20,9 @@ const WAKE_RECOVERY =
   "Read /api/queue/health reasons. The application-triggered wake is primary and .github/workflows/drain.yml is the backup; a failed wake is not proof the queue cannot drain.";
 
 function queueOrigin(): string | null {
-  const raw = process.env.NEXTAUTH_URL;
-  if (!raw) return null;
   try {
-    const url = new URL(raw);
-    const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
-    return url.protocol === "https:" || (local && url.protocol === "http:") ? url.origin : null;
+    assertPreviewWriteAuthority();
+    return applicationOrigin();
   } catch {
     return null;
   }
@@ -72,7 +70,7 @@ async function requestQueueDrain(queue: WakeableQueue, deadlineMs: number): Prom
       event: "queue-wake-skipped",
       severity: "error",
       responder: "platform-oncall",
-      recovery: `Set ${!origin ? "NEXTAUTH_URL to an https origin" : "CRON_SECRET"} in the deployment environment. Without it the application cannot wake a drain and only the scheduled workflow remains.`,
+      recovery: "Verify this deployment's canonical origin and isolated credential scopes, then its CRON_SECRET. Development may wake only loopback; preview may wake only its own origin. Check scheduled recovery separately.",
       context: { queue, reason: !origin ? "invalid-app-url" : "missing-cron-secret" },
     });
     return;
@@ -84,6 +82,7 @@ async function requestQueueDrain(queue: WakeableQueue, deadlineMs: number): Prom
       method: "POST",
       headers: { authorization: `Bearer ${secret}` },
       cache: "no-store",
+      redirect: "error",
       // Response headers acknowledge dispatch; the child owns the drain budget.
       signal: controller.signal,
     });

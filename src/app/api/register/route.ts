@@ -4,12 +4,55 @@ import { hash } from "bcryptjs";
 import { z } from "zod";
 import { consumeRateLimit, clientIp, tooManyRequests } from "@/lib/rate-limit";
 import { sendWelcomeEmail } from "@/lib/email";
+import { correlationIdFromRequest } from "@/lib/marketplace/diagnostics";
+import { recordSecurityAuditEvent } from "@/lib/auth/audit";
+import { resolveAuthEnvironment } from "@/lib/auth/environment";
 
 const registerSchema = z.object({
   name: z.string().min(1, "Name is required"),
   email: z.string().email("Invalid email"),
   password: z.string().min(8, "Password must be at least 8 characters"),
 });
+
+/**
+ * Best-effort audit for the address this route writes.
+ *
+ * Registration is an email writer, so it is audited like every other one. It is
+ * deliberately best effort and deliberately not inside the creating
+ * transaction: a caught failure inside a write transaction would abort it, and
+ * a signup must never be refused because the append-only chain is unavailable
+ * or because AUTH_ENVIRONMENT is undeclared — that would strand every new
+ * account behind a gate no operator can open. The durable record is the User
+ * row itself, whose `emailRevision` is advanced by a database trigger for every
+ * writer, and whose `emailVerifiedAt` stays null because no registration path
+ * verifies an address. The chain entry is correlated evidence, not the
+ * authority for the outcome.
+ */
+async function auditAddressWrite(input: {
+  userId: string;
+  revision: number;
+  correlationId: string;
+}): Promise<void> {
+  const environment = resolveAuthEnvironment();
+  if (!environment) return;
+  await prisma
+    .$transaction((tx) =>
+      recordSecurityAuditEvent(tx, {
+        environment,
+        category: "EMAIL_VERIFICATION",
+        outcome: "ALLOWED",
+        action: "EMAIL_ADDRESS_SET",
+        scope: "register",
+        subjectUserId: input.userId,
+        correlationId: input.correlationId,
+        resultCode: "REGISTERED_UNVERIFIED",
+        // The address itself is never recorded; the evidence minimiser drops
+        // such keys anyway, so it is not offered.
+        evidence: { revision: input.revision, verified: false, writer: "registration" },
+      }),
+    )
+    .catch(() => undefined);
+}
 
 export async function POST(request: Request) {
   try {
@@ -45,14 +88,24 @@ export async function POST(request: Request) {
     }
 
     const passwordHash = await hash(password, 12);
-    await prisma.user.create({
+    // `emailVerifiedAt` is never set here: no registration path verifies an
+    // address, so a new account is unverified until it proves ownership of the
+    // address it holds right now.
+    const created = await prisma.user.create({
       data: {
         name,
         email,
         passwordHash,
       },
+      select: { id: true, emailRevision: true },
     });
     console.info("registration-created");
+
+    await auditAddressWrite({
+      userId: created.id,
+      revision: created.emailRevision,
+      correlationId: correlationIdFromRequest(request),
+    });
 
     // Send welcome email (non-blocking, don't fail registration if email fails)
     try {

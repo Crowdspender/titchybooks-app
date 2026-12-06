@@ -1,4 +1,4 @@
-import { Prisma, type CheckoutQuote } from '@prisma/client';
+import { Prisma, type CheckoutQuote, type MarketplaceControl } from '@prisma/client';
 import { z } from 'zod';
 import { lockAssetReferences } from '@/lib/assets/references';
 import { SubmissionError } from '@/lib/editor/submission-store';
@@ -10,9 +10,12 @@ import { requireMarketplaceQuoteAdmission, requireMarketplaceSalesAdmission } fr
 import { calculateMarketplace, customerPricing, requireCheckoutEconomics, type MarketplaceCalculation } from './pricing/engine';
 import { lockPricingConfiguration } from './pricing/profiles';
 import { MAX_BASKET_LINES, pricingIdentity } from './pricing/schema';
-import { createScopedPricingDeclaration, readScopedPricingDeclaration, requireCurrentScopedPricingDeclaration,
-  scopedPricingDeclarationSchema, selectedScopedPricingVersion } from './pricing/scopes';
+import { createScopedPricingDeclaration, readScopedPricingDeclaration, requireHistoryAwareScopedPricingDeclaration,
+  scopedPricingDeclarationSchema, selectedScopedPricingVersion, type PricingSalesFormat } from './pricing/scopes';
+import { CONTINUITY_EVIDENCE_SCHEMA_VERSION, recordQuoteDependencyEvidence, requireQuoteDependencyContinuity } from './pricing/continuity';
 import { customerCheckoutQuoteSchema } from './checkout-contract';
+import { requireVerifiedBuyer } from '@/lib/auth/email-verification';
+import { declareCommerceProtocol } from '@/lib/auth/protocol';
 
 const productSchema = z.object({
   listingId: pricingIdentity, versionId: pricingIdentity, rootId: pricingIdentity, authorId: pricingIdentity,
@@ -22,14 +25,37 @@ const productSchema = z.object({
     byteLength: z.number().int().positive(), pageCount: z.number().int().positive().nullable(),
     widthPt: z.number().positive().nullable(), heightPt: z.number().positive().nullable() }).strict()).min(1).max(2),
 }).strict();
-const snapshotTerms = { products: z.array(productSchema).min(1).max(MAX_BASKET_LINES), calculation: z.unknown() };
+/** Only the control authority that can actually gate this basket's sales scopes.
+ * Catalog and listings flags never gate a sale, and production gates physical
+ * sales alone, so a production-only control change cannot invalidate an
+ * otherwise unchanged digital quote. The retained global revision stays
+ * issuance provenance; it is no longer an acceptance seal. */
+const controlDependenciesSchema = z.object({
+  checkoutEnabled: z.boolean(),
+  productionEnabled: z.boolean().nullable(),
+  releaseApprovedAt: z.string().nullable(),
+  releaseApprovedById: z.string().nullable(),
+  releaseReference: z.string().nullable(),
+}).strict();
+function applicableControlDependencies(control: MarketplaceControl | null, formats: readonly string[]) {
+  return controlDependenciesSchema.parse({
+    checkoutEnabled: control?.checkoutEnabled === true,
+    productionEnabled: formats.includes('PHYSICAL') ? control?.productionEnabled === true : null,
+    releaseApprovedAt: control?.releaseApprovedAt?.toISOString() ?? null,
+    releaseApprovedById: control?.releaseApprovedById ?? null,
+    releaseReference: control?.releaseReference ?? null,
+  });
+}
+const snapshotTerms = { products: z.array(productSchema).min(1).max(MAX_BASKET_LINES), calculation: z.unknown(),
+  controlDependencies: controlDependenciesSchema.optional() };
 const snapshotSchema = z.discriminatedUnion('version', [
   z.strictObject({ version: z.literal(1), ...snapshotTerms, license: personalLicenseSchema.optional(),
     pricingDeclaration: scopedPricingDeclarationSchema.optional() }),
   z.strictObject({ version: z.literal(2), ...snapshotTerms, license: personalLicenseSchema,
     pricingDeclaration: scopedPricingDeclarationSchema }),
 ]);
-const basketFormats = (input: CheckoutInput) => [...new Set(input.basket.lines.map(line => line.format))].sort();
+const basketFormats = (input: CheckoutInput): PricingSalesFormat[] =>
+  [...new Set(input.basket.lines.map(line => line.format as PricingSalesFormat))].sort();
 type QuoteProduct = z.infer<typeof productSchema>;
 function json(value: unknown): Prisma.InputJsonValue { return JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue; }
 export class CheckoutQuoteReviewRequired extends SubmissionError {
@@ -50,7 +76,12 @@ function quoteTime(evaluatedAt: Date, expiresAt: Date) {
 async function lockContext(tx: Prisma.TransactionClient, buyerId: string) {
   await lockPricingConfiguration(tx);
   await lockAssetReferences(tx);
-  const users = await tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "User" WHERE "id" = ${buyerId} FOR KEY SHARE`;
+  // FOR KEY SHARE does not conflict with a non-key User update, so an email
+  // change or a verification write could commit between the admission check and
+  // the order this transaction seals. FOR NO KEY UPDATE conflicts with every
+  // other non-key writer while still allowing concurrent foreign-key references
+  // to this account, which is exactly the serialization this gate needs.
+  const users = await tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "User" WHERE "id" = ${buyerId} FOR NO KEY UPDATE`;
   if (!users.length) throw new SubmissionError(401, 'Sign in to continue');
   await tx.$queryRaw`SELECT "id" FROM "MarketplaceControl" WHERE "id" = 'marketplace' FOR SHARE`;
   const control = await tx.marketplaceControl.findUnique({ where: { id: 'marketplace' } });
@@ -115,6 +146,9 @@ function customerQuote(quote: CheckoutQuote, products: QuoteProduct[], calculati
  * entitlement, commission posting, or permission to bypass release gates. */
 export async function createCheckoutQuote(tx: Prisma.TransactionClient, buyerId: string, raw: unknown) {
   const input = normalizeCheckoutInput(raw);
+  // Declares the commerce protocol this build implements so the database can
+  // refuse a mismatched writer. Quote dependency evidence is a protected write.
+  await declareCommerceProtocol(tx);
   const control = await lockContext(tx, buyerId);
   const formats = basketFormats(input);
   await requireMarketplaceSalesAdmission(tx, formats);
@@ -124,12 +158,18 @@ export async function createCheckoutQuote(tx: Prisma.TransactionClient, buyerId:
   const calculation = calculateMarketplace(selected.configuration, calculationInput(buyerId, selected.version.id, input, products, now));
   requireCheckoutEconomics(calculation);
   const snapshot = { version: 2, products, calculation, license: PERSONAL_USE_LICENSE,
+    controlDependencies: applicableControlDependencies(control, formats),
     pricingDeclaration: createScopedPricingDeclaration(selected) };
   await requireMarketplaceQuoteAdmission(tx, formats, selected.configuration, snapshot.license);
   quoteTime(now, selected.previewExpiresAt);
   const quote = await tx.checkoutQuote.create({ data: { buyerId, profileVersionId: selected.version.id, controlRevision: control?.revision ?? 0,
     input: json(input), inputDigest: checkoutInputDigest(buyerId, input), snapshot: json(snapshot), snapshotDigest: digest(snapshot),
-    currency: 'GBP', chargePence: calculation.chargePence, evaluatedAt: now, expiresAt: selected.previewExpiresAt } });
+    currency: 'GBP', chargePence: calculation.chargePence, evaluatedAt: now, expiresAt: selected.previewExpiresAt,
+    evidenceSchemaVersion: CONTINUITY_EVIDENCE_SCHEMA_VERSION } });
+  // Applicable semantic dependency keys, their monotonic generations and their
+  // content digests are recorded with the quote. Nothing is ever backfilled for a
+  // quote that predates this contract.
+  await recordQuoteDependencyEvidence(tx, quote.id, formats);
   return customerQuote(quote, products, calculation);
 }
 
@@ -147,7 +187,8 @@ async function ownedQuote(tx: Prisma.TransactionClient, buyerId: string, quoteId
   requireCheckoutEconomics(calculation);
   const pricingDeclaration = snapshot.pricingDeclaration ? await readScopedPricingDeclaration(tx, snapshot.pricingDeclaration,
     quote.profileVersion, basketFormats(input), quote.evaluatedAt) : undefined;
-  return { quote, input, products: snapshot.products, calculation, license: snapshot.license, pricingDeclaration, snapshotVersion: snapshot.version };
+  return { quote, input, products: snapshot.products, calculation, license: snapshot.license, pricingDeclaration,
+    controlDependencies: snapshot.controlDependencies, snapshotVersion: snapshot.version };
 }
 export async function readCheckoutQuote(tx: Prisma.TransactionClient, buyerId: string, quoteId: string) {
   const { quote, products, calculation } = await ownedQuote(tx, buyerId, quoteId);
@@ -159,6 +200,10 @@ export async function readCheckoutQuote(tx: Prisma.TransactionClient, buyerId: s
  * Accepted-request replay must be resolved before this preview-expiry check. */
 export async function validateCheckoutQuoteForAcceptance(tx: Prisma.TransactionClient, buyerId: string, quoteId: string) {
   const control = await lockContext(tx, buyerId);
+  // New-sale admission only. Browsing and nonbinding quote creation stay open to
+  // an unverified account, and an idempotent accepted-request replay never
+  // reaches this function, so it never needs verification.
+  await requireVerifiedBuyer(tx, buyerId);
   await tx.$queryRaw`SELECT "id" FROM "CheckoutQuote" WHERE "id" = ${quoteId} AND "buyerId" = ${buyerId} FOR UPDATE`;
   // A consumed buyer-owned quote must never unlock a fresh browser request,
   // even when its old products or preview have since become unavailable.
@@ -170,13 +215,29 @@ export async function validateCheckoutQuoteForAcceptance(tx: Prisma.TransactionC
   await requireMarketplaceSalesAdmission(tx, formats);
   if (saved.snapshotVersion !== 2 || !saved.pricingDeclaration || !saved.license) changed();
   const products = await resolveProducts(tx, saved.input);
-  if ((control?.revision ?? 0) !== saved.quote.controlRevision || digest(products) !== digest(saved.products)) changed();
+  // Capability-scoped invalidation only: an unrelated capability change must not
+  // force a fresh review, while a change to the authority this basket depends on
+  // still does. Quotes issued before the snapshot recorded those dependencies
+  // fail closed and require a fresh review.
+  if (!saved.controlDependencies || digest(applicableControlDependencies(control, formats)) !== digest(saved.controlDependencies) ||
+      digest(products) !== digest(saved.products)) changed();
   const acceptanceTime = () => quoteTime(saved.quote.evaluatedAt, saved.quote.expiresAt);
-  await requireCurrentScopedPricingDeclaration(tx, saved.pricingDeclaration, saved.quote.profileVersion, formats, saved.input.code, acceptanceTime)
+  // Historical provenance at the quote's own timepoint, then the current
+  // applicable selection recomputed after the locks. Composite identity is
+  // provenance, so an equivalent replacement no longer invalidates the quote.
+  await requireHistoryAwareScopedPricingDeclaration(tx, saved.pricingDeclaration, saved.quote.profileVersion, formats,
+    saved.input.code, saved.quote.evaluatedAt, acceptanceTime)
     .catch(error => {
       if (error instanceof SubmissionError && error.status === 409 && !(error instanceof CheckoutQuoteReviewRequired)) changed();
       throw error;
     });
+  // Semantic staleness: applicable dependency generations, content digests and
+  // live authority must still match what this quote recorded.
+  if (saved.quote.evidenceSchemaVersion !== CONTINUITY_EVIDENCE_SCHEMA_VERSION) changed();
+  await requireQuoteDependencyContinuity(tx, quoteId, formats).catch(error => {
+    if (error instanceof SubmissionError && error.status === 409 && !(error instanceof CheckoutQuoteReviewRequired)) changed();
+    throw error;
+  });
   await requireMarketplaceQuoteAdmission(tx, formats, saved.quote.profileVersion.configuration, saved.license);
   acceptanceTime();
   return saved;

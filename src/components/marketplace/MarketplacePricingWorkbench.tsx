@@ -20,7 +20,15 @@ export type PricingWorkbenchProfile = {
   revision: number;
   name: string;
   draft: unknown;
-  activeVersionId: string | null;
+};
+/** Current scoped decision for one sales format of the selected profile. The
+ * server rechecks every generation; this only lets an operator act on facts
+ * they can actually see. */
+export type PricingWorkbenchScopedState = {
+  format: "DIGITAL" | "PHYSICAL";
+  generation: number;
+  action: "ACTIVATE" | "DEACTIVATE";
+  versionId: string;
 };
 export type PricingWorkbenchVersion = {
   id: string;
@@ -99,12 +107,15 @@ function emptyDraft() {
 }
 
 export function MarketplacePricingWorkbench(
-  { profile, versions, scenarios, evaluatedAt }: {
-    profile: PricingWorkbenchProfile | null;
-    versions: PricingWorkbenchVersion[];
-    scenarios: SavedPricingScenario[];
-    evaluatedAt: string;
-  },
+  { profile, versions, scenarios, evaluatedAt, scopedStates, scopedAvailable }:
+    {
+      profile: PricingWorkbenchProfile | null;
+      versions: PricingWorkbenchVersion[];
+      scenarios: SavedPricingScenario[];
+      evaluatedAt: string;
+      scopedStates: PricingWorkbenchScopedState[];
+      scopedAvailable: boolean;
+    },
 ) {
   const router = useRouter();
   const requestLock = useRef(false);
@@ -149,6 +160,22 @@ export function MarketplacePricingWorkbench(
     profile && draftText === text(profile.draft) && name === profile.name,
   );
   const disabled = busy || reload;
+  const scoped = (format: PricingWorkbenchScopedState["format"]) =>
+    scopedStates.find((state) => state.format === format);
+  const activeFormats = (["DIGITAL", "PHYSICAL"] as const).filter(
+    (format) => scoped(format)?.action === "ACTIVATE",
+  );
+  const expectedGenerations = (
+    formats: readonly PricingWorkbenchScopedState["format"][],
+  ) =>
+    Object.fromEntries(
+      formats.map((format) => [format, scoped(format)?.generation ?? 0]),
+    );
+  const alreadyActive = reviewedFormats.length > 0 && reviewedFormats.every(
+    (format) =>
+      scoped(format)?.action === "ACTIVATE" &&
+      scoped(format)?.versionId === versionId,
+  );
   useEffect(() => () => worker.current?.terminate(), []);
   function invalidate() {
     setConfirmed(false);
@@ -240,7 +267,11 @@ export function MarketplacePricingWorkbench(
           evidenceReference: reason,
         }
         : action === "DEACTIVATE"
-        ? { expectedRevision: profile!.revision, reason }
+        ? {
+          formats: activeFormats,
+          expectedGenerations: expectedGenerations(activeFormats),
+          reason,
+        }
         : action === "SCENARIO"
         ? {
           expectedRevision: profile!.revision,
@@ -252,6 +283,7 @@ export function MarketplacePricingWorkbench(
           versionId,
           reason,
           formats: [...reviewedFormats].sort(),
+          expectedGenerations: expectedGenerations(reviewedFormats),
           destinations: reviewedFormats.includes("PHYSICAL")
             ? postcodes.split("\n").map((p) => p.trim()).filter(Boolean).map(
               (postcode) => ({
@@ -426,7 +458,13 @@ export function MarketplacePricingWorkbench(
                 {versions.map((v) => (
                   <option key={v.id} value={v.id}>
                     v{v.number} · {v.name} · {v.kind}
-                    {v.id === profile?.activeVersionId ? " · ACTIVE" : ""}
+                    {(["DIGITAL", "PHYSICAL"] as const)
+                      .filter((format) =>
+                        scoped(format)?.action === "ACTIVATE" &&
+                        scoped(format)?.versionId === v.id
+                      )
+                      .map((format) => ` · ${format} ACTIVE`)
+                      .join("")}
                   </option>
                 ))}
               </select>
@@ -439,6 +477,39 @@ export function MarketplacePricingWorkbench(
                 <pre className="mt-3 max-h-80 overflow-auto whitespace-pre-wrap break-all">{text(versions.find(v => v.id === versionId))}</pre>
               </details>
             )}
+            <div className="mt-4 rounded border border-border p-3 text-xs">
+              <p className="font-semibold">Current scoped pricing state</p>
+              {scopedAvailable
+                ? (
+                  <ul className="mt-2 space-y-1">
+                    {(["DIGITAL", "PHYSICAL"] as const).map((format) => {
+                      const state = scoped(format);
+                      return (
+                        <li key={format}>
+                          {format}: {state
+                            ? `${
+                              state.action === "ACTIVATE"
+                                ? "active"
+                                : "withdrawn"
+                            } · generation ${state.generation}`
+                            : "never activated"}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )
+                : (
+                  <p className="mt-2" role="status">
+                    Scoped pricing state could not be read. Activation and
+                    withdrawal stay unavailable until it reconciles.
+                  </p>
+                )}
+              <p className="mt-2 text-text-muted">
+                Only scoped, generation-aware decisions price the catalog and
+                buyer quotes. Whole-profile legacy activation grants no sales
+                authority.
+              </p>
+            </div>
             <div
               className="mt-4 space-y-3"
               role="group"
@@ -540,18 +611,18 @@ export function MarketplacePricingWorkbench(
           <button
             className="btn btn-outline"
             disabled={disabled || !confirmed || !saved || !versionId ||
-              !reviewedFormats.length || versionId === profile?.activeVersionId}
+              !reviewedFormats.length || !scopedAvailable || alreadyActive}
             onClick={() => void mutate("ACTIVATE")}
           >
-            Activate selected version
+            Activate selected scopes
           </button>
           <button
             className="btn btn-outline"
-            disabled={disabled || !confirmed || !saved ||
-              !profile?.activeVersionId}
+            disabled={disabled || !confirmed || !saved || !scopedAvailable ||
+              !activeFormats.length}
             onClick={() => void mutate("DEACTIVATE")}
           >
-            Deactivate profile
+            Withdraw active scopes
           </button>
         </div>
         <p role="status" className="break-words text-sm">

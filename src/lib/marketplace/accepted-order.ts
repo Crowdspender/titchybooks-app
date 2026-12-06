@@ -12,7 +12,13 @@ export { marketplaceAcceptanceSchema } from './checkout-contract';
 const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 
 /** Replay precedes new-sales gates; fresh acceptance remains release-gated.
- * No provider or storage I/O occurs in this atomic header/items/seal boundary. */
+ * No provider or storage I/O occurs in this atomic header/items/seal boundary.
+ *
+ * Verified-email admission is a new-sale gate, so it lives inside
+ * `validateCheckoutQuoteForAcceptance` and is deliberately unreachable from the
+ * replay branch below: an accepted request stays replayable for an account whose
+ * address is no longer verified, and paid access, reconciliation and webhooks are
+ * unaffected. */
 export async function acceptMarketplaceQuote(buyerId: string, raw: unknown, client = prisma) {
   pricingIdentity.parse(buyerId);
   const { requestKey, ...request } = marketplaceAcceptanceSchema.parse(raw);

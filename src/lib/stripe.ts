@@ -5,6 +5,7 @@ import {
   type CurrencyRates,
 } from "./pricing/currency";
 import { assertChargeAmount } from "./pricing/charge";
+import { requireApplicationOrigin } from "./deployment-environment";
 
 /**
  * Stripe Checkout integration. Cards never touch our servers: we create a
@@ -104,7 +105,7 @@ export async function retrieveStripeAccountContext() {
  */
 export function buildCheckoutRequest(input: CheckoutSessionInput): Stripe.Checkout.SessionCreateParams {
   assertChargeAmount(input.amountMinor, input.currency);
-  const appUrl = process.env.NEXTAUTH_URL ?? "http://localhost:3000";
+  const appUrl = requireApplicationOrigin();
   const metadata = { orderId: input.orderId, ...(input.attemptId ? { attemptId: input.attemptId } : {}) };
   return {
     mode: "payment",

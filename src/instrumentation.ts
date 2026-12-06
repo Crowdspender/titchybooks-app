@@ -3,16 +3,13 @@
 // one missing variable into an outage of every dynamic route.
 export async function register() {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
-  // next build imports the app graph to prerender pages; the deployment
-  // configuration is only meaningful for the running server.
+  // Guard preview/development before importing runtime dependencies, including
+  // build-time prerendering. No provider scope is inferred from NODE_ENV.
+  const { assertPreviewWriteAuthority } = await import("@/lib/deployment-environment");
+  assertPreviewWriteAuthority(process.env);
   if (process.env.NEXT_PHASE === "phase-production-build") return;
   const { reportProductionEnv, isWeakSessionSecret, resolveSessionSecret } = await import("@/lib/env-validation");
   reportProductionEnv();
-  // A Vercel preview that inherited production payment or storage credentials
-  // must not serve traffic at all: refusing at boot is the only point that
-  // reliably precedes every payment and storage write. No-op outside preview.
-  const { assertPreviewWriteAuthority } = await import("@/lib/deployment-environment");
-  assertPreviewWriteAuthority(process.env);
   // Narrow exception to the report-don't-throw rule: a placeholder or short
   // session secret makes every session cookie forgeable, which is worse than
   // a boot failure. Reject it before any request is served; all other

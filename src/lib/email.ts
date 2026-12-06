@@ -2,6 +2,7 @@ import { Resend } from "resend";
 
 import { contactTopicLabel, SUPPORT_EMAIL, type ContactTopic } from "./contact";
 import { marketplaceDiagnostic } from "./marketplace/diagnostics";
+import { requireApplicationOrigin } from "./deployment-environment";
 
 // Initialize Resend with API key from environment
 const resend = process.env.RESEND_API_KEY
@@ -120,7 +121,7 @@ export async function sendWelcomeEmail({
   }
 
   try {
-    
+    const origin = requireApplicationOrigin();
     const { error } = await resend.emails.send({
       from: `Titchybooks <${EMAIL_FROM}>`,
       to,
@@ -132,7 +133,7 @@ export async function sendWelcomeEmail({
             Your account has been successfully created. You're now ready to start creating beautiful booklets!
           </p>
           <div style="margin: 30px 0;">
-            <a href="${escapeHtml(process.env.NEXTAUTH_URL || "http://localhost:3000")}/login"
+            <a href="${escapeHtml(origin)}/login"
                style="background-color: #4F46E5; 
                       color: white; 
                       padding: 12px 24px; 
@@ -165,6 +166,92 @@ export async function sendWelcomeEmail({
     return true;
   } catch (failure) {
     notificationDiagnostic("notification-email-failed", "warn", "welcome", failure);
+    return false;
+  }
+}
+
+interface SendEmailVerificationParams {
+  to: string;
+  verifyUrl: string;
+  expiresInMinutes: number;
+}
+
+/**
+ * Sends the address-ownership link for the address the account holds right now.
+ *
+ * The caller has already committed the token, so this only transports it. A
+ * transport failure returns false and never invalidates the committed token: the
+ * account holder can request another link, and no address is ever verified by a
+ * send, a resend, a login or any other path that does not consume the token.
+ */
+export async function sendEmailVerificationEmail({
+  to,
+  verifyUrl,
+  expiresInMinutes,
+}: SendEmailVerificationParams): Promise<boolean> {
+  if (!resend) {
+    notificationDiagnostic("notification-email-unavailable", "warn", "email-verification");
+    return false;
+  }
+
+  const html = `
+    <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+      <h2 style="color: #333;">Confirm your email address</h2>
+      <p style="color: #666; font-size: 16px;">
+        Confirm that this address belongs to your Titchybooks account.
+      </p>
+      <p style="color: #666; font-size: 16px;">
+        This link expires in ${Number(expiresInMinutes)} minutes and can be used once.
+      </p>
+      <div style="margin: 30px 0;">
+        <a href="${escapeHtml(verifyUrl)}"
+           style="background-color: #4F46E5;
+                  color: white;
+                  padding: 12px 24px;
+                  text-decoration: none;
+                  border-radius: 6px;
+                  display: inline-block;
+                  font-size: 16px;">
+          Confirm email address
+        </a>
+      </div>
+      <p style="color: #999; font-size: 14px;">
+        If you did not request this, you can safely ignore this email. Nothing changes
+        on your account unless the link is opened and confirmed.
+      </p>
+      <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;" />
+      <p style="color: #999; font-size: 12px;">
+        If the button doesn't work, copy and paste this link into your browser:<br />
+        <a href="${escapeHtml(verifyUrl)}" style="color: #4F46E5; word-break: break-all;">${escapeHtml(verifyUrl)}</a>
+      </p>
+    </div>
+  `;
+
+  try {
+    const { error } = await resend.emails.send({
+      from: `Titchybooks <${EMAIL_FROM}>`,
+      to,
+      subject: "Confirm your email address",
+      html,
+      text: [
+        "Confirm your email address",
+        "",
+        `This link expires in ${Number(expiresInMinutes)} minutes and can be used once.`,
+        "",
+        verifyUrl,
+        "",
+        "If you did not request this, you can safely ignore this email.",
+      ].join("\n"),
+    });
+
+    if (error) {
+      notificationDiagnostic("notification-email-rejected", "warn", "email-verification");
+      return false;
+    }
+    notificationDiagnostic("notification-email-sent", "info", "email-verification");
+    return true;
+  } catch (failure) {
+    notificationDiagnostic("notification-email-failed", "warn", "email-verification", failure);
     return false;
   }
 }

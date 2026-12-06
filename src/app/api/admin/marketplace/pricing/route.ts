@@ -1,7 +1,10 @@
 import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
 import { boundedRequestBytes, marketplaceActor, marketplaceError, marketplaceJson } from '@/lib/marketplace/http';
-import { activatePricingVersion, deactivatePricingProfile, publishPricingVersion, savePricingDraft, savePricingScenario } from '@/lib/marketplace/pricing/profiles';
+import { correlationIdFromRequest } from '@/lib/marketplace/diagnostics';
+import { requireElevatedCapability, reassertElevatedAuthorization, reassertElevatedAuthorizationNow } from '@/lib/marketplace/step-up-guard';
+import { publishPricingVersion, savePricingDraft, savePricingScenario } from '@/lib/marketplace/pricing/profiles';
+import { activateScopedPricingVersion, deactivateScopedPricingVersion } from '@/lib/marketplace/pricing/scopes';
 import { MarketplacePricingError } from '@/lib/marketplace/pricing/money';
 
 export const dynamic = 'force-dynamic';
@@ -13,12 +16,30 @@ export async function POST(request: Request) {
   try {
     const actor = await marketplaceActor(true);
     const input = schema.parse(JSON.parse((await boundedRequestBytes(request, 192 * 1024)).toString('utf8')));
-    if (input.action === 'ACTIVATE') return marketplaceJson({ profile: await activatePricingVersion(actor.id, input.profileId, input.data) });
+    // Pricing governs what customers are charged and what authors are paid, so
+    // it is financial administration. PUBLISH/ACTIVATE/DEACTIVATE are the
+    // binding decisions; DRAFT/SCENARIO are gated too, because a staged draft
+    // is the input a later publish consumes and gating only the publish step
+    // would leave a session-only attacker able to prepare it.
+    const authorization = await requireElevatedCapability({
+      actorId: actor.id,
+      surface: 'marketplace/pricing',
+      action: input.action,
+      correlationId: correlationIdFromRequest(request),
+    });
+    // Activation and deactivation are scoped, generation-aware decisions. They
+    // manage their own fenced transactions and never fall back to the legacy
+    // whole-profile activation, which grants no sales or catalog authority.
+    if (input.action === 'ACTIVATE') {
+      await reassertElevatedAuthorizationNow(authorization, 'marketplace/pricing', input.action);
+      return marketplaceJson(await activateScopedPricingVersion(actor.id, input.profileId, input.data));
+    }
     const result = await prisma.$transaction(async tx => {
+      await reassertElevatedAuthorization(tx, authorization, 'marketplace/pricing', input.action);
       switch (input.action) {
         case 'DRAFT': return { profile: await savePricingDraft(tx, actor.id, input.data) };
         case 'PUBLISH': return publishPricingVersion(tx, actor.id, input.profileId, input.data);
-        case 'DEACTIVATE': return { profile: await deactivatePricingProfile(tx, actor.id, input.profileId, input.data) };
+        case 'DEACTIVATE': return deactivateScopedPricingVersion(tx, actor.id, input.profileId, input.data);
         case 'SCENARIO': return { scenario: await savePricingScenario(tx, actor.id, input.profileId, input.data) };
       }
     });

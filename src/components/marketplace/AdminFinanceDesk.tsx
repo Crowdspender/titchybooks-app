@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
 import FinanceAction from "./FinanceAction";
+import AdminStepUpPanel from "./AdminStepUpPanel";
 import OrderFinancePanel from "./OrderFinancePanel";
 import { EarningsFigures } from "./AuthorEarningsLedger";
 import type {
@@ -37,6 +38,12 @@ export default function AdminFinanceDesk(
           manual payout accounting remain available when new sales are off.
         </p>
       </div>
+      <section
+        className="mb-10 max-w-2xl"
+        aria-label="Financial action confirmation"
+      >
+        <AdminStepUpPanel />
+      </section>
       <div className="grid gap-6 border-y border-border py-6 sm:grid-cols-2">
         <form className="space-y-3" action="/admin/marketplace/finance">
           <label className="block text-sm">

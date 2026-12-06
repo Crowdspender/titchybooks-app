@@ -7,6 +7,7 @@ import { findPurchasedEdition, purchasedEditionView } from './purchases';
 import { lockOrderFinances } from './refunds';
 import { pricingIdentity } from './pricing/schema';
 import { MAX_PENCE } from './pricing/money';
+import { marketplaceDiagnostic } from './diagnostics';
 
 const conflict = (message: string) => new SubmissionError(409, message);
 const policySchema = z.object({ physicalHoldDays: z.number().int().min(0).max(3650), digitalHoldDays: z.number().int().min(0).max(3650),
@@ -149,7 +150,15 @@ export async function recordUnknownPayout(tx: Prisma.TransactionClient, operator
   const payout = await tx.authorPayout.findUniqueOrThrow({ where: { id: payoutId } });
   await lockAuthorFinances(tx, payout.authorId); await requirePublicationAdmin(tx, operatorId);
   if (await tx.payoutResolution.findUnique({ where: { payoutId } })) throw conflict('The payout already has a final outcome.');
-  return tx.payoutObservation.create({ data: { payoutId, operatorId, explanation } });
+  const observation = await tx.payoutObservation.create({ data: { payoutId, operatorId, explanation } });
+  marketplaceDiagnostic({
+    event: 'marketplace-payout-outcome-unknown',
+    severity: 'warn',
+    responder: 'finance-review',
+    recovery: 'Inspect the payout resolution and commission release holds. Do not release an unresolved payout to clear the queue; the reservation stands until canonical transfer evidence exists.',
+    context: { payoutId, authorId: payout.authorId, observationId: observation.id },
+  });
+  return observation;
 }
 const payoutResolutionSchema = z.object({ confirmed: z.literal(true), status: z.enum(['PAID', 'NOT_PAID']),
   externalReference: z.string().trim().min(1).max(500), explanation: z.string().trim().min(10).max(1000),
