@@ -1,13 +1,13 @@
 # M07 — Custodian Appointment and Signing-Service Pack
 
 Status: **research and requirements only.** No provider has been selected, no
-credential has been created, no key has been generated or registered, no
-signing authority has been granted, and no appointment has been made or
-claimed. Every cost below is either sourced or explicitly marked as requiring a
-quotation.
+credential has been created, no key has been generated or registered, no signing
+authority has been granted, and no appointment has been made or claimed. Every
+cost below is either sourced or explicitly marked as requiring a quotation.
 
-Companion documents: [m07-custody-procurement-spec.md](m07-custody-procurement-spec.md)
-states the cryptographic contract this pack must satisfy;
+Companion documents:
+[m07-custody-procurement-spec.md](m07-custody-procurement-spec.md) states the
+cryptographic contract this pack must satisfy;
 [owner-approval-pack.md](owner-approval-pack.md) item A5 is the approval this
 pack is written to support.
 
@@ -20,18 +20,18 @@ These constraints come from `src/lib/marketplace/readiness-trust.ts`,
 provider or custodian that cannot meet all of them is not a candidate,
 regardless of price or brand.
 
-| Constraint | Value | Consequence for procurement |
-| --- | --- | --- |
-| Curve | EC P-256 (`prime256v1`) | Only NIST P-256 keys are usable. secp256k1 is not accepted. |
-| Public key form | SPKI DER, base64, ≤1024 chars, `^[A-Za-z0-9+/]+={0,2}$` | The provider must be able to export the public key as SPKI DER. |
-| Fingerprint | SHA-256 hex over the SPKI DER bytes | Computed by the custodian tool, not by the provider. |
-| Signature form | **Exactly 64 raw bytes, IEEE P1363 `r‖s`**, base64url, **exactly 86 characters** | This is the single highest integration risk. See §3. |
-| Algorithm literal | `ES256-P1363` | Must appear verbatim in the envelope. |
-| Signing input | UTF-8 bytes of `readinessCanonicalJson(body)` | The signer must reproduce the repository's canonical JSON byte-for-byte. See §4. |
-| Custodian anchors | 2–10, **distinct `custodianId` and distinct fingerprint** | Two different people *and* two different key pairs. |
-| Envelope signatures | 2–10 per registry/checkpoint envelope | A single custodian can never produce a valid envelope. |
-| Verifier keys | 1–100, and **no verifier fingerprint may equal any custodian anchor fingerprint** | Custodian and verifier must be different key pairs. The same key cannot serve both roles. |
-| Verifier identity | `verifierIdentity !== collectorIdentity` | Whoever collects evidence cannot be the verifier. |
+| Constraint          | Value                                                                             | Consequence for procurement                                                               |
+| ------------------- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Curve               | EC P-256 (`prime256v1`)                                                           | Only NIST P-256 keys are usable. secp256k1 is not accepted.                               |
+| Public key form     | SPKI DER, base64, ≤1024 chars, `^[A-Za-z0-9+/]+={0,2}$`                           | The provider must be able to export the public key as SPKI DER.                           |
+| Fingerprint         | SHA-256 hex over the SPKI DER bytes                                               | Computed by the custodian tool, not by the provider.                                      |
+| Signature form      | **Exactly 64 raw bytes, IEEE P1363 `r‖s`**, base64url, **exactly 86 characters**  | This is the single highest integration risk. See §3.                                      |
+| Algorithm literal   | `ES256-P1363`                                                                     | Must appear verbatim in the envelope.                                                     |
+| Signing input       | UTF-8 bytes of `readinessCanonicalJson(body)`                                     | The signer must reproduce the repository's canonical JSON byte-for-byte. See §4.          |
+| Custodian anchors   | 2–10, **distinct `custodianId` and distinct fingerprint**                         | Two different people _and_ two different key pairs.                                       |
+| Envelope signatures | 2–10 per registry/checkpoint envelope                                             | A single custodian can never produce a valid envelope.                                    |
+| Verifier keys       | 1–100, and **no verifier fingerprint may equal any custodian anchor fingerprint** | Custodian and verifier must be different key pairs. The same key cannot serve both roles. |
+| Verifier identity   | `verifierIdentity !== collectorIdentity`                                          | Whoever collects evidence cannot be the verifier.                                         |
 
 **Minimum viable key population:** two custodian key pairs plus one verifier key
 pair, all three distinct, held by three parties who are not all the same person
@@ -44,13 +44,13 @@ and not all the same organisation.
 The appointment must make the following true by construction, not by policy
 statement.
 
-| Role | Count | Holds | Must not hold |
-| --- | --- | --- | --- |
-| **Custodian A** | 1 | One P-256 signing key pair in a signing service they control | The operator's cloud credentials; the verifier key; custody of the other's key |
-| **Custodian B** | 1 | One P-256 signing key pair, **in a different signing service or a different trust domain from A** | Same as A |
-| **Verifier** | 1 | One P-256 signing key pair for receipts | Any custodian key; the evidence-collection identity |
-| **Evidence collector** | 1 | Nothing signing-related | The verifier role |
-| **Operator (you)** | — | The deployment input, the policy content, the redeploy | The ability to produce two custodian signatures alone |
+| Role                   | Count | Holds                                                                                             | Must not hold                                                                  |
+| ---------------------- | ----- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| **Custodian A**        | 1     | One P-256 signing key pair in a signing service they control                                      | The operator's cloud credentials; the verifier key; custody of the other's key |
+| **Custodian B**        | 1     | One P-256 signing key pair, **in a different signing service or a different trust domain from A** | Same as A                                                                      |
+| **Verifier**           | 1     | One P-256 signing key pair for receipts                                                           | Any custodian key; the evidence-collection identity                            |
+| **Evidence collector** | 1     | Nothing signing-related                                                                           | The verifier role                                                              |
+| **Operator (you)**     | —     | The deployment input, the policy content, the redeploy                                            | The ability to produce two custodian signatures alone                          |
 
 ### Why A and B must not share a provider
 
@@ -78,15 +78,15 @@ collector could attest to evidence they gathered.
 The repository verifies with `dsaEncoding: 'ieee-p1363'` and requires
 `bytes.length === 64`. Managed services differ in what they return:
 
-| Service | ECDSA output | Adapter needed | Confidence |
-| --- | --- | --- | --- |
-| **Azure Key Vault** | `r‖s` (RFC 7518 form). The `sign` REST reference defines `ES256` as "ECDSA using P-256 and SHA-256, as described in RFC 7518", and RFC 7518 §3.4 is the 64-byte `r‖s` form. | None expected | **Moderate.** The REST reference does not state the output encoding in prose; it is inferred from the algorithm definition and from a third-party comparison. Must be confirmed empirically before appointment. |
-| **AWS KMS** | DER (ANSI X9.62 / RFC 3279), stated in the AWS `Sign` API reference and CLI reference. | Yes — DER → 64-byte `r‖s`, then base64url | **High.** Vendor-documented. |
-| **Google Cloud KMS** | DER | Yes — same adapter | **Moderate.** Third-party comparison; confirm against Google's own reference. |
-| **On-premises HSM / air-gapped signer** | Configurable | Depends on firmware | High, at much higher operational cost |
+| Service                                 | ECDSA output                                                                                                                                                                | Adapter needed                            | Confidence                                                                                                                                                                                                      |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Azure Key Vault**                     | `r‖s` (RFC 7518 form). The `sign` REST reference defines `ES256` as "ECDSA using P-256 and SHA-256, as described in RFC 7518", and RFC 7518 §3.4 is the 64-byte `r‖s` form. | None expected                             | **Moderate.** The REST reference does not state the output encoding in prose; it is inferred from the algorithm definition and from a third-party comparison. Must be confirmed empirically before appointment. |
+| **AWS KMS**                             | DER (ANSI X9.62 / RFC 3279), stated in the AWS `Sign` API reference and CLI reference.                                                                                      | Yes — DER → 64-byte `r‖s`, then base64url | **High.** Vendor-documented.                                                                                                                                                                                    |
+| **Google Cloud KMS**                    | DER                                                                                                                                                                         | Yes — same adapter                        | **Moderate.** Third-party comparison; confirm against Google's own reference.                                                                                                                                   |
+| **On-premises HSM / air-gapped signer** | Configurable                                                                                                                                                                | Depends on firmware                       | High, at much higher operational cost                                                                                                                                                                           |
 
 **Mandatory conformance gate.** Whichever service is chosen, the candidate must
-pass a test *before* appointment that:
+pass a test _before_ appointment that:
 
 1. signs a canonical-JSON body and produces a signature the repository's own
    verifier accepts;
@@ -189,8 +189,8 @@ code's constraints imply.
     not a number this document invents.
 12. Jurisdiction and governing law stated.
 13. Confidentiality obligations covering the registry and checkpoint contents.
-14. A duty to notify the operator of any suspected compromise, coercion, or
-    loss of access, immediately and without waiting for confirmation.
+14. A duty to notify the operator of any suspected compromise, coercion, or loss
+    of access, immediately and without waiting for confirmation.
 
 ### Exit
 
@@ -204,39 +204,39 @@ code's constraints imply.
 
 ## 6. Operational responsibilities
 
-| Activity | Frequency | Owner | Notes |
-| --- | --- | --- | --- |
-| Sign the bootstrap | Once, at setup | Both custodians | 8 fields, **no defaults**: `environmentId`, `recoveryEpoch`, `minimumRegistryRevision`, `minimumCheckpointSequence`, `maxRegistryAgeMs`, `maxCheckpointAgeMs`, `maxReportAgeMs`, `maxChallengeAgeMs`, plus `custodians[]`. |
-| Sign a registry envelope | Per registry revision | Both custodians | 2–10 signatures, distinct custodian IDs. |
-| Sign a checkpoint envelope | Per checkpoint | Both custodians | Same rule. |
-| Sign a technical receipt | Per evidence cycle | Verifier | `checks` must equal `requiredTechnicalChecks(scope)` (5 for `DIGITAL_SALES`), all `PASS`, each with an `observationDigest`; `retention` must equal `requiredRetentionClasses(scope)` (5 for `DIGITAL_SALES`); **`exceptions` must be 0**. |
-| Renew before expiry | Before each window lapses | Operator initiates; both custodians sign | See §7 — this is a sales-continuity event, not a housekeeping task. |
-| Rotate a key | On schedule or on suspicion | Custodian + operator | Requires a new registry revision and re-signing. |
-| Revoke | On compromise or policy change | Operator, without custodian consent | Must not depend on the custodian's cooperation. |
-| Recover | After loss of a custodian | Operator + remaining custodian | Requires `recoveryEpoch` handling and a fresh registry. |
+| Activity                   | Frequency                      | Owner                                    | Notes                                                                                                                                                                                                                                     |
+| -------------------------- | ------------------------------ | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Sign the bootstrap         | Once, at setup                 | Both custodians                          | 8 fields, **no defaults**: `environmentId`, `recoveryEpoch`, `minimumRegistryRevision`, `minimumCheckpointSequence`, `maxRegistryAgeMs`, `maxCheckpointAgeMs`, `maxReportAgeMs`, `maxChallengeAgeMs`, plus `custodians[]`.                |
+| Sign a registry envelope   | Per registry revision          | Both custodians                          | 2–10 signatures, distinct custodian IDs.                                                                                                                                                                                                  |
+| Sign a checkpoint envelope | Per checkpoint                 | Both custodians                          | Same rule.                                                                                                                                                                                                                                |
+| Sign a technical receipt   | Per evidence cycle             | Verifier                                 | `checks` must equal `requiredTechnicalChecks(scope)` (5 for `DIGITAL_SALES`), all `PASS`, each with an `observationDigest`; `retention` must equal `requiredRetentionClasses(scope)` (5 for `DIGITAL_SALES`); **`exceptions` must be 0**. |
+| Renew before expiry        | Before each window lapses      | Operator initiates; both custodians sign | See §7 — this is a sales-continuity event, not a housekeeping task.                                                                                                                                                                       |
+| Rotate a key               | On schedule or on suspicion    | Custodian + operator                     | Requires a new registry revision and re-signing.                                                                                                                                                                                          |
+| Revoke                     | On compromise or policy change | Operator, without custodian consent      | Must not depend on the custodian's cooperation.                                                                                                                                                                                           |
+| Recover                    | After loss of a custodian      | Operator + remaining custodian           | Requires `recoveryEpoch` handling and a fresh registry.                                                                                                                                                                                   |
 
 ### The hard dependency you should know about before appointing anyone
 
 `readiness-trust.ts` enforces a **finite lifetime** on the deployment authority:
 `fresh()` requires `issued <= now < expiry`, `expiry > issued`,
-`expiry - issued <= maxAge` and `now - issued <= maxAge`, applied to the registry
-and the checkpoint on every admission. There is **no renewal path in the trust
-layer**, and `READINESS_DEPLOYMENT_INPUT` in `readiness-deployment.ts` is a
-build-time constant with no file or network read.
+`expiry - issued <= maxAge` and `now - issued <= maxAge`, applied to the
+registry and the checkpoint on every admission. There is **no renewal path in
+the trust layer**, and `READINESS_DEPLOYMENT_INPUT` in `readiness-deployment.ts`
+is a build-time constant with no file or network read.
 
 Two consequences:
 
 1. **Expiry stops sales.** When the authority lapses, the marketplace refuses —
    correctly, but with no grace period.
-2. **Renewal requires a rebuild and a redeploy**, because the deployment input is
-   inlined at build time. Renewal is therefore a deployment event, not a
+2. **Renewal requires a rebuild and a redeploy**, because the deployment input
+   is inlined at build time. Renewal is therefore a deployment event, not a
    configuration change.
 
 There is also **no pre-expiry warning mechanism** in the code. If you want one,
 it is either an operator alarm outside the application or a small addition to
 `/api/health/dependencies` — an engineering decision for you, not a procurement
 one. Either way, the appointment's response-time commitment (§5.6) must be
-shorter than the renewal lead time, which includes signing *and* a deploy.
+shorter than the renewal lead time, which includes signing _and_ a deploy.
 
 ---
 
@@ -248,8 +248,8 @@ set here. The trade-off:
 - **Shorter windows** reduce the age of the trust material a compromise could
   exploit, but increase signing frequency, custodian cost, and the number of
   deploys needed to renew.
-- **Longer windows** reduce operational load but mean a compromised custodian key
-  stays usable for longer.
+- **Longer windows** reduce operational load but mean a compromised custodian
+  key stays usable for longer.
 
 Whatever is chosen must satisfy: `maxRegistryAgeMs`, `maxCheckpointAgeMs`,
 `maxReportAgeMs` and `maxChallengeAgeMs` are each **longer** than the realistic
@@ -264,15 +264,15 @@ later than the commercial approval's and the receipt's.
 
 ### Managed signing service
 
-| Item | Cost | Source | Verification |
-| --- | --- | --- | --- |
-| AWS KMS key storage | **$1.00 / key / month** (prorated hourly), same for symmetric, asymmetric, HMAC, imported and XKS keys | [AWS KMS pricing](https://aws.amazon.com/kms/pricing/) | **Vendor-documented.** |
-| AWS KMS rotation | First and second rotation each add **$1/month**, capped at the second rotation | Same | **Vendor-documented.** |
-| AWS KMS asymmetric signing requests | **$0.15 per 10,000 requests** | Same — "File signing application example": 100,000 signing requests = $1.50 | **Vendor-documented.** |
-| AWS KMS free tier | 20,000 requests/month across all regions, **excluding** `Sign`, `Verify`, `Encrypt`, `Decrypt` and `GetPublicKey` on asymmetric keys | Same | **Vendor-documented.** |
-| AWS CloudHSM | **$1.60 / HSM / hour** (≈ $1,190/month per HSM) | Same — worked example | **Vendor-documented.** Not recommended; a managed key is sufficient. |
-| Azure Key Vault | Not obtainable from the public pricing page without the interactive calculator; the page renders every figure as `$-` | [Azure Key Vault pricing](https://azure.microsoft.com/en-us/pricing/details/key-vault/) | **Requires a quotation.** |
-| Google Cloud KMS | Not checked | — | **Requires a quotation.** |
+| Item                                | Cost                                                                                                                                 | Source                                                                                  | Verification                                                         |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| AWS KMS key storage                 | **$1.00 / key / month** (prorated hourly), same for symmetric, asymmetric, HMAC, imported and XKS keys                               | [AWS KMS pricing](https://aws.amazon.com/kms/pricing/)                                  | **Vendor-documented.**                                               |
+| AWS KMS rotation                    | First and second rotation each add **$1/month**, capped at the second rotation                                                       | Same                                                                                    | **Vendor-documented.**                                               |
+| AWS KMS asymmetric signing requests | **$0.15 per 10,000 requests**                                                                                                        | Same — "File signing application example": 100,000 signing requests = $1.50             | **Vendor-documented.**                                               |
+| AWS KMS free tier                   | 20,000 requests/month across all regions, **excluding** `Sign`, `Verify`, `Encrypt`, `Decrypt` and `GetPublicKey` on asymmetric keys | Same                                                                                    | **Vendor-documented.**                                               |
+| AWS CloudHSM                        | **$1.60 / HSM / hour** (≈ $1,190/month per HSM)                                                                                      | Same — worked example                                                                   | **Vendor-documented.** Not recommended; a managed key is sufficient. |
+| Azure Key Vault                     | Not obtainable from the public pricing page without the interactive calculator; the page renders every figure as `$-`                | [Azure Key Vault pricing](https://azure.microsoft.com/en-us/pricing/details/key-vault/) | **Requires a quotation.**                                            |
+| Google Cloud KMS                    | Not checked                                                                                                                          | —                                                                                       | **Requires a quotation.**                                            |
 
 **Realistic managed-signing total:** for three keys and a signing volume in the
 hundreds per year, the AWS figure is a few dollars per month. The signing
@@ -312,10 +312,11 @@ the real cost.
 7. **Sequence after policy content.** `policyDependencyManifest` throws unless
    the supplied references exactly match `requiredPolicies(scope)` — 12 policies
    for `DIGITAL_SALES`, 14 for `PHYSICAL_SALES`, 8 for `PRODUCTION` — and
-   `dependencyDigest` must equal `readinessHash(policyDependencyManifest(scope,
-   references))`. Signature material cannot be finalised before the approved
-   policy content exists. M07 is structurally downstream of M01, not parallel to
-   it.
+   `dependencyDigest` must equal
+   `readinessHash(policyDependencyManifest(scope,
+   references))`. Signature
+   material cannot be finalised before the approved policy content exists. M07
+   is structurally downstream of M01, not parallel to it.
 
 ---
 

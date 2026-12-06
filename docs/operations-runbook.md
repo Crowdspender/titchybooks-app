@@ -446,6 +446,176 @@ Four consequences an operator must know:
 The admin pricing route never falls back to legacy whole-profile activation;
 that path grants no sales or catalog authority.
 
+## Governed authentication and privileged access
+
+Added 5 December 2026 for the coordinated authentication and pricing candidate.
+Nothing in this section is authorized for production: no trust root, signer
+appointment or checkpoint input is set, and no privileged enrolment can succeed
+until an operator supplies them under separate approval.
+
+### The environment is declared, never inferred
+
+`AUTH_ENVIRONMENT` must be `LOCAL`, `PREVIEW` or `PRODUCTION`. It is
+deliberately not derived from the `Host` header, `NODE_ENV`, `VERCEL_ENV` or any
+forwarded header, because a spoofed `Host` must never be able to move a ceremony
+into an environment whose credentials it could then use. An unset or
+unrecognised value resolves to `null`, which **disables** every privileged
+ceremony — passkey enrolment, elevation, recovery, approval — rather than
+falling back to another environment's configuration.
+
+`WEBAUTHN_RP_ID_<ENV>` is a bare hostname. `WEBAUTHN_ORIGINS_<ENV>` is a
+comma-separated list of exact origins, each with scheme and port and nothing
+else; a trailing slash or a path is refused, and `PRODUCTION` origins must be
+https. The three environments are independent: an undeclared or unconfigured
+environment can never borrow another environment's values. All production values
+are intentionally empty in this repository.
+
+### Where authority comes from
+
+An `ADMIN` role is **necessary but never sufficient**. A privileged action
+requires all three of:
+
+1. an `AuthPrincipalAccount` binding between the account and a governed
+   principal, created only by a bootstrap manifest ceremony;
+2. an `AuthGrant` naming the capability, which the database now refuses to
+   insert without bootstrap manifest provenance;
+3. a live `AuthElevation` produced by a verified WebAuthn assertion.
+
+`AUTH_BOOTSTRAP_ROOTS_<ENV>` is a comma-separated list of
+`keyId:base64url(SPKI DER)` entries. Only Ed25519 roots are accepted, so an
+approval signature cannot be downgraded to a weaker or ambiguous scheme. An
+unset, malformed or incomplete value yields an empty list, which every caller
+must read as "no approval can be verified" and never as a default. These are the
+externally governed two-person approval roots for initial privileged enrolment
+and permission grants. They are **not** application credentials and must never
+be generated inside the application or by an AI agent.
+
+`prisma/seed.ts` writes an ordinary account only. It asserts, inside the
+creating transaction, that the account holds no `AuthPrincipalAccount`,
+`WebAuthnCredential`, `AuthElevation` or `AuthSession`, and rolls the account
+back otherwise. Seeding an `ADMIN` password therefore establishes no governed
+privilege. It also refuses to run at all when `AUTH_ENVIRONMENT` is undeclared.
+
+### The five protected surfaces
+
+`requireElevatedCapability` in `src/lib/marketplace/step-up-guard.ts` gates
+every mutation on:
+
+| Surface               | Route                                    | Reads                            |
+| --------------------- | ---------------------------------------- | -------------------------------- |
+| `marketplace/finance` | `POST /api/admin/marketplace/finance`    | ungated                          |
+| `marketplace/pricing` | `POST /api/admin/marketplace/pricing`    | ungated                          |
+| `orders/[id]`         | **every** `PATCH /api/admin/orders/[id]` | `GET` readable without elevation |
+| `orders/[id]/payment` | `POST /api/admin/orders/[id]/payment`    | ungated                          |
+| `pricing-config`      | `PUT /api/admin/pricing-config`          | ungated                          |
+
+Two refusals are distinct and must not be conflated in an incident:
+`StepUpRequiredError` (403) means the actor is authorized but has no live
+elevation; `CapabilityDeniedError` (403) means the actor holds no capability at
+all. Neither is a 500, and neither reveals which grants other principals hold.
+An action that no capability maps to is **denied**, not defaulted. Successful
+admission commits its own audit record, and if that record cannot be written the
+action is refused — a privileged action may not exist without its evidence.
+
+`reassertElevatedAuthorization` repeats the whole check inside the caller's
+transaction, immediately before the final service boundary that performs the
+effect. This is what stops an elevation that lapsed — or a credential, session
+or grant revoked — between route entry and the mutation from being spent anyway.
+
+Rate limits: 60 privileged mutations per account per minute, a 300/minute flood
+cap keyed on a **platform-set** client header only (a client-supplied forwarding
+header is not authoritative identity, so a request naming someone else's address
+cannot spend that address's budget), and an additional 10/account/minute limit
+on the legacy `PUT /api/admin/pricing-config`.
+
+### Elevation
+
+`ELEVATION_WINDOW_MS` is `15 * 60_000` — the owner's approved value. An
+elevation is an immutable window created by a verified WebAuthn assertion.
+Activity never extends one and nothing overrides it: a new assertion creates a
+new row. The window is additionally clipped by the session's own absolute
+expiry, and the database enforces the fifteen-minute bound independently of the
+application module.
+
+The password-only step-up ceremony has been removed **with no fallback**.
+`POST /api/admin/marketplace/step-up` rejects a `password` field by validation
+rather than quietly downgrading it, because password re-entry re-proves
+knowledge of the same credential the session was established with and is not a
+second factor.
+
+### Sessions
+
+A token minted before the session registry existed has no session identity and
+therefore cannot authorize a protected action, even though it still grants
+ordinary access. Individual sessions, credentials and elevations can be revoked
+from the account security console, and revocation takes effect on the next
+request rather than at token expiry.
+
+### Recovery
+
+Routine recovery and factor replacement each require **two distinct, currently
+authorized humans**; incident recovery additionally requires the named Owner and
+an independent non-financial Security Custodian. The capabilities are separate
+and cannot substitute for one another: `ACCOUNT_RECOVERY_APPROVAL`,
+`FACTOR_REPLACEMENT_APPROVAL`, `INCIDENT_OWNER_APPROVAL`,
+`INCIDENT_SECURITY_APPROVAL`.
+
+`READY` is not a durable authorization bypass. Execution re-checks every
+approval under lock, consumes each once, re-validates the approved candidate
+credential before any write, asserts the activation count, and then requires a
+fresh password sign-in and a fresh WebAuthn assertion. Elevation is never minted
+by a recovery. An approver must be a governed human identity distinct from the
+subject's, must currently hold the capability, and must have completed a fresh
+assertion bound to that request's digest **and revision** — so a proof issued
+for an earlier revision can never be replayed.
+
+Dual control governs recovery and initial privilege grants only. It is
+deliberately **not** a blanket two-person rule for ordinary financial actions,
+and a recovery approval can never satisfy a financial capability, bypass
+readiness evidence, or extend the elevation window.
+
+### Email verification gate
+
+The cutoff is **acceptance and payment**, not browsing. A buyer may browse and
+receive a non-binding quote with an unverified address. The buyer's current
+address must be verified before an accepted order is created, before Checkout is
+issued or retried, and before a payable URL is returned. This covers existing
+unverified accounts, existing unpaid orders, retries, and
+administrator-on-behalf issuance. Accepted-request replay, paid access,
+reconciliation, webhooks and provider-result retention are unaffected.
+
+No registration or seeding path verifies an address; a new account is unverified
+until it proves ownership of the address it holds right now. Every address
+writer records `EMAIL_VERIFICATION` audit evidence — registration and seeding
+included — and never writes the address itself into the evidence.
+
+### What the database refuses regardless of the application
+
+Row-level retention, append-only and write-once triggers, plus `BEFORE TRUNCATE`
+backstops, protect authentication provenance, privileged authority and pricing
+continuity. `AuthPrincipalAccount` and `AuthGrant` additionally refuse an INSERT
+with no bootstrap manifest provenance. These guards are enforced at the database
+boundary, so an application-role write cannot bypass them — but they are not a
+substitute for independent custody. A person controlling infrastructure roots
+could still defeat the separation; preventing that requires genuinely
+independent custody, not two UI roles held by one person. Application-database
+audit evidence does not prove independence against an infrastructure root or a
+restored database.
+
+### Operator actions
+
+- A privileged ceremony that refuses with an undeclared-environment error is a
+  configuration fact, not an outage. Set `AUTH_ENVIRONMENT` for the intended
+  environment; do not borrow another environment's values to make it work.
+- Never generate a bootstrap root, signer appointment or checkpoint input inside
+  the application, from a script, or with an AI agent. They are externally
+  governed and must be supplied under separate approval.
+- A refusal to elevate is not an incident to be worked around. Re-run the
+  ceremony; do not widen a window, add an override, or reintroduce a
+  password-only path.
+- Verify a restore point by restoring it. A dump that has not been restored is
+  not a restore point, and a database rollback does not roll back Stripe.
+
 ## S3 bucket configuration
 
 The app uploads directly from the browser with presigned PUTs, so the bucket

@@ -254,6 +254,50 @@ cheapest option with no external service dependency.
 
 **Unblocks:** unrestricted financial administration.
 
+> **Superseded, 5 December 2026.** All three sub-questions in B1 have since been
+> answered by the owner, and the answers are implemented in the uncommitted
+> coordinated authentication and pricing candidate. The text above is preserved
+> as the record of what was asked.
+>
+> - **(a) Shape.** Approved as the _broader_ gate: step-up on **every** mutation
+>   of the governed routes, not only irreversible or high-value actions. The
+>   divergence noted above is now the approved shape, so it is no longer a
+>   divergence. The gate covers five surfaces — `marketplace/finance`,
+>   `marketplace/pricing`, **every** `PATCH` on `orders/[id]`,
+>   `orders/[id]/payment` and `pricing-config` — and `GET` stays readable
+>   without elevation so incident triage is not blocked.
+> - **(b) Window.** **15 minutes, approved.** `ELEVATION_WINDOW_MS` in
+>   `src/lib/auth/elevation.ts` is `15 * 60_000`; activity never extends an
+>   elevation and nothing overrides it. The code comment calling it "an
+>   engineering default, not an approved policy value" is now stale.
+> - **(c) Assurance level.** A **genuine second factor was required**, and
+>   password re-entry is not accepted as one. The factor is a passkey/WebAuthn
+>   assertion. The password-only ceremony has been removed with **no fallback**:
+>   `POST /api/admin/marketplace/step-up` rejects a `password` field by
+>   validation rather than quietly downgrading it.
+>
+> Two further decisions were given and are implemented: **verified email
+> ownership before marketplace acceptance and payment** (browsing and
+> non-binding quotes stay open; accepted-order creation, Checkout issuance or
+> retry, and returning a payable URL all require the buyer's current address to
+> be verified), and **dual control for all privileged recovery** with separate
+> permissions for account recovery, lost-factor replacement, financial approval
+> and incident override.
+>
+> **What this does not unblock.** Nothing here grants launch authority,
+> readiness evidence, provider activation, production migration, deployment or
+> marketplace sales. `READINESS_DEPLOYMENT_INPUT` remains `null` and all four
+> `MARKETPLACE_BUILD_CAPABILITIES` remain `false`. B1 is closed as a decision;
+> the independent Sonus review of the frozen candidate remains mandatory before
+> any commit.
+>
+> **One residual the owner must accept explicitly.**
+> `@simplewebauthn/server@9.0.3` rejects a valid ES256 signature whose DER
+> component has a leading zero byte stripped. The candidate normalises the
+> signature, but roughly 1% of genuine enrolments still fail **closed** with a
+> retryable error rather than accepting a signature the library would refuse.
+> That is a deliberate trade and must not be recorded as a zero-defect factor.
+
 ### B2. M02r — branch protection, Vercel mapping, preview isolation — **PILOT**
 
 **Approve:** (a) branch protection requiring the complete `ci.yml` check set;
@@ -339,6 +383,27 @@ expiry, single use, re-verification on address change). The existing
 Note this also makes an emailed-code step-up factor _not_ the cheap option it
 appears to be, because it depends on this half existing first.
 
+> **Superseded, 5 December 2026.** C1 is answered and is **not** deferred. The
+> owner required verified email ownership before marketplace **acceptance and
+> payment**: browsing and non-binding quotes stay open, but an accepted order
+> may not be created, Checkout may not be issued or retried, and a payable URL
+> may not be returned until the buyer's **current** address is verified. This
+> covers existing unverified accounts, existing unpaid orders, retries and
+> administrator-on-behalf issuance. Accepted-request replay, paid access,
+> reconciliation, webhooks and provider-result retention are preserved.
+>
+> **Existing accounts are not backfilled.** The owner's instruction is explicit:
+> there is no authority backfill, so no account is marked verified without
+> proving ownership. The recommendation above against fabricating verification
+> evidence is honoured. Re-verification is required when an address changes, and
+> no registration or seeding path verifies an address.
+>
+> The schema claim above is also stale: `emailRevision`, verification tokens and
+> the acceptance/payment admission gates now exist as additive forward
+> migrations. See
+> [deployment and migration safety checklist](deployment-migration-checklist.md)
+> and [operations runbook](operations-runbook.md).
+
 ### C2. M12 — test-authority seam — **DEFERRABLE until M07 exists**
 
 **Recommend:** a seam confined to the test harness process, never present in a
@@ -361,14 +426,15 @@ otherwise qualified digital-only launch, and this pack does not ask for them.
 These are stated plainly because two documents now misdescribe the tree. They
 are **not** new work; they are accuracy fixes.
 
-| Claim                                                                                                                    | Where                           | Actual state                                                                                                                                                                               |
-| ------------------------------------------------------------------------------------------------------------------------ | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| "Administrator step-up … not built"                                                                                      | report §4; briefs M04           | **Built and enforced** on every `POST` to the finance and pricing admin routes                                                                                                             |
-| "There is no second factor, no re-authentication and no per-action assurance beyond a client-supplied `confirmed: true`" | briefs M04                      | **Superseded.** `requireFreshStepUp` re-reads the password hash and verifies an HMAC-bound cookie                                                                                          |
-| "The activation migration … is deliberately **not** authored"                                                            | briefs M15                      | **Authored and quarantined** at `prisma/activation/20261204120000_marketplace_order_activation/migration.sql`, deliberately **not applied**                                                |
-| "No migration removing `Order_marketplace_not_yet_enabled` has been created or applied"                                  | briefs closing list; report §10 | **Created** (quarantined outside `prisma/migrations/`), not applied                                                                                                                        |
-| `npm test` = "108 files / 3267 tests"; schema-audit = "73 migrations"                                                    | report §7                       | **Stale.** The runbook records 112 files / 3311 tests and 74 migration directories exist on disk. Report §7 also contradicts itself, stating "109 files / 3278 tests" in a later paragraph |
-| "M04 … MFA outstanding"                                                                                                  | report §2                       | Step-up exists; a genuine **second factor** remains outstanding and is a separate decision (B1)                                                                                            |
+| Claim                                                                                                                    | Where                           | Actual state                                                                                                                                                                                                                                      |
+| ------------------------------------------------------------------------------------------------------------------------ | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| "Administrator step-up … not built"                                                                                      | report §4; briefs M04           | **Built and enforced**, and now on five surfaces rather than two: `marketplace/finance`, `marketplace/pricing`, **every** `PATCH` on `orders/[id]`, `orders/[id]/payment` and `pricing-config`. `GET` stays readable. See the B1 superseding note |
+| "There is no second factor, no re-authentication and no per-action assurance beyond a client-supplied `confirmed: true`" | briefs M04                      | **Superseded twice.** The password-hash/HMAC-cookie step-up it replaced has itself been removed with **no fallback**; the factor is now a verified WebAuthn assertion                                                                             |
+| "The activation migration … is deliberately **not** authored"                                                            | briefs M15                      | **Authored and quarantined** at `prisma/activation/20261204120000_marketplace_order_activation/migration.sql`, deliberately **not applied**                                                                                                       |
+| "No migration removing `Order_marketplace_not_yet_enabled` has been created or applied"                                  | briefs closing list; report §10 | **Created** (quarantined outside `prisma/migrations/`), not applied                                                                                                                                                                               |
+| `npm test` = "108 files / 3267 tests"; schema-audit = "73 migrations"                                                    | report §7                       | **Stale.** 82 migration directories now exist on disk, and the candidate adds eight integration matrices. Report §7 also contradicts itself, stating "109 files / 3278 tests" in a later paragraph                                                |
+| "M04 … MFA outstanding"                                                                                                  | report §2                       | **Superseded.** The genuine second factor now exists: a passkey/WebAuthn assertion, with no password-only fallback. B1 is answered                                                                                                                |
+| "G01 … blocks preservation execution and subsequent engineering"                                                         | register §P0; briefs M01        | Still true for preservation execution, capture, custody and launch. **Not** a prerequisite for uncommitted local engineering: the owner granted a local CI/Sonus repair exception before G01                                                      |
 
 The activation migration was moved out of `prisma/migrations/` because that
 location made "deliberately not applied" false: `prisma migrate deploy` applies
@@ -410,3 +476,10 @@ barrier and broke 19 integration assertions.
 | B5 M15 release + operator     |          |             |      |
 | C1 Verified contact (defer?)  |          |             |      |
 | C2 M12 seam (defer?)          |          |             |      |
+
+**B1 and C1 are answered and no longer need a signature here.** B1's shape,
+window and assurance level were decided (see the superseding note in Part B),
+and C1's verified-contact requirement was decided as a gate on **acceptance and
+payment** rather than a deferral. What remains unsigned is everything else in
+this table, plus the mandatory independent Sonus review of the frozen candidate
+before any commit.

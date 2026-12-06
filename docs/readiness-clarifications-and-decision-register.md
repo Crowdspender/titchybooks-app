@@ -23,6 +23,75 @@ existing approved plan has been changed.
 > (G01/G02 and D01-D08) are unchanged and still require the authority they name;
 > nothing in the engineering work closed or pre-empted any of them.
 
+> **Addendum, December 5, 2026 — coordinated authentication and pricing
+> candidate.** Everything above and below is preserved as written. This addendum
+> records the owner decisions that were subsequently given and the uncommitted
+> working-tree candidate they produced. Nothing was committed, pushed, migrated
+> against a database the owner controls, deployed or activated;
+> `READINESS_DEPLOYMENT_INPUT` remains `null` and all four
+> `MARKETPLACE_BUILD_CAPABILITIES` remain `false`.
+
+**Owner decisions now given (M04 and pricing).** These are no longer open.
+
+| Item    | Decision                                                                                                                                                                                                                                                                             |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| M04-1   | Administrator second factor is a passkey/WebAuthn assertion. Password re-entry is **not** MFA and is not accepted as the factor.                                                                                                                                                     |
+| M04-2   | Step-up applies to **every** mutation on the governed routes, not only irreversible or high-value actions.                                                                                                                                                                           |
+| M04-3   | A 15-minute elevation window, with no sliding extension and no override.                                                                                                                                                                                                             |
+| M04-4   | Scope covers both marketplace money routes, both legacy financial administration routes, and rate limiting on legacy pricing configuration.                                                                                                                                          |
+| M04-5   | Gate = full elevation on all five surfaces; existing admin session behaviour retained for reads.                                                                                                                                                                                     |
+| M04-6   | Recovery = dual control with **separate** permissions for account recovery, lost-factor replacement, financial approval and incident override; revocation and audit are required; incident override belongs to the Marketplace Owner jointly with an independent Security Custodian. |
+| P-1…P-4 | Capability-scoped quote dependency checks; scoped-only pricing for catalogue and checkout; shipping-only and capability-specific invalidation confirmed; database migration and application changes released as **one** coordinated candidate.                                       |
+
+**Three further owner answers.** (1) Legacy `PATCH /api/admin/orders/[id]`:
+fresh 15-minute elevation for **every** PATCH, with action permissions, admin
+UI, rate limiting and regression tests; `GET` stays readable without elevation.
+(2) Email gate cutoff is **acceptance and payment**: browsing and non-binding
+quotes stay open, but the buyer's current address must be verified before an
+accepted order is created, before Checkout is issued or retried, and before a
+payable URL is returned — covering existing unverified accounts, existing unpaid
+orders, retries and administrator-on-behalf issuance, while accepted-request
+replay, paid access, reconciliation, webhooks and provider-result retention are
+preserved. (3) **All** privileged recovery needs two independent authorized
+human approvals; ordinary customer resets are unchanged; an authenticated
+password change using the current password plus a fresh WebAuthn assertion is
+not recovery; neither flow grants permissions or bypasses readiness.
+
+**Claims superseded by this candidate.** Each is corrected here rather than
+erased from the documents that made it.
+
+- _"Password re-entry is step-up, not a second factor … if the required
+  assurance level is genuinely two-factor, this option does not meet it."_ The
+  owner required a genuine second factor.
+  `src/app/api/admin/marketplace/step-up/route.ts` now rejects a `password`
+  field by validation; the password-only ceremony is removed **with no
+  fallback**.
+- _"The legacy admin money routes — `POST /api/admin/orders/[id]/payment` and
+  `POST /api/admin/pricing-config` — are not step-up gated."_ Both are now
+  gated, as is every `PATCH` on `/api/admin/orders/[id]`. All five protected
+  surfaces are enforced by `requireElevatedCapability` in
+  `src/lib/marketplace/step-up-guard.ts`.
+- _"The 15-minute window is an engineering default, not an approved policy
+  value."_ It is now the owner's approved value. `ELEVATION_WINDOW_MS` in
+  `src/lib/auth/elevation.ts` is `15 * 60_000`, activity never extends an
+  elevation, and the database enforces the bound independently of the module.
+- _"`model User` has no `emailVerified` or `verifiedAt` field, so the plan's
+  verified-contact half has no schema support at all."_ Superseded: verification
+  tokens, `emailRevision`, and the acceptance/payment admission gates now exist.
+- _"G01 … blocks preservation execution and subsequent engineering."_ Still true
+  for preservation execution, capture, custody and launch. It is **not** a
+  prerequisite for uncommitted local engineering: the owner granted a local
+  CI/Sonus repair exception before G01, and this candidate was produced under
+  it. G01's independent destination, eight approvals and verified capture remain
+  outstanding and are not satisfied by any local worktree, log or test result.
+
+**Still open and unchanged.** G01/G02 and D01–D08 require the authority they
+name. No numeric retention period is approved. Application-database audit
+evidence does not prove independence against an infrastructure root or a
+restored database, and two UI roles held by one person do not establish
+independence. Dual control governs recovery and initial privilege grants only —
+it is not a requirement for ordinary financial actions.
+
 ## 1. Current implementation versus proposed design
 
 Verified from local code, without provider or database access:

@@ -225,6 +225,129 @@ not remove the provider authentication needed for authorised reconciliation.
 
 ---
 
+# Part 3 — M04 governed authentication (added 5 December 2026)
+
+Parts 1 and 2 above are unchanged. This part records the external dependencies
+the coordinated authentication and pricing candidate introduces. Nothing here
+has been requested, contacted or credentialed, and no trust root, signer
+appointment or checkpoint input exists.
+
+## 3.1 New package dependencies
+
+| Package                   | Pin     | Note                                                                         |
+| ------------------------- | ------- | ---------------------------------------------------------------------------- |
+| `@simplewebauthn/server`  | `9.0.3` | Owner answer: pin v9 peer-compatible. No `overrides`, no `legacy-peer-deps`. |
+| `@simplewebauthn/browser` | `9.0.1` | Same decision.                                                               |
+
+The plan text names `@simplewebauthn/server@14.1.0` and
+`@simplewebauthn/browser@14.0.0`. That is **superseded** by the owner's explicit
+"Pin v9 peer-compatible" answer; the installed pins are the ones above. A
+reviewer comparing the plan to `package.json` will see the difference and must
+read it as the owner's decision, not as drift.
+
+No `overrides` entry was added for either package and `legacy-peer-deps` is not
+used, as the owner required. `package.json` does carry a pre-existing
+`overrides: { "ws": "^8.23.1" }` block that predates this candidate and is
+unchanged by it; it has nothing to do with WebAuthn.
+
+**Historical dependency audit — an advisory the owner must decide on.** A clean
+`npm ci` from the updated lockfile installed 831 packages and audited 838,
+reporting **10 vulnerabilities (3 low, 7 moderate, 0 high, 0 critical)**. One
+advisory is in a package this candidate adds:
+
+> `@simplewebauthn/server <=13.3.1` — **low** — _SimpleWebAuthn: Registration
+> verification does not sufficiently ensure that attestation certificates chain
+> to a trust anchor_ (GHSA-6hxq-p678-4hr2). `npm audit fix` offers only
+> `@simplewebauthn/server@14.1.0`, which is a **breaking change**.
+
+The other two low entries are the same advisory seen through the dependency
+chain: `@auth/core` and `next-auth` are flagged because their peer dependency on
+`@simplewebauthn/server` is now satisfied. The seven moderate entries are
+`minimatch` and its `@typescript-eslint` dependents; they are dev-only and
+unrelated to this candidate.
+
+**Why the pin cannot simply be moved.** `@auth/core@0.41.3` declares
+`peerDependencies: { "@simplewebauthn/browser": "^9.0.1",
+"@simplewebauthn/server": "^9.0.2" }`.
+At `HEAD` the lockfile contained no `@simplewebauthn` entry at all, so those
+peers were unmet; this candidate adds the direct dependencies that satisfy them,
+which is exactly why the owner answered "Pin v9 peer-compatible". Installing
+`14.1.0` would violate that peer range, which is what makes the audit's offered
+fix a breaking change rather than a routine bump.
+
+This is therefore a direct conflict between the owner's pin and a published
+advisory, and the plan requires such a conflict to be **identified rather than
+silently resolved**. It has not been resolved: the pin is unchanged, no override
+was added, and the upgrade decision belongs to the owner.
+
+**Limited applicability assessment — not an audit waiver.**
+`src/lib/auth/webauthn.ts` requests `attestationType: "none"`, verifies the
+challenge, expected RP/origin, signature and mandatory user verification, and
+uses separately governed enrollment provenance for privilege activation. The
+application writes `attestationFormat` as provenance and does not read it as an
+authorization input. These observations limit reliance on attestation identity;
+they do not prove that every malicious registration is harmless. In particular,
+`"none"` is a request, not enforcement: a hostile client can return an
+attestation statement that the library must process.
+
+The production audit's low-severity threshold remains a required **failed
+gate**. Neither the severity nor this assessment grants an exception.
+Re-evaluate the assessment if attestation policy, trust-anchor configuration,
+authorization inputs, or the package pin changes. Any owner-approved resolution
+must be explicitly recorded and followed by fresh qualification; no upgrade,
+override, threshold reduction, or policy exception has been applied.
+
+**Residual defect the owner must know about.** `@simplewebauthn/server@9.0.3`
+rejects a valid ES256 signature whose DER `r`/`s` component has a leading zero
+byte stripped. `src/lib/auth/es256-signature.ts` normalises the signature before
+verification, with its own unit coverage. Roughly 1% of genuine enrolments still
+fail **closed** with a retryable error rather than accepting a signature the
+library would refuse. That is deliberate: it trades a rare retryable failure for
+never accepting an unverifiable assertion. It must not be described as a
+zero-defect factor.
+
+## 3.2 External inputs required before any privileged ceremony can run
+
+These are **operator-supplied external inputs**, not application configuration
+the repository may generate. All production values are intentionally empty.
+
+| Input                        | Required form                                                                                             | Consequence if absent or malformed                                                                                                 |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `AUTH_ENVIRONMENT`           | Exactly `LOCAL`, `PREVIEW` or `PRODUCTION`                                                                | Resolves to `null`; every privileged ceremony is disabled rather than borrowing another environment's configuration                |
+| `WEBAUTHN_RP_ID_<ENV>`       | Bare hostname — no scheme, port, path, userinfo, leading/trailing dot or empty label                      | `WebAuthnNotConfiguredError`; enrolment and elevation refuse                                                                       |
+| `WEBAUTHN_ORIGINS_<ENV>`     | Comma-separated **exact** origins, each with scheme and port and nothing else; `PRODUCTION` must be https | Same. A trailing slash or path is refused because it would silently widen or narrow the allowlist against what the browser reports |
+| `AUTH_BOOTSTRAP_ROOTS_<ENV>` | Comma-separated `keyId:base64url(SPKI DER)`, **Ed25519 only**                                             | Yields an empty list, which every caller must read as "no approval can be verified" and never as a default                         |
+
+`AUTH_BOOTSTRAP_ROOTS_<ENV>` holds the externally governed two-person approval
+roots for initial privileged enrolment and permission grants. They are **not**
+application credentials. They must never be generated inside the application,
+from a script, or by an AI agent, and a synthetic signing authority must stay
+confined to isolated test fixtures. Production trust roots, signer appointments
+and checkpoint inputs remain unset.
+
+## 3.3 External review dependency
+
+An **independent Sonus review of the complete frozen candidate is mandatory
+before any commit.** No Sonus interface is available in the discovered tooling,
+so that review cannot be produced or claimed here. It must be obtained through
+an owner-provided Sonus channel, and its scope, binding, findings and
+disposition recorded. Findings that change the candidate require fresh
+qualification and an appropriately refreshed independent review. Planning or
+implementation assistance is not that review, and a built-in code review must
+not be silently substituted for it.
+
+## 3.4 What is still required from outside this repository
+
+- Owner-supplied production values for the four inputs in §3.2, under separate
+  approval, with the two-person approval roots held outside the application.
+- A named independent Security Custodian, distinct from the Marketplace Owner,
+  for incident-override authority. Two UI roles held by one person do not
+  establish independence.
+- The Sonus review channel in §3.3.
+- Everything in Parts 1 and 2, which this candidate does not change.
+
+---
+
 ## What has NOT been done
 
 - No bucket was listed, inspected or modified.

@@ -7,6 +7,64 @@ Companion documents: [owner approval pack](owner-approval-pack.md),
 [external dependency requirements](external-dependency-requirements.md),
 [operations runbook](operations-runbook.md).
 
+> **Addendum, 5 December 2026 — coordinated authentication and pricing
+> candidate.** Everything below is preserved as written. This addendum
+> supersedes the pending-migration list in §4, the apply order in §5, and defect
+> D6 in §12. It authorizes nothing: no migration has been applied to any
+> database the owner controls, nothing is committed, and no capability flag,
+> provider or sales authority has changed.
+
+**Migration count and drift.** The candidate adds nine forward migrations and
+the chain now totals **82**. On fresh invocation-owned loopback PostgreSQL 16
+and 17, `migrate deploy` reports all 82 applied and `migrate diff --exit-code`
+reports "No difference detected". `prisma/schema.prisma` and the migration chain
+agree on both majors.
+
+**Corrections to §4.**
+
+- `20261204130000_user_session_epoch` and
+  `20270103090000_commerce_notification_outbox` are **committed**, not
+  untracked. The §4 "Tracked?" column is stale.
+- `20270103080000_capability_scoped_quote_control_dependencies` is still
+  untracked, and §4.2's gate still applies. The owner answered the design
+  question — capability-scoped quote dependency checks are approved, with
+  scoped-only pricing for catalogue and checkout — but **the directory has not
+  been committed and the owner gate on committing it has not been given.**
+- Eight further candidate migrations are now pending alongside those. All are
+  additive and forward-only; none drops, truncates, backfills or rewrites a row.
+
+| Migration                                                          | Character                                                                                                                            | Gate                                                                                                                                     |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `20270104090000_coordinated_auth_recovery_verification_continuity` | New auth principal/grant/elevation/session/recovery/verification/audit tables and `SchemaProtocol`. New tables start empty.          | **Must precede the code deploy**                                                                                                         |
+| `20270104100000_auth_recovery_verification_continuity_enforcement` | Row-level retention, append-only and write-once triggers; recovery status and credential guards.                                     | Confirm unreachable against the deployed revision — the tightened guards refuse writes the frozen `false` capability flags never attempt |
+| `20270104110000_webauthn_credential_activation_guard`              | Active-credential limit and activation guard.                                                                                        | Same                                                                                                                                     |
+| `20270104120000_history_aware_quote_continuity`                    | History-aware quote dependency continuity.                                                                                           | Same                                                                                                                                     |
+| `20270104130000_pricing_dependency_state_insert_guard`             | Fixes a defect in `pricing_dependency_state_guard`: it read `OLD` unconditionally, so the first continuity activation always failed. | Same                                                                                                                                     |
+| `20270104140000_auth_principal_account_binding_guard`              | Guard on `AuthPrincipalAccount`, the row that decides whether an account holds any capability.                                       | Same                                                                                                                                     |
+| `20270104150000_governed_auth_continuity_truncate_guard`           | `BEFORE TRUNCATE` backstop on 16 governed tables.                                                                                    | Same                                                                                                                                     |
+| `20270104160000_auth_grant_manifest_provenance_guard`              | `BEFORE INSERT` on `AuthGrant`: a grant with no bootstrap manifest is refused.                                                       | Same                                                                                                                                     |
+
+**Ordering rule for this candidate.** The owner requires the database migration
+and the application changes to be released as **one coordinated candidate**.
+They may not be staged or deployed separately, and a build that reads a column
+or table whose migration has not been applied must not be deployed. §5's "apply
+before deploy" rule is necessary but not sufficient here: the nine migrations
+above and the code that reads them are a single unit.
+
+**A caveat about `migrate diff`.** `scripts/test-db.ts schema-audit` proves only
+that the Prisma datamodel and the migration ledger agree. It does **not**
+inspect triggers or functions, which is where this candidate's enforcement
+actually lives. Two of the seven defects found in this candidate were trigger
+defects and were invisible to it.
+`tests/integration/schema-trigger-audit.test.ts` is the audit that closes that
+gap; run it on both majors before relying on any "no drift" statement.
+
+**D6 in §12 is superseded.** `POST /api/admin/orders/[id]/payment`,
+`PUT /api/admin/pricing-config` and **every** `PATCH /api/admin/orders/[id]` are
+now step-up gated through `requireElevatedCapability`. It is no longer an
+accepted residual risk and no longer needs an owner decision. D1–D5 and D7 are
+unaffected by this candidate and remain open.
+
 ## 0. The three facts that make this checklist necessary
 
 1. **`npm run build` is `prisma generate && next build`. It does not run
