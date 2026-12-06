@@ -169,6 +169,11 @@ describe('private GET route inventory', () => {
   const NO_STORE_SOURCES = [
     'PRIVATE_RESPONSE_HEADERS',
     'MARKETPLACE_PRIVATE_HEADERS',
+    // The account security console owns its response inside security-http.ts,
+    // which applies `private, no-store, max-age=0` to every success and refusal.
+    'SECURITY_PRIVATE_HEADERS',
+    'securityJson',
+    'securityError',
     'privatePdfHeaders',
     'no-store',
     'marketplaceJson',

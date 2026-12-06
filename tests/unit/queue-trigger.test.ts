@@ -21,6 +21,7 @@ beforeEach(() => {
 afterEach(() => {
   process.env = { ...ORIGINAL_ENV };
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -47,6 +48,44 @@ describe('wakeQueue', () => {
   it.each(['http://evil.example.com', 'not-a-url'])('refuses an unsafe or invalid origin: %s', async (origin) => {
     vi.stubEnv('NEXTAUTH_URL', origin);
     vi.stubEnv('CRON_SECRET', 'test-secret');
+    wakeQueue('render');
+    await runAfter();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(['development', 'preview'])('never forwards a cron secret from %s to an inherited production origin', async environment => {
+    vi.stubEnv('VERCEL_ENV', environment);
+    vi.stubEnv('VERCEL_URL', 'preview.example.invalid');
+    vi.stubEnv('NEXTAUTH_URL', 'https://production.example.invalid');
+    vi.stubEnv('CRON_SECRET', 'synthetic-production-secret');
+    vi.stubEnv('PREVIEW_WRITE_AUTHORITY', 'test-only');
+    vi.stubEnv('NON_PRODUCTION_WRITE_AUTHORITY', 'test-only');
+    wakeQueue('ai');
+    await runAfter();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('synthetic-production-secret');
+  });
+
+  it.each([
+    ['development', 'http://localhost:3000', 'localhost:3000'],
+    ['preview', 'https://preview.example.invalid', 'preview.example.invalid'],
+  ])('allows only isolated %s wake targets without following redirects', async (environment, origin, ownHost) => {
+    vi.stubEnv('VERCEL_ENV', environment);
+    vi.stubEnv('VERCEL_URL', ownHost);
+    vi.stubEnv('NEXTAUTH_URL', origin);
+    vi.stubEnv('CRON_SECRET', 'synthetic-only');
+    vi.stubEnv('PREVIEW_WRITE_AUTHORITY', 'test-only');
+    vi.stubEnv('NON_PRODUCTION_WRITE_AUTHORITY', 'test-only');
+    wakeQueue('render');
+    await runAfter();
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(`${origin}/api/render/drain`, expect.objectContaining({ redirect: 'error' }));
+  });
+
+  it('refuses a local development wake until opaque credentials are explicitly isolated', async () => {
+    vi.stubEnv('VERCEL_ENV', 'development');
+    vi.stubEnv('NEXTAUTH_URL', 'http://localhost:3000');
+    vi.stubEnv('PREVIEW_WRITE_AUTHORITY', 'test-only');
+    vi.stubEnv('NON_PRODUCTION_WRITE_AUTHORITY', '');
     wakeQueue('render');
     await runAfter();
     expect(fetch).not.toHaveBeenCalled();

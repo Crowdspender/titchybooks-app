@@ -45,6 +45,7 @@ vi.mock('@/auth', () => ({ auth: authorization.auth }));
 vi.mock('@/lib/rate-limit', async original => ({ ...await original<typeof import('@/lib/rate-limit')>(), consumeRateLimit: authorization.limit }));
 import { GET as paymentHistory, POST as paymentAction } from '@/app/api/admin/orders/[id]/payment/route';
 import { GET as paymentQueue } from '@/app/api/admin/payment-alerts/route';
+import { createGovernedOperator, governedSessionUser } from '../fixtures/governed-operator';
 const facts = new Map<string, Partial<CanonicalPaymentProof>>();
 let serial = 0;
 beforeEach(() => {
@@ -421,10 +422,17 @@ const routeParams = (id: string) => ({ params: Promise.resolve({ id }) });
 const actionRequest = (body: unknown) => new Request('http://localhost/api/admin/orders/fixture/payment', {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
 });
+/**
+ * Signs in a governed administrator for the route-level assertions.
+ *
+ * Both payment actions are step-up gated, so an ordinary ADMIN session is
+ * refused. This operator holds FINANCIAL_EXECUTION through a governed bootstrap
+ * activation and a fresh fifteen-minute elevation minted from a real assertion.
+ */
 async function operator() {
-  const admin = await createUser('ADMIN');
-  authorization.auth.mockResolvedValue({ user: { id: admin.id, role: 'ADMIN' } });
-  return admin;
+  const governed = await createGovernedOperator({ role: 'ADMIN', capabilities: ['FINANCIAL_EXECUTION'] });
+  authorization.auth.mockResolvedValue({ user: governedSessionUser(governed) });
+  return { id: governed.userId, email: governed.email };
 }
 it('payment history is private, minimized, read-only and includes every attempt/event', async () => {
   const { order, attempt } = await fixture(); await operator();
@@ -509,4 +517,36 @@ it('queue retains unmatched/failed and held-review events independently of fulfi
   const queue = await response.json();
   expect(queue.events).toEqual(expect.arrayContaining([expect.objectContaining({ id: held.id, orderId: order.id, status: 'REVIEW' }), expect.objectContaining({ id: unmatched.id, orderId: null, status: 'UNMATCHED' })]));
   expect(queue.eventCount).toBeGreaterThanOrEqual(2);
+});
+
+// The route's own denied branches, exercised against the real guard.
+it('refuses a governed administrator who has not stepped up, and keeps the denial evidence', async () => {
+  const { order } = await fixture();
+  const governed = await createGovernedOperator({ role: 'ADMIN', capabilities: ['FINANCIAL_EXECUTION'], elevate: false });
+  authorization.auth.mockResolvedValue({ user: governedSessionUser(governed) });
+  const before = await state(order.id);
+
+  expect((await paymentAction(actionRequest({ action: 'RECONCILE' }), routeParams(order.id))).status).toBe(403);
+  expect(await state(order.id)).toEqual(before);
+  expect(provider.read).not.toHaveBeenCalled();
+
+  const denial = await db.securityAuditEvent.findFirstOrThrow({
+    where: { actorUserId: governed.userId, category: 'PRIVILEGED_DENIAL' }, orderBy: { occurredAt: 'desc' },
+  });
+  expect(denial).toMatchObject({ outcome: 'DENIED', scope: 'orders/[id]/payment', resultCode: 'NO_FRESH_ELEVATION' });
+});
+it('refuses an elevated administrator who holds no financial-execution capability', async () => {
+  const { order } = await fixture();
+  const governed = await createGovernedOperator({ role: 'ADMIN', capabilities: ['ORDER_ADMINISTRATION'] });
+  authorization.auth.mockResolvedValue({ user: governedSessionUser(governed) });
+  const before = await state(order.id);
+
+  expect((await paymentAction(actionRequest({ action: 'RECONCILE' }), routeParams(order.id))).status).toBe(403);
+  expect(await state(order.id)).toEqual(before);
+  expect(provider.read).not.toHaveBeenCalled();
+
+  const denial = await db.securityAuditEvent.findFirstOrThrow({
+    where: { actorUserId: governed.userId, category: 'PRIVILEGED_DENIAL' }, orderBy: { occurredAt: 'desc' },
+  });
+  expect(denial).toMatchObject({ outcome: 'DENIED', scope: 'orders/[id]/payment', resultCode: 'MISSING_CAPABILITY' });
 });

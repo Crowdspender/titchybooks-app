@@ -105,13 +105,13 @@ describe('canonical origin resolution', () => {
         VERCEL_PROJECT_PRODUCTION_URL: 'titchybooks-app.vercel.app',
       })).toBe('https://titchybooks-app.vercel.app');
       expect(warn).toHaveBeenCalledTimes(1);
-      expect(String(warn.mock.calls[0][0])).toContain('http://titchybooks.com');
+      expect(String(warn.mock.calls[0][0])).toContain('Rejected canonical-origin candidate');
 
       warn.mockClear();
       expect(resolveCanonicalOrigin({ NEXTAUTH_URL: 'not a url', VERCEL_URL: 'preview.vercel.app' }))
         .toBe('https://preview.vercel.app');
       expect(warn).toHaveBeenCalledTimes(1);
-      expect(String(warn.mock.calls[0][0])).toContain('not a url');
+      expect(String(warn.mock.calls[0][0])).toContain('Rejected canonical-origin candidate');
 
       // A blank or absent candidate is not a rejection and must stay silent, so
       // an ordinary production build with no NEXTAUTH_URL does not warn.
@@ -155,16 +155,31 @@ describe('the value inlined as process.env.NEXTAUTH_URL', () => {
     // Omitting the `env` key here would leave process.env.NEXTAUTH_URL as a
     // runtime read, and on Vercel that read returns the project-scoped
     // production value — the exact leak the preview rule exists to prevent.
-    // An empty string guarantees the preview never reaches production. It does
-    // NOT make every consumer refuse: the Stripe reader uses `??` and the two
-    // email readers use `||`, so they build a relative URL or fall back to
-    // http://localhost:3000. See the note in next.config.ts.
+    // URL-producing consumers must also reject this empty string; their
+    // behavior is covered by checkout, email, reset-route and wake tests.
     expect(canonicalOriginEnvValue({ VERCEL_ENV: 'preview', NEXTAUTH_URL: 'https://app.titchybooks.com' }))
       .toBe('');
     expect(canonicalOriginEnvValue({ VERCEL_ENV: 'preview' })).toBe('');
     expect(canonicalOriginEnvValue({
       VERCEL_ENV: 'preview', NEXTAUTH_URL: 'https://app.titchybooks.com', VERCEL_URL: 'not a url',
     })).toBe('');
+  });
+
+  it('blocks inherited production origins in Vercel development', () => {
+    expect(canonicalOriginEnvValue({ VERCEL_ENV: 'development', NEXTAUTH_URL: 'https://production.invalid',
+      VERCEL_URL: 'production.vercel.app' })).toBe('');
+    expect(canonicalOriginEnvValue({ VERCEL_ENV: 'development', NEXTAUTH_URL: 'https://production.invalid',
+      VERCEL_URL: 'http://localhost:3000' })).toBe('http://localhost:3000');
+    expect(canonicalOriginEnvValue({ VERCEL_ENV: 'development' })).toBe('');
+  });
+
+  it('warns without exposing a rejected URL credential', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(resolveCanonicalOrigin({ NEXTAUTH_URL: 'https://user:synthetic-secret@example.invalid' })).toBeUndefined();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('synthetic-secret');
+    } finally { warn.mockRestore(); }
   });
 
   it('inlines the preview deployment origin when VERCEL_URL resolves', () => {

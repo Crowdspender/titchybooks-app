@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { hash, compare } from 'bcryptjs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { db, createDraft, createUser, cleanupFixtures, trackFixtureRateLimit } from '../fixtures/database';
+import { db, createDraft, createUser, cleanupFixtures, trackFixtureRateLimit, retainedUserIds } from '../fixtures/database';
 
 const password = 'Isolated-auth-regression-42!';
 const registeredEmails: string[] = [];
@@ -23,7 +23,18 @@ test.beforeEach(async ({ context }) => {
 test.afterEach(async ({ page }) => {
   await page.close();
   await db.rateLimitBucket.deleteMany({ where: { bucketKey: { in: registeredEmails.flatMap(email => [`login:${email}`, `forgot:email:${email}`]) } } });
-  await db.user.deleteMany({ where: { email: { in: registeredEmails } } });
+  // Registration through the real UI is not a tracked fixture, so these accounts
+  // still need removing. Signing in now creates a retained AuthSession row whose
+  // foreign key restricts account deletion, so a blanket deleteMany over the
+  // registered emails fails on AuthSession_userId_fkey. Only the deletable subset
+  // is removed; the retained accounts stay in this disposable, invocation-owned
+  // qualification database, exactly as cleanupFixtures() leaves them.
+  if (registeredEmails.length) {
+    const ids = (await db.user.findMany({ where: { email: { in: registeredEmails } }, select: { id: true } })).map(row => row.id);
+    const retained = new Set(await retainedUserIds(db, ids));
+    const deletable = ids.filter(id => !retained.has(id));
+    if (deletable.length) await db.user.deleteMany({ where: { id: { in: deletable } } });
+  }
   registeredEmails.length = 0;
   await cleanupFixtures();
 });
@@ -44,6 +55,27 @@ test('proxy guards bare and nested protected routes, including prefetch requests
       expect(new URL(location.searchParams.get('callbackUrl')!).pathname).toBe(path);
     }
   }
+});
+
+test('the production artifact serves enforced CSP and HSTS on real responses', async ({ page, request }) => {
+  const navigation = await page.goto('/login');
+  expect(navigation?.status()).toBe(200);
+  const api = await request.get('/api/health');
+  expect(api.status()).toBe(200);
+  for (const response of [navigation!, api]) {
+    const headers = response.headers();
+    expect(headers['strict-transport-security']).toBe('max-age=15552000; includeSubDomains');
+    const directives = headers['content-security-policy']?.split(';').map(value => value.trim());
+    expect(directives).toEqual(expect.arrayContaining([
+      "default-src 'self'", "frame-ancestors 'none'", "object-src 'none'", "base-uri 'self'",
+      "form-action 'self'", 'upgrade-insecure-requests',
+    ]));
+    expect(headers['content-security-policy']).not.toContain("'unsafe-eval'");
+    expect(headers['x-content-type-options']).toBe('nosniff');
+  }
+  // This asserts emitted headers over loopback HTTP, not deployed TLS/HSTS
+  // enforcement. The ordinary auth journeys also exercise this same artifact.
+  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
 });
 
 test('public pages remain public while API authorization stays server-side', async ({ request }) => {

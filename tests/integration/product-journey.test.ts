@@ -19,8 +19,9 @@ import sharp from 'sharp';
 import { compare } from 'bcryptjs';
 import { chromium } from '@playwright/test';
 import { NextRequest } from 'next/server';
-import { db, cleanupFixtures, createUser, trackFixtureUser } from '../fixtures/database';
+import { db, cleanupFixtures, createUser, retainedUserIds, trackFixtureUser } from '../fixtures/database';
 import { SYNTHETIC_SHIPPING_POLICY, syntheticQuoteInputs } from '../fixtures/pricing';
+import { createGovernedOperator, governedSessionUser } from '../fixtures/governed-operator';
 import { textElement, imageElement } from '../fixtures/scenes';
 import { DEFAULT_RESOLVED_CONFIG } from '@/lib/pricing/constants';
 import { PAGE_LABELS } from '@/lib/constants';
@@ -51,7 +52,7 @@ import { PATCH as consent } from '@/app/api/vault/[id]/consent/route';
 // ONLY auth sessions, email delivery and provider/storage transport are mocked.
 // This is not NextAuth browser login, real S3/Stripe/AI or physical pilot proof.
 const state = vi.hoisted(() => ({
-  user: null as null | { id: string; role: string; email: string }, objects: new Map<string, Buffer>(),
+  user: null as null | { id: string; role: string; email: string; authSessionIdentity?: string }, objects: new Map<string, Buffer>(),
   sessions: new Map<string, Stripe.Checkout.Session>(), keys: new Map<string, string>(),
   paid: false, ambiguousOnce: true, providerCalls: [] as string[],
   refunds: [] as Array<{ id: string; amount: number; status: string }>, dispute: null as null | string,
@@ -183,12 +184,18 @@ afterEach(async () => {
   if (originalPricing.current) await db.pricingConfig.upsert({ where: { id: 'default' }, create: originalPricing.current, update: originalPricing.current });
   else await db.pricingConfig.deleteMany({ where: { id: 'default' } });
   invalidatePricingConfigCache(); vi.unstubAllEnvs(); state.objects.clear();
-  expect(await db.user.count({ where: { id: { in: fixtureUserIds } } })).toBe(0);
+  // An account holding retained authentication/audit rows deliberately stays
+  // behind; anything deletable must be gone. Asserting "no fixture user remains"
+  // would fail on the governed administrator by design rather than on a leak.
+  const remaining = await db.user.findMany({ where: { id: { in: fixtureUserIds } }, select: { id: true } });
+  const retained = await db.$transaction(tx => retainedUserIds(tx, remaining.map(row => row.id)));
+  expect(remaining.map(row => row.id).sort()).toEqual([...retained].sort());
   expect(await db.rateLimitBucket.count({ where: { bucketKey: { in: keys } } })).toBe(0);
   expect(await db.pricingConfig.findUnique({ where: { id: 'default' } })).toEqual(originalPricing.current);
   if (journeyReport) writeFileSync(resolve(journeyReport.output, 'evidence.json'), JSON.stringify({
     ...journeyReport.data, status: 'PASSED', finishedAt: new Date().toISOString(),
-    fixtureUsersRemoved: true, fixtureRateLimitsRemoved: true, pricingConfigRestored: true,
+    fixtureUsersRemoved: remaining.length === 0, retainedGovernedAccounts: remaining.length,
+    fixtureRateLimitsRemoved: true, pricingConfigRestored: true,
   }, null, 2) + '\n');
 });
 afterAll(async () => { await db.$disconnect(); });
@@ -255,7 +262,12 @@ it('executes one registered-owner book from validated upload through correction,
   expect((await register(req({ name: 'Émilie — Journey', email: registeredEmail, password: 'synthetic-local-password' }))).status).toBe(201);
   const owner = trackFixtureUser(await db.user.findUniqueOrThrow({ where: { email: registeredEmail } }));
   expect(owner.role).toBe('USER'); expect(await compare('synthetic-local-password', owner.passwordHash)).toBe(true);
-  const admin = await createUser('ADMIN'); const stranger = await createUser(); expect(owner.id).not.toBe(admin.id);
+  // The administrator's fulfillment and payment-action routes are step-up gated,
+  // so this identity must hold real capabilities and a fresh elevation rather
+  // than an ordinary ADMIN session.
+  const governedAdmin = await createGovernedOperator({ role: 'ADMIN', capabilities: ['ORDER_ADMINISTRATION', 'FINANCIAL_EXECUTION'] });
+  const admin = governedSessionUser(governedAdmin);
+  const stranger = await createUser(); expect(owner.id).not.toBe(admin.id);
   fixtureUserIds.push(owner.id, admin.id, stranger.id);
   for (const user of [owner, admin, stranger]) for (const prefix of ['submission:user', 'quote:user', 'order:user', 'order-request:user', 'pay:user', 'payment-review:admin']) keys.push(`${prefix}:${user.id}`);
   state.user = owner;

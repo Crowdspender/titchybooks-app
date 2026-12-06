@@ -2,10 +2,12 @@ import { expect, test, type Page } from '@playwright/test';
 import { hash } from 'bcryptjs';
 import { db, createUser, cleanupFixtures } from '../fixtures/database';
 import { createOrderForUser } from '../fixtures/orders';
+import { attachVirtualAuthenticator, enrollPasskey, elevateWithPasskey, activateGovernedPrivileges, type VirtualAuthenticator } from '../fixtures/auth-governance';
 import { projectPayment, type CanonicalPaymentProof } from '@/lib/orders/payment-state';
 import { applyOrderLifecycle } from '@/lib/orders/lifecycle';
 
 const password = 'Isolated-settlement-test-42!';
+let authenticator: VirtualAuthenticator | null = null;
 async function fixture(page: Page) {
   const admin = await createUser('ADMIN', await hash(password, 10));
   const customer = await createUser();
@@ -15,6 +17,24 @@ async function fixture(page: Page) {
   await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page).toHaveURL(/\/dashboard$/);
+  // The candidate gates PATCH /api/admin/orders/[id] behind ORDER_ADMINISTRATION
+  // and POST /api/admin/orders/[id]/payment behind FINANCIAL_EXECUTION, and both
+  // require a registered session plus a fresh fifteen-minute elevation. The lane
+  // therefore performs the real ceremonies a governed operator would rather than
+  // weakening the gate: a CDP virtual authenticator enrols a passkey, the governed
+  // two-approval bootstrap activates that exact public key and grants the
+  // capabilities, and a verified assertion opens the elevation window.
+  authenticator = await attachVirtualAuthenticator(page);
+  const passkey = await enrollPasskey(page);
+  expect(passkey.status).toBe('PENDING');
+  await activateGovernedPrivileges({
+    accountId: admin.id,
+    credential: passkey,
+    capabilities: ['ORDER_ADMINISTRATION', 'FINANCIAL_EXECUTION'],
+  });
+  const elevation = await elevateWithPasskey(page);
+  expect(elevation.verified).toBe(true);
+  expect(elevation.expiresInMs).toBe(15 * 60_000);
   await page.goto('/admin/orders');
   const row = page.getByRole('row').filter({ hasText: 'Batch 3 isolated settlement' });
   await row.getByRole('button', { name: 'Update', exact: true }).click();
@@ -24,8 +44,50 @@ async function fixture(page: Page) {
 test.beforeEach(async ({ context }) => {
   await context.route('**/*', route => ['localhost', '127.0.0.1'].includes(new URL(route.request().url()).hostname) ? route.continue() : route.abort());
 });
-test.afterEach(async ({ page }) => { await page.close(); await cleanupFixtures(); });
+test.afterEach(async ({ page }) => {
+  await authenticator?.detach();
+  authenticator = null;
+  await page.close();
+  await cleanupFixtures();
+});
 test.afterAll(async () => { await db.$disconnect(); });
+
+test('order settlement mutations are refused without a granted capability and a fresh elevation', async ({ page }) => {
+  // Denied branch for the two gated surfaces, proved before any privilege exists:
+  // a plain ADMIN with no governed identity holds no capability, so neither
+  // mutation can pass for the wrong reason.
+  const admin = await createUser('ADMIN', await hash(password, 10));
+  const customer = await createUser();
+  const { order } = await createOrderForUser(customer.id, { vaultAddOn: true, title: 'Batch 3 denied settlement' });
+  await page.goto('/login');
+  await page.getByLabel('Email', { exact: true }).fill(admin.email);
+  await page.getByLabel('Password', { exact: true }).fill(password);
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page).toHaveURL(/\/dashboard$/);
+  const origin = { Origin: new URL(page.url()).origin };
+  // Both bodies must satisfy their route's own input schema, because validation
+  // runs before the admission guard: a body that fails validation answers 400
+  // and would prove only input checking, not that the guard refuses the mutation.
+  const settlement = {
+    status: 'PAID',
+    manualSettlement: { method: 'BANK_TRANSFER', reference: 'Denied branch receipt', confirmed: true },
+  };
+  expect((await page.request.patch(`/api/admin/orders/${order.id}`, { headers: origin, data: settlement })).status()).toBe(403);
+  expect((await page.request.post(`/api/admin/orders/${order.id}/payment`, { headers: origin, data: { action: 'RECONCILE' } })).status()).toBe(403);
+  // A refusal is only real when its evidence is durable: each gate appends a
+  // PRIVILEGED_DENIAL record naming the surface it refused.
+  const denials = await db.securityAuditEvent.findMany({
+    where: { actorUserId: admin.id, category: 'PRIVILEGED_DENIAL', outcome: 'DENIED' },
+    select: { scope: true },
+  });
+  expect(denials.map(row => row.scope)).toEqual(expect.arrayContaining(['orders/[id]', 'orders/[id]/payment']));
+  // Password re-entry is not a second factor and the retired payload has no
+  // fallback: validation rejects it outright rather than downgrading it.
+  expect((await page.request.post('/api/admin/marketplace/step-up', { headers: origin, data: { password } })).status()).toBe(400);
+  const stored = await db.order.findUniqueOrThrow({ where: { id: order.id }, include: { vaultEntries: true } });
+  expect(stored.status).toBe('PENDING_PAYMENT');
+  expect(stored.vaultEntries).toEqual([]);
+});
 
 test('manual settlement needs evidence and confirmation; cancel sends zero requests; real API commits one private Vault entry', async ({ page }, testInfo) => {
   const { admin, order, row } = await fixture(page);

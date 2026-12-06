@@ -113,6 +113,14 @@ describe('recording the intent', () => {
     await expect(recordCommerceNotification(tx(), {
       dedupeKey: 'order-paid:s1', kind: 'order-paid', orderId: 'o1', recipientUserId: 'b1', payload: {},
     })).rejects.toThrow(COMMERCE_NOTIFICATION_MIGRATION);
+    const records = vi.mocked(console.error).mock.calls.map(call => JSON.parse(String(call[0])));
+    expect(records).toContainEqual(expect.objectContaining({
+      event: 'commerce-notification-schema-unavailable', responder: 'platform-oncall',
+      recovery: expect.stringContaining(COMMERCE_NOTIFICATION_MIGRATION),
+      context: { migration: COMMERCE_NOTIFICATION_MIGRATION, orderId: 'o1', kind: 'order-paid',
+        outcome: 'financial-transaction-refused' },
+    }));
+    expect(JSON.stringify(records)).not.toContain('public.CommerceNotification');
   });
 
   it('never swallows a real write failure behind the missing-table classification', async () => {

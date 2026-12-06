@@ -60,7 +60,7 @@ describe('offline readiness schema qualification', () => {
     expect(result.status, result.stderr).toBe(0);
   });
   it('blocks a pre-existing symlink that points at a credential file from an innocent name', () => {
-    const dir = mkdtempSync(resolve(tmpdir(), 'titchybook-credential-symlink-'));
+    const dir = mkdtempSync(resolve(tmpdir(), 'TitchyBook-Credential-Symlink-'));
     const target = resolve(dir, '.env');
     const link = resolve(dir, 'notes.txt');
     const unguarded = (code: string) => spawnSync(process.execPath, ['-e', code],

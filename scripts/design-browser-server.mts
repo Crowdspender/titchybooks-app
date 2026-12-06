@@ -1,5 +1,6 @@
 import { createServer } from 'vite';
 import { fileURLToPath } from 'node:url';
+import { rm } from 'node:fs/promises';
 import { PDFDocument } from 'pdf-lib';
 import { createHash } from 'node:crypto';
 import { adminOrderView, marketplaceOrderView } from '../src/lib/marketplace/order-readers';
@@ -21,13 +22,36 @@ let purchaseMode: string | null = null;
 
 // A database-free browser fixture. Never starts Next, auth, workers, or providers.
 const root = fileURLToPath(new URL('../', import.meta.url));
+// This fixture gets its own dependency-optimization cache, and starts from an
+// empty one. The default cacheDir is shared with every other Vite consumer in
+// this repository, and `optimizeDeps.force` re-optimizes without removing the
+// chunks an earlier pass left behind. When two passes are mixed — a run that
+// was interrupted, or a cache written before a dependency changed — the browser
+// receives react from one pass and a library such as sonner from another, so the
+// page loads two React instances and every hook reads a null dispatcher. The
+// symptom is a wholesale lane failure with
+// "Cannot read properties of null (reading 'useState')", not a flaky assertion.
+// Starting from an empty, isolated cache makes the lane independent of whatever
+// any other tool left on disk.
+const cacheDir = `${root}node_modules/.vite/design-fixture`;
+await rm(cacheDir, { recursive: true, force: true });
 const server = await createServer({
   root,
   configFile: false,
+  cacheDir,
   define: { 'process.env': '{}' },
   resolve: { alias: { '@': `${root}/src` } },
   esbuild: { jsx: 'automatic' },
-  optimizeDeps: { exclude: ['next/navigation', 'next/dynamic', 'next/link'], force: true },
+  optimizeDeps: {
+    exclude: ['next/navigation', 'next/dynamic', 'next/link'],
+    // Crawl both fixture entries before the first request. `force: true` used to
+    // re-bundle without a crawl, so a dependency the crawler would have found
+    // (sonner, imported by the fixture entry itself) was discovered from the
+    // first page load instead, producing a second optimization pass whose
+    // chunks were served beside the first pass's chunks under a different
+    // `?v=` hash — two React instances and a null hook dispatcher.
+    entries: ['tests/browser-fixtures/design.html', 'tests/browser-fixtures/marketplace.html'],
+  },
   server: { host: '127.0.0.1', port: 3200, strictPort: true },
   plugins: [{
     name: 'isolated-next-shell',

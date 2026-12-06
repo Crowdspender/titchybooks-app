@@ -12,6 +12,7 @@ import { POST as webhook } from '@/app/api/stripe/webhook/route';
 import { PATCH as updateOrder } from '@/app/api/admin/orders/[id]/route';
 import { GET as listAlerts } from '@/app/api/admin/payment-alerts/route';
 import { PATCH as resolveAlert } from '@/app/api/admin/payment-alerts/[id]/route';
+import { createGovernedOperator, governedSessionUser } from '../fixtures/governed-operator';
 const vaultFault = vi.hoisted(() => ({ fail: false }));
 
 /**
@@ -22,7 +23,7 @@ const vaultFault = vi.hoisted(() => ({ fail: false }));
  * manual-settlement failures still produce an operator-visible alert.
  */
 const session = vi.hoisted(() => ({
-  user: null as null | { id: string; role: string; email: string | null },
+  user: null as null | { id: string; role: string; email: string | null; authSessionIdentity?: string },
 }));
 vi.mock('@/auth', () => ({ auth: async () => (session.user ? { user: session.user } : null) }));
 
@@ -51,10 +52,17 @@ beforeEach(() => {
 });
 afterEach(cleanupFixtures);
 
-/** Sign the mocked session in as a fresh administrator. */
+/**
+ * Sign the mocked session in as a governed administrator.
+ *
+ * Manual settlement is a step-up gated PATCH, so an ordinary ADMIN session is
+ * refused. This operator holds ORDER_ADMINISTRATION through a governed
+ * bootstrap activation and a fresh fifteen-minute elevation minted from a real
+ * assertion; the guard, the capability and the factor are all exercised for real.
+ */
 async function asAdmin() {
-  const admin = await createUser('ADMIN');
-  session.user = { id: admin.id, role: 'ADMIN', email: admin.email };
+  const operator = await createGovernedOperator({ role: 'ADMIN', capabilities: ['ORDER_ADMINISTRATION'] });
+  session.user = governedSessionUser(operator);
 }
 
 function patchOrder(id: string, body: unknown) {

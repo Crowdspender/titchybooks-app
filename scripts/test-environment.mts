@@ -1,5 +1,6 @@
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
+import { syntheticApprovalRootsEnv } from './synthetic-auth-roots.mts';
 
 // Keep OS/process-launch necessities, not developer/provider credentials.
 const inheritedNames = [
@@ -82,5 +83,23 @@ export function testEnvironment(): ReturnType<typeof offlineTestEnvironment> {
     ...offlineTestEnvironment(),
     DATABASE_URL: raw,
     TEST_DATABASE_URL: raw,
+    // Isolated authentication configuration for every database lane.
+    //
+    // scripts/test-db.ts rebuilds the child environment from this function and
+    // spawns with it alone, so anything a lane adds to a Playwright/Vitest config
+    // is dropped before `next start` sees it. Declaring the WebAuthn configuration
+    // here is therefore the only way the built server and the lane process agree,
+    // and it is what lets the lanes run a real registration and assertion ceremony
+    // instead of stubbing one.
+    //
+    // This is LOCAL-only and lane-only: the unit lane deliberately leaves
+    // AUTH_ENVIRONMENT undeclared so the fail-closed path stays testable, and
+    // PRODUCTION/PREVIEW values are never set here, so no deployment can inherit
+    // this configuration. The approval roots are synthetic and derived from a
+    // fixed context string, so no key material is committed or reused anywhere.
+    AUTH_ENVIRONMENT: 'LOCAL',
+    WEBAUTHN_RP_ID_LOCAL: 'localhost',
+    WEBAUTHN_ORIGINS_LOCAL: 'http://localhost:3100',
+    AUTH_BOOTSTRAP_ROOTS_LOCAL: syntheticApprovalRootsEnv(),
   };
 }

@@ -217,6 +217,17 @@ describe('OFFLINE UNIT: immutable authority and synthetic transport', () => {
     expect(sameFile({ ino: 1, dev: 1, nlink: 1 }, { ino: 1, dev: 1, nlink: 1 })).toBe(true);
     for (const b of [{ ino: 0, dev: 1, nlink: 1 }, { ino: 2, dev: 1, nlink: 1 }, { ino: 1, dev: 1, nlink: 2 }]) expect(sameFile({ ino: 1, dev: 1, nlink: 1 }, b)).toBe(false);
   });
+  // Every ACL verification and repair on this path spawns a real powershell.exe,
+  // and the journey performs fourteen of them: two in this body, three while
+  // opening the journal, seven inside save() and two inside load(). Idle, that is
+  // about 0.4s per spawn (6.1s measured for this whole test), but under the full
+  // unit lane's own parallel load a single spawn was observed exceeding journal.mts's
+  // previous 5000ms cap and refusing a custody file that was in fact correctly
+  // protected, with the failing call moving between spawns from run to run.
+  // journal.mts now caps each spawn at POWERSHELL_TIMEOUT_MS, so this outer budget
+  // is set above the worst-case sum of those inner caps (14 x 20000ms = 280s): a
+  // genuinely hung PowerShell still refuses through the inner cap rather than
+  // exhausting this one. No assertion is relaxed.
   it.runIf(process.platform === 'win32')('creates protected journal files before writing and replaces them with a durable Windows rename', async () => {
     const directory = await mkdtemp(resolve(tmpdir(), 'titchybook-journal-')), path = resolve(directory, 'grant.json');
     try {
@@ -230,7 +241,7 @@ describe('OFFLINE UNIT: immutable authority and synthetic transport', () => {
         expect(await journal.store.load()).toEqual(armed);
       } finally { await journal.close(); }
     } finally { await rm(directory, { recursive: true, force: true }); }
-  }, 30_000);
+  }, 300_000);
 });
 
 describe('OFFLINE UNIT: TEST-TRUST / fixture storage', () => {

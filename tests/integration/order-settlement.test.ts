@@ -1,6 +1,8 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { db, createUser, cleanupFixtures } from '../fixtures/database';
+import { db, cleanupFixtures } from '../fixtures/database';
 import { createPendingOrderWithUser } from '../fixtures/orders';
+import type { AuthCapability } from '@/lib/auth/capabilities';
+import { createGovernedOperator, governedSessionUser } from '../fixtures/governed-operator';
 import { WEBHOOK_SECRET, completedEvent, signedEventRequest, installSyntheticWebhookProvider } from '../fixtures/stripe-events';
 import { PATCH as adminPatch } from '@/app/api/admin/orders/[id]/route';
 import { POST as webhook } from '@/app/api/stripe/webhook/route';
@@ -8,7 +10,9 @@ import { applyOrderLifecycle } from '@/lib/orders/lifecycle';
 import { ORDER_STATUS_TRANSITIONS, ORDER_STATUSES } from '@/lib/pricing/constants';
 import * as stripeService from '@/lib/stripe';
 
-const session = vi.hoisted(() => ({ user: null as null | { id: string; role: string } }));
+const session = vi.hoisted(() => ({
+  user: null as null | { id: string; role: string; email?: string; authSessionIdentity?: string },
+}));
 const fault = vi.hoisted(() => ({ fail: false }));
 vi.mock('@/auth', () => ({ auth: async () => session.user ? { user: session.user } : null }));
 vi.mock('@/lib/prisma', async () => {
@@ -32,10 +36,22 @@ function patch(id: string, body: unknown) {
 function deliver(id: string, sessionId: string) {
   return webhook(signedEventRequest(completedEvent(id, sessionId)));
 }
-async function asAdmin() {
-  const admin = await createUser('ADMIN');
-  session.user = { id: admin.id, role: 'ADMIN' };
-  return admin;
+/**
+ * Signs in a genuinely governed administrator.
+ *
+ * Every PATCH on this route is step-up gated, so an ordinary ADMIN session is
+ * refused. The operator below holds ORDER_ADMINISTRATION through a governed
+ * bootstrap activation and a fresh fifteen-minute elevation minted from a real
+ * assertion; nothing here stubs the guard, the capability or the factor.
+ */
+async function asAdmin(options: { capabilities?: readonly AuthCapability[]; elevate?: boolean } = {}) {
+  const operator = await createGovernedOperator({
+    role: 'ADMIN',
+    capabilities: options.capabilities ?? ['ORDER_ADMINISTRATION'],
+    elevate: options.elevate,
+  });
+  session.user = governedSessionUser(operator);
+  return { id: operator.userId, email: operator.email, operator };
 }
 async function orderState(id: string) {
   return db.order.findUniqueOrThrow({ where: { id }, include: { vaultEntries: true } });
@@ -321,5 +337,52 @@ describe('atomic order settlement', () => {
     const res = await patch(order.id, paidBody);
     expect(res.status).toBe(409);
     expect(await orderState(order.id)).toMatchObject({ status: 'PENDING_PAYMENT', paidAt: null, manualSettlement: null, vaultEntries: [] });
+  });
+
+  // The route's own denied branches. The guard is exercised for real here, so
+  // each refusal below is the route refusing rather than a mocked guard.
+  it('refuses a governed administrator who has not stepped up, and keeps the denial evidence', async () => {
+    await asAdmin({ elevate: false });
+    const { order } = await createPendingOrderWithUser({ vaultAddOn: true });
+
+    expect((await patch(order.id, paidBody)).status).toBe(403);
+    expect(await orderState(order.id)).toMatchObject({ status: 'PENDING_PAYMENT', paidAt: null, manualSettlement: null, vaultEntries: [] });
+
+    const denial = await db.securityAuditEvent.findFirstOrThrow({
+      where: { actorUserId: session.user!.id, category: 'PRIVILEGED_DENIAL' },
+      orderBy: { occurredAt: 'desc' },
+    });
+    expect(denial).toMatchObject({ outcome: 'DENIED', scope: 'orders/[id]', resultCode: 'NO_FRESH_ELEVATION' });
+  });
+
+  it('refuses an elevated administrator who holds no order-administration capability', async () => {
+    await asAdmin({ capabilities: ['AUDIT_ACCESS'] });
+    const { order } = await createPendingOrderWithUser({ vaultAddOn: true });
+
+    expect((await patch(order.id, paidBody)).status).toBe(403);
+    expect(await orderState(order.id)).toMatchObject({ status: 'PENDING_PAYMENT', paidAt: null, vaultEntries: [] });
+
+    const denial = await db.securityAuditEvent.findFirstOrThrow({
+      where: { actorUserId: session.user!.id, category: 'PRIVILEGED_DENIAL' },
+      orderBy: { occurredAt: 'desc' },
+    });
+    expect(denial).toMatchObject({ outcome: 'DENIED', scope: 'orders/[id]', resultCode: 'MISSING_CAPABILITY' });
+  });
+
+  it('refuses an ADMIN session that carries no registered session identity', async () => {
+    const operator = await createGovernedOperator({ role: 'ADMIN', capabilities: ['ORDER_ADMINISTRATION'] });
+    // A token minted before the session registry existed carries no identity and
+    // therefore cannot authorize a protected action, however privileged the role.
+    session.user = { id: operator.userId, role: 'ADMIN' };
+    const { order } = await createPendingOrderWithUser({ vaultAddOn: true });
+
+    expect((await patch(order.id, paidBody)).status).toBe(403);
+    expect(await orderState(order.id)).toMatchObject({ status: 'PENDING_PAYMENT', vaultEntries: [] });
+
+    const denial = await db.securityAuditEvent.findFirstOrThrow({
+      where: { actorUserId: operator.userId, category: 'PRIVILEGED_DENIAL' },
+      orderBy: { occurredAt: 'desc' },
+    });
+    expect(denial.resultCode).toBe('NO_REGISTERED_SESSION');
   });
 });

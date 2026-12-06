@@ -6,6 +6,8 @@ import {
   hasStorageWriteCredentials,
   PreviewWriteAuthorityError,
   PREVIEW_WRITE_AUTHORITY,
+  NON_PRODUCTION_WRITE_AUTHORITY,
+  applicationOrigin,
 } from '@/lib/deployment-environment';
 
 const preview = (extra: Record<string, string | undefined> = {}) => ({ VERCEL_ENV: 'preview', ...extra });
@@ -45,9 +47,13 @@ describe('credential classification', () => {
     expect(hasLivePaymentCredentials({ PATH: '/usr/bin', HOME: '/home/dev', NODE_ENV: 'production' })).toBe(false);
   });
 
-  it('anchors the prefix so a value that merely contains a live key is not treated as one', () => {
-    expect(hasLivePaymentCredentials({ SOME_VARIABLE: 'prefix-sk_live_abc' })).toBe(false);
-    expect(hasLivePaymentCredentials({ SOME_VARIABLE: 'see sk_live_abc for details' })).toBe(false);
+  it('detects whitespace-prefixed and embedded live keys', () => {
+    for (const value of [' sk_live_abc', '\n\trk_live_abc', 'prefix-sk_live_abc', 'see sk_live_abc for details',
+      '{"credential":"rk_live_abc"}', 'https://sk_live_abc@example.invalid']) {
+      expect(hasLivePaymentCredentials({ SOME_VARIABLE: value })).toBe(true);
+      expect(() => assertPreviewWriteAuthority(preview({ SOME_VARIABLE: value, PREVIEW_WRITE_AUTHORITY,
+        NON_PRODUCTION_WRITE_AUTHORITY }))).toThrow(PreviewWriteAuthorityError);
+    }
     // A non-string value cannot be a key and must not throw.
     expect(hasLivePaymentCredentials({ SOME_VARIABLE: undefined })).toBe(false);
   });
@@ -101,12 +107,46 @@ describe('preview write authority', () => {
     expect(() => assertPreviewWriteAuthority(preview())).not.toThrow();
   });
 
-  it('never gates production, development or non-Vercel environments', () => {
+  it.each(['preview', 'development'])('requires a separate opaque-credential assertion in %s', VERCEL_ENV => {
+    for (const name of ['DATABASE_URL', 'DIRECT_URL', 'SHADOW_DATABASE_URL', 'STRIPE_WEBHOOK_SECRET',
+      'RESEND_API_KEY', 'OPENAI_API_KEY', 'CRON_SECRET', 'MARKETPLACE_PRODUCTION_SECRET']) {
+      const env = { VERCEL_ENV, [name]: 'synthetic-opaque', PREVIEW_WRITE_AUTHORITY };
+      expect(() => assertPreviewWriteAuthority(env), name).toThrow(PreviewWriteAuthorityError);
+      expect(() => assertPreviewWriteAuthority({ ...env, NON_PRODUCTION_WRITE_AUTHORITY: 'all' }), name).toThrow();
+      expect(() => assertPreviewWriteAuthority({ ...env, NON_PRODUCTION_WRITE_AUTHORITY }), name).not.toThrow();
+    }
+  });
+
+  it('refuses inherited storage and live payment credentials in Vercel development', () => {
+    for (const extra of [{ AWS_SESSION_TOKEN: 'opaque' }, { AWS_PROFILE: 'default' }, { STRIPE_SECRET_KEY: ' sk_live_abc' }]) {
+      expect(() => assertPreviewWriteAuthority({ VERCEL_ENV: 'development', ...extra })).toThrow();
+    }
+  });
+
+  it('never gates production or non-Vercel environments', () => {
     const dangerous = { STRIPE_SECRET_KEY: 'sk_live_abc', S3_BUCKET_NAME: 'titchybook-uploads' };
     expect(() => assertPreviewWriteAuthority({ VERCEL_ENV: 'production', ...dangerous })).not.toThrow();
-    expect(() => assertPreviewWriteAuthority({ VERCEL_ENV: 'development', ...dangerous })).not.toThrow();
+    expect(() => assertPreviewWriteAuthority({ VERCEL_ENV: 'development', ...dangerous })).toThrow();
     // The local test and browser lanes must keep booting.
     expect(() => assertPreviewWriteAuthority({ NODE_ENV: 'production', ...dangerous })).not.toThrow();
     expect(() => assertPreviewWriteAuthority(dangerous)).not.toThrow();
+  });
+});
+
+describe('runtime application origin', () => {
+  it.each(['', ' ', 'not a url', '/relative', 'http://example.invalid', 'javascript:alert(1)',
+    'https://user:password@example.invalid'])('refuses an absent or unsafe origin: %s', raw => {
+    expect(applicationOrigin(raw, {})).toBeNull();
+  });
+  it('normalizes explicit secure and loopback origins without supplying a fallback', () => {
+    expect(applicationOrigin('https://example.invalid/path?q=1', {})).toBe('https://example.invalid');
+    expect(applicationOrigin('http://localhost:3100', {})).toBe('http://localhost:3100');
+  });
+  it('refuses inherited origins in preview and development even at runtime', () => {
+    expect(applicationOrigin('https://production.invalid', { VERCEL_ENV: 'preview', VERCEL_URL: 'preview.invalid' })).toBeNull();
+    expect(applicationOrigin('https://preview.invalid', { VERCEL_ENV: 'preview' })).toBeNull();
+    expect(applicationOrigin('https://preview.invalid', { VERCEL_ENV: 'preview', VERCEL_URL: 'preview.invalid' })).toBe('https://preview.invalid');
+    expect(applicationOrigin('https://production.invalid', { VERCEL_ENV: 'development' })).toBeNull();
+    expect(applicationOrigin('http://localhost:3000', { VERCEL_ENV: 'development' })).toBe('http://localhost:3000');
   });
 });

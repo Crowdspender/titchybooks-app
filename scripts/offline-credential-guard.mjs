@@ -27,7 +27,7 @@ function protectedPath(value) {
   // behind an innocent final name; resolve it before the same-name check.
   // Hard links are indistinguishable from their siblings by design.
   try {
-    return nameProtected(normalize(realPathSync(normalized)));
+    return nameProtected(normalize(realPathSync(raw)));
   } catch { return false; }
 }
 function absent() {

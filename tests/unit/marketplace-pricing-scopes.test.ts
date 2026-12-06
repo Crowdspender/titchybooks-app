@@ -4,7 +4,7 @@ import { digest } from '@/lib/pricing/offer';
 import { pricingActivationEvidence } from '@/lib/marketplace/pricing/profiles';
 import { activateScopedPricingVersion, deactivateScopedPricingVersion, readScopedPricingStates,
   selectedScopedPricingVersion, selectScopedPricingSnapshot, createScopedPricingDeclaration, verifyScopedPricingDeclaration,
-  readScopedPricingDeclaration, requireCurrentScopedPricingDeclaration, type PricingSalesFormat, type ScopedPricingState } from '@/lib/marketplace/pricing/scopes';
+  readScopedPricingDeclaration, requireHistoryAwareScopedPricingDeclaration, type PricingSalesFormat, type ScopedPricingState } from '@/lib/marketplace/pricing/scopes';
 import { pricingInput, syntheticMarketplacePricing } from '../fixtures/marketplace-pricing';
 
 const now = new Date('2030-01-01T00:00:00.000Z');
@@ -25,19 +25,44 @@ function state(v: PricingProfileVersion, format: PricingSalesFormat, reviewed: P
   return { profileId: v.profileId, format, versionId: v.id, generation, eventId: `${v.id}-${format}-${generation}`,
     action: 'ACTIVATE', activationEvidence: pricingActivationEvidence(v, qualification, now) };
 }
-function mockTransaction(states: ScopedPricingState[] = [], versions = [version()]) {
+function mockTransaction(states: ScopedPricingState[] = [], versions = [version()],
+  events: (ScopedPricingState & { createdAt: Date })[] = states.map(row => ({ ...row, createdAt: now }))) {
   const commands: { sql: string; values: unknown[] }[] = [];
+  // Rows this transaction retains replace the superseded scope state, exactly as
+  // the deferred PricingScopeEvent_selection constraint does inside one real
+  // fenced transaction.
+  const retained = new Map<string, ScopedPricingState>(states.map(row => [`${row.profileId}:${row.format}`, row]));
+  const live = () => [...retained.values()];
   const tx = { $executeRaw: vi.fn(async (parts: TemplateStringsArray, ...values: unknown[]) => {
-      commands.push({ sql: parts.join(''), values }); return 1;
+      const sql = parts.join(''); commands.push({ sql, values });
+      if (sql.includes('INSERT INTO "PricingScopeEvent"')) {
+        const [eventId, profileId, format, generation, , versionId, action, , , evidence] = values as unknown[];
+        retained.set(`${profileId}:${format}`, { eventId, profileId, format, generation, versionId, action,
+          activationEvidence: evidence === null ? null : JSON.parse(evidence as string) } as ScopedPricingState);
+      }
+      return 1;
     }),
     $queryRaw: vi.fn(async (parts: TemplateStringsArray, ...values: unknown[]) => {
       const sql = parts.join(''); commands.push({ sql, values });
-      if (sql.includes('PricingScopeFence')) return [...new Set(states.map(row => row.format))].map(format => ({ format, revision: 1 }));
-      if (sql.includes('PricingScopeState')) return states;
-      if (sql.includes('FROM "PricingScopeEvent"')) return states.map(row => ({ ...row, createdAt: now }));
+      const requested = Array.isArray(values[0]) ? values[0] as string[] : null;
+      if (sql.includes('PricingScopeFence')) {
+        return [...new Set(live().map(row => row.format))].filter(format => !requested || requested.includes(format))
+          .map(format => ({ format, revision: 1 }));
+      }
+      if (sql.includes('PricingScopeState')) {
+        const rows = requested ? live().filter(row => requested.includes(row.format)) : live();
+        return sql.includes(`e."action" = 'ACTIVATE'`) ? rows.filter(row => row.action === 'ACTIVATE') : rows;
+      }
+      if (sql.includes('FROM "PricingScopeEvent"')) return events;
+      // Continuity state starts empty: authority is only ever established by a
+      // governed activation, never by a fixture or a migration.
+      if (sql.includes('PricingDependencyState')) return [];
       return [{ id: 'synthetic-admin' }];
     }),
     user: { findUnique: vi.fn().mockResolvedValue({ role: 'ADMIN' }) },
+    pricingScopeEvent: { findMany: vi.fn(async ({ where }: { where: { format: { in: string[] }; createdAt: { lte: Date } } }) =>
+      events.filter(row => where.format.in.includes(row.format) && row.createdAt <= where.createdAt.lte)
+        .map(row => ({ id: row.eventId, profileId: row.profileId, format: row.format, action: row.action, versionId: row.versionId, generation: row.generation }))) },
     pricingProfile: { findUnique: vi.fn().mockResolvedValue({ id: 'standard', revision: 2 }) },
     pricingProfileVersion: { findUnique: vi.fn().mockImplementation(async ({ where }: { where: { id: string } }) => versions.find(v => v.id === where.id)),
       findMany: vi.fn().mockImplementation(async ({ where }: { where: { id: { in: string[] } } }) => versions.filter(v => where.id.in.includes(v.id))) } };
@@ -214,40 +239,47 @@ describe('immutable scoped pricing declarations', () => {
     const f = fixture(['DIGITAL']), inactive = { ...f.states[0], action: 'DEACTIVATE' as const, activationEvidence: null };
     expect(verifyScopedPricingDeclaration(f.declaration, f.v, ['DIGITAL'], f.events, now)).toEqual(f.declaration);
     const tx = mockTransaction([inactive], [f.v]);
-    await expect(requireCurrentScopedPricingDeclaration(tx.tx, f.declaration, f.v, ['DIGITAL'], null, () => now)).rejects.toMatchObject({ status: 409 });
+    await expect(requireHistoryAwareScopedPricingDeclaration(tx.tx, f.declaration, f.v, ['DIGITAL'], null, now, () => now)).rejects.toMatchObject({ status: 409 });
   });
-  it('accepts unchanged current provenance and rejects same-version reactivation', async () => {
+  it('accepts unchanged historical provenance and rejects a review that already moved at quote time', async () => {
     const f = fixture(['DIGITAL']), tx = mockTransaction(f.states, [f.v]);
-    await expect(requireCurrentScopedPricingDeclaration(tx.tx, f.declaration, f.v, ['DIGITAL'], null, () => now)).resolves.toBeUndefined();
+    await expect(requireHistoryAwareScopedPricingDeclaration(tx.tx, f.declaration, f.v, ['DIGITAL'], null, now, () => now)).resolves.toBeUndefined();
     const changed = mockTransaction([state(f.v, 'DIGITAL', ['DIGITAL', 'PHYSICAL'], 3)], [f.v]);
-    await expect(requireCurrentScopedPricingDeclaration(changed.tx, f.declaration, f.v, ['DIGITAL'], null, () => now)).rejects.toMatchObject({ status: 409 });
+    await expect(requireHistoryAwareScopedPricingDeclaration(changed.tx, f.declaration, f.v, ['DIGITAL'], null, now, () => now)).rejects.toMatchObject({ status: 409 });
   });
-  it('keeps digital acceptance independent of a physical-only update but rejects a divergent mixed composite', async () => {
+  it('keeps digital acceptance independent of a later physical-only replacement and still refuses a divergent mixed composite', async () => {
     const f = fixture(), configuration = syntheticMarketplacePricing(); configuration.shipping.packagingCostPence++;
     const next = version('standard-v2', 'standard', configuration), states = [f.states[0], state(next, 'PHYSICAL', ['PHYSICAL'], 2)];
-    const digital = fixture(['DIGITAL']), tx = mockTransaction([states[0]], [f.v, next]);
-    await expect(requireCurrentScopedPricingDeclaration(tx.tx, digital.declaration, f.v, ['DIGITAL'], null, () => now)).resolves.toBeUndefined();
-    const mixed = mockTransaction(states, [f.v, next]);
-    await expect(requireCurrentScopedPricingDeclaration(mixed.tx, f.declaration, f.v, ['DIGITAL', 'PHYSICAL'], null, () => now)).rejects.toThrow('coordinated pricing composite');
+    // The replacement is retained history created after the quote's own timepoint,
+    // so it cannot change what the quote was issued against.
+    const later = new Date(now.getTime() + 3_600_000);
+    const history = [{ ...f.states[0], createdAt: now }, { ...f.states[1], createdAt: now }, { ...states[1], createdAt: later }];
+    const digital = fixture(['DIGITAL']), tx = mockTransaction([states[0]], [f.v, next], history);
+    await expect(requireHistoryAwareScopedPricingDeclaration(tx.tx, digital.declaration, f.v, ['DIGITAL'], null, now, () => now)).resolves.toBeUndefined();
+    const mixed = mockTransaction(states, [f.v, next], history);
+    await expect(requireHistoryAwareScopedPricingDeclaration(mixed.tx, f.declaration, f.v, ['DIGITAL', 'PHYSICAL'], null, now, () => now)).rejects.toThrow('coordinated pricing composite');
   });
-  it('samples the current selection clock after fence waits and retained-version reads', async () => {
+  it('no longer refuses an acceptance purely because today selects a different composite', async () => {
     const base = version(), auto = version('auto-v1', 'automatic', syntheticMarketplacePricing(), {
       kind: 'AUTOMATIC', startsAt: now, endsAt: new Date(now.getTime() + 1000) });
     const states = [state(base, 'DIGITAL'), state(auto, 'DIGITAL')], formats: PricingSalesFormat[] = ['DIGITAL'];
     const declaration = createScopedPricingDeclaration(selectScopedPricingSnapshot(states, [base, auto], formats, null, now));
     const tx = mockTransaction(states, [base, auto]), clock = vi.fn(() => {
-      expect(tx.mock.pricingProfileVersion.findMany).toHaveBeenCalledOnce();
+      // The current selection is still sampled only after the fence waits.
       expect(tx.commands.at(-1)?.sql).toContain('FOR SHARE OF s');
       return auto.endsAt!;
     });
-    await expect(requireCurrentScopedPricingDeclaration(tx.tx, declaration, auto, formats, null, clock)).rejects.toMatchObject({ status: 409 });
+    // The promotion has ended, so today's winner is the Standard composite. That is
+    // not a staleness reason on its own: the quote's own preview expiry and the
+    // continuity generations decide, so this basis check resolves.
+    await expect(requireHistoryAwareScopedPricingDeclaration(tx.tx, declaration, auto, formats, null, now, clock)).resolves.toBeUndefined();
     expect(clock).toHaveBeenCalledOnce();
   });
   it('propagates serialization failure before clock evaluation', async () => {
     const f = fixture(['DIGITAL']), tx = mockTransaction(f.states, [f.v]), clock = vi.fn(() => now);
     const error = Object.assign(new Error('obsolete scope snapshot'), { code: '40001' });
     tx.mock.$queryRaw.mockRejectedValueOnce(error);
-    await expect(requireCurrentScopedPricingDeclaration(tx.tx, f.declaration, f.v, ['DIGITAL'], null, clock)).rejects.toBe(error);
+    await expect(requireHistoryAwareScopedPricingDeclaration(tx.tx, f.declaration, f.v, ['DIGITAL'], null, now, clock)).rejects.toBe(error);
     expect(clock).not.toHaveBeenCalled();
   });
 });
@@ -285,19 +317,28 @@ describe('scoped pricing transaction foundations remain separate from checkout',
     vi.useFakeTimers(); vi.setSystemTime(now);
     const v = version(), f = mockTransaction();
     expect(await activateScopedPricingVersion('synthetic-admin', v.profileId, input(v, ['DIGITAL']), f.client)).toMatchObject({ records: [{ format: 'DIGITAL', generation: 1 }] });
-    const inserts = f.commands.filter(c => c.sql.includes('INSERT INTO'));
-    expect(inserts).toHaveLength(1); expect(inserts[0].sql).toContain('PricingScopeEvent');
+    const inserts = f.commands.filter(c => c.sql.includes('INSERT INTO "PricingScopeEvent"'));
+    expect(inserts).toHaveLength(1);
     expect(inserts[0].values.slice(1, 7)).toEqual(['standard', 'DIGITAL', 1, null, 'standard-v1', 'ACTIVATE']);
     expect(JSON.parse(inserts[0].values[9] as string).formats).toEqual(['DIGITAL']);
     expect(f.commands.some(c => c.sql.includes('MarketplaceControl') || c.sql.includes('UPDATE "PricingProfile"') || c.sql.includes('Order'))).toBe(false);
-    expect(f.commands.at(-1)!.sql).toContain('SET CONSTRAINTS "PricingScopeEvent_selection" IMMEDIATE');
+    const constraints = f.commands.findIndex(c => c.sql.includes('SET CONSTRAINTS "PricingScopeEvent_selection" IMMEDIATE'));
+    expect(constraints).toBeGreaterThan(-1);
+    // The admitted transition then derives continuity, and only for the keys whose
+    // scope this activation actually made live. A digital-only activation can never
+    // establish physical economics, shipping or physical authority.
+    const continuity = f.commands.filter(c => c.sql.includes('INSERT INTO "PricingDependency'));
+    expect(continuity.length).toBeGreaterThan(0);
+    expect(continuity.every(c => f.commands.indexOf(c) > constraints)).toBe(true);
+    expect(continuity.some(c => c.values.includes('DIGITAL'))).toBe(true);
+    expect(continuity.some(c => c.values.includes('PHYSICAL'))).toBe(false);
   });
   it('records coordinated review for both scopes with no partial-format input default', async () => {
     vi.useFakeTimers(); vi.setSystemTime(now);
     const v = version(), f = mockTransaction();
     const result = await activateScopedPricingVersion('synthetic-admin', v.profileId, input(v), f.client);
     expect(result.records.map(r => r.format)).toEqual(['DIGITAL', 'PHYSICAL']);
-    expect(f.commands.filter(c => c.sql.includes('INSERT INTO')).map(c => JSON.parse(c.values[9] as string).formats)).toEqual([['DIGITAL', 'PHYSICAL'], ['DIGITAL', 'PHYSICAL']]);
+    expect(f.commands.filter(c => c.sql.includes('INSERT INTO "PricingScopeEvent"')).map(c => JSON.parse(c.values[9] as string).formats)).toEqual([['DIGITAL', 'PHYSICAL'], ['DIGITAL', 'PHYSICAL']]);
   });
   it.each(['GENERATION', 'ROLE', 'VERSION', 'REVISION', 'CONFIGURATION', 'OWNERSHIP', 'EXPIRY'] as const)('rechecks final %s before any scoped write', async kind => {
     vi.useFakeTimers(); vi.setSystemTime(now);
@@ -341,17 +382,14 @@ describe('scoped pricing transaction foundations remain separate from checkout',
   });
   it('deactivates only the exact selected scope and preserves the other generation', async () => {
     const v = version(), digital = state(v, 'DIGITAL'), physical = state(v, 'PHYSICAL'), f = mockTransaction([digital, physical]);
-    // Real SQL returns only the requested format.
-    f.mock.$queryRaw.mockImplementation(async (parts, ...values) => {
-      const sql = parts.join(''); f.commands.push({ sql, values });
-      if (sql.includes('PricingScopeFence')) return [{ format: 'PHYSICAL', revision: 1 }];
-      if (sql.includes('PricingScopeState')) return [physical];
-      return [{ id: 'synthetic-admin' }];
-    });
     const result = await deactivateScopedPricingVersion(f.tx, 'synthetic-admin', 'standard', { formats: ['PHYSICAL'], expectedGenerations: { PHYSICAL: 1 }, reason: 'Synthetic shutdown' });
     expect(result.records).toMatchObject([{ format: 'PHYSICAL', generation: 2 }]);
-    const insert = f.commands.find(c => c.sql.includes('INSERT INTO'))!;
+    const insert = f.commands.find(c => c.sql.includes('INSERT INTO "PricingScopeEvent"'))!;
     expect(insert.values.slice(1, 7)).toEqual(['standard', 'PHYSICAL', 2, physical.eventId, v.id, 'DEACTIVATE']);
     expect(insert.values[9]).toBeNull(); expect(digital.generation).toBe(1);
+    // An explicit withdrawal advances only the authority whose scope it removed.
+    const continuity = f.commands.filter(c => c.sql.includes('INSERT INTO "PricingDependency'));
+    expect(continuity.some(c => c.values.includes('PHYSICAL'))).toBe(false);
+    expect(continuity.some(c => c.values.includes('DIGITAL'))).toBe(true);
   });
 });

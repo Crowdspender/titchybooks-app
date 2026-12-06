@@ -8,6 +8,7 @@ import { marketplaceSettlementItem } from '@/lib/marketplace/settlement';
 import { recordAdminReconciliation } from '@/lib/orders/payment-reconciliation';
 import type { CanonicalPaymentProof } from '@/lib/orders/payment-state';
 import { syntheticMarketplaceOrder } from '../fixtures/marketplace-orders';
+import { CommerceNotificationUnavailable, COMMERCE_NOTIFICATION_MIGRATION } from '@/lib/marketplace/notifications';
 
 const mocks = vi.hoisted(() => ({ db: {}, read: vi.fn(), writes: vi.fn(() => { throw new Error('Unexpected provider write'); }) }));
 vi.mock('@/lib/prisma', () => ({ prisma: mocks.db }));
@@ -237,6 +238,29 @@ it('recovers a signed historical payment while fresh mixed checkout is unavailab
   expect(mocks.read).toHaveBeenLastCalledWith(expect.objectContaining({ id: proof.attemptId, sessionId: proof.sessionId }),
     { accountId: proof.accountId, livemode: false });
   expect(mocks.writes).not.toHaveBeenCalled();
+});
+
+it('keeps an outbox-schema failure retryable and emits a bounded actionable webhook diagnostic', async () => {
+  const { request, events, eventId } = recoveryFixture();
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    mocks.read.mockRejectedValueOnce(new CommerceNotificationUnavailable('private@example.invalid sk_live_sensitive_value'));
+    const response = await receiveStripeWebhook(request());
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: 'Processing failed' });
+    expect(events.get(eventId)).toMatchObject({ status: 'FAILED' });
+    const records = log.mock.calls.map(call => JSON.parse(String(call[0])));
+    expect(records).toContainEqual(expect.objectContaining({
+      event: 'stripe-webhook-outbox-unavailable', responder: 'platform-oncall',
+      correlationId: response.headers.get('x-correlation-id'),
+      recovery: expect.stringContaining(COMMERCE_NOTIFICATION_MIGRATION),
+      context: expect.objectContaining({ migration: COMMERCE_NOTIFICATION_MIGRATION, outcome: 'financial-transaction-refused' }),
+    }));
+    expect(JSON.stringify(records)).not.toMatch(/private@example|sk_live_sensitive/);
+    expect((await receiveStripeWebhook(request())).status).toBe(200);
+    expect(events.get(eventId)).toMatchObject({ status: 'PROCESSED' });
+    expect(mocks.writes).not.toHaveBeenCalled();
+  } finally { log.mockRestore(); }
 });
 
 it('rejects a modified webhook before recording a delivery or reading canonical payment evidence', async () => {

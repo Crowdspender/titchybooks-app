@@ -24,6 +24,7 @@ import type { MarketplaceCalculation } from '@/lib/marketplace/pricing/engine';
 import * as readiness from '@/lib/marketplace/readiness';
 import * as admission from '@/lib/marketplace/readiness-admission';
 import { acceptMarketplaceQuote } from '@/lib/marketplace/accepted-order';
+import { consumeEmailVerificationToken, issueEmailVerificationToken } from '@/lib/auth/email-verification';
 import { PERSONAL_USE_LICENSE } from '@/lib/marketplace/license';
 import { adminOrderView, customerOrderView, withFulfillmentReview } from '@/lib/marketplace/order-readers';
 import { applyOrderLifecycle } from '@/lib/orders/lifecycle';
@@ -104,6 +105,16 @@ async function setup(tx: Prisma.TransactionClient, config = syntheticMarketplace
   const author = await tx.user.create({ data: { email: `quote-author-${key}@example.invalid`, passwordHash: 'synthetic', name: 'Zoë' } });
   const buyer = await tx.user.create({ data: { email: `quote-buyer-${key}@example.invalid`, passwordHash: 'synthetic' } });
   const admin = await tx.user.create({ data: { email: `quote-admin-${key}@example.invalid`, passwordHash: 'synthetic', role: 'ADMIN' } });
+  // Acceptance and every marketplace payment admission require the buyer to hold
+  // a currently verified address. Confirm it through the production path — issue
+  // and consume a token for the revision the account holds now — instead of
+  // writing the columns, so this fixture can never drift from the gate it has to
+  // satisfy. The author is confirmed too because a self-purchase fixture buys as
+  // the author.
+  for (const account of [author, buyer]) {
+    const issued = await issueEmailVerificationToken(tx, { userId: account.id });
+    await consumeEmailVerificationToken(tx, { token: issued.token });
+  }
   const source = await tx.submission.create({ data: { userId: author.id, mode: 'EDITOR', status: 'APPROVED', title: 'The quoted moon', pdfS3Key: `private/${key}.pdf`,
     ...(reading ? { readingPdfS3Key: `private/${key}-reading.pdf` } : {}),
     pages: { create: createEmptySubmissionPageSeeds().map(({ pageLabel, order, sceneJson }) => ({ pageLabel, order, sceneJson })) } } });
@@ -154,6 +165,16 @@ function transactionClient(tx: Prisma.TransactionClient) {
 async function stageOrdersOnlyInsideRollback(tx: Prisma.TransactionClient) {
   // Only inside rehearsal's mandatory rollback: never persist a disabled barrier.
   await tx.$executeRawUnsafe('ALTER TABLE "Order" DROP CONSTRAINT "Order_marketplace_not_yet_enabled"');
+}
+/** Synthetic released control row, only inside isolated rollback rehearsals. Every
+ * build capability is deliberately false, so `updateMarketplaceControls` can never
+ * grant checkout authority; record the released state directly and let the governed
+ * update path revoke it. */
+async function releasedControl(tx: Prisma.TransactionClient, adminId: string) {
+  const now = new Date();
+  await tx.$executeRaw`INSERT INTO "MarketplaceControl" ("id", "revision", "catalogEnabled", "listingsEnabled", "checkoutEnabled",
+    "productionEnabled", "releaseApprovedAt", "releaseApprovedById", "releaseReference", "updatedAt")
+    VALUES ('marketplace', 1, true, true, true, true, ${now}, ${adminId}, 'Synthetic rehearsal release', ${now})`;
 }
 
 async function settledPurchase(tx: Prisma.TransactionClient, reading = true, masters?: { print: Buffer; reading: Buffer }) {
@@ -2009,6 +2030,43 @@ it('persists buyer-bound GBP mixed quotes and exposes only whitelisted itemized 
   await expect(readCheckoutQuote(tx, f.buyer.id, 'unknown-quote')).rejects.toMatchObject({ status: 404 });
   expect((await validateCheckoutQuoteForAcceptance(tx, f.buyer.id, quote.id)).quote.id).toBe(quote.id);
 }));
+it('refuses acceptance, payment admission and the order header for a buyer whose address is not currently verified', async () => rehearsal(async tx => {
+  const f = await setup(tx); enableForTest();
+  const quote = await createCheckoutQuote(tx, f.buyer.id, f.input);
+  // Browsing and nonbinding quotes stay open to an unverified account.
+  expect(await readCheckoutQuote(tx, f.buyer.id, quote.id)).toEqual(quote);
+
+  // An address change clears the confirmation the fixture established, which is
+  // exactly the existing unverified buyer the gate exists for. No migration,
+  // login or backfill restores it.
+  await tx.$executeRaw`UPDATE "User" SET "email" = ${`quote-buyer-unverified-${randomUUID()}@example.invalid`} WHERE "id" = ${f.buyer.id}`;
+  expect(await tx.$queryRaw<Array<{ verified: boolean }>>`
+    SELECT ("emailVerifiedAt" IS NOT NULL AND "emailVerifiedRevision" = "emailRevision") AS "verified"
+      FROM "User" WHERE "id" = ${f.buyer.id}
+  `).toEqual([{ verified: false }]);
+
+  await expect(validateCheckoutQuoteForAcceptance(tx, f.buyer.id, quote.id))
+    .rejects.toMatchObject({ code: 'BUYER_EMAIL_UNVERIFIED', status: 403 });
+  await expect(acceptMarketplaceQuote(f.buyer.id, acceptance(quote.id), transactionClient(tx)))
+    .rejects.toMatchObject({ code: 'BUYER_EMAIL_UNVERIFIED' });
+  expect(await tx.order.count({ where: { userId: f.buyer.id } })).toBe(0);
+
+  // The database refuses the header on its own, so a writer that skipped the
+  // application gate still cannot create a sale for an unverified buyer. The
+  // quote above already declared this transaction's commerce protocol and
+  // recorded its dependency evidence, so the header guard reaches the buyer
+  // check rather than stopping at an earlier refusal.
+  await rejected(tx, () => tx.$executeRaw`
+    INSERT INTO "Order" ("id", "userId", "origin", "checkoutQuoteId")
+    VALUES (${randomUUID()}, ${f.buyer.id}, 'MARKETPLACE'::"OrderOrigin", ${quote.id})
+  `, 'Marketplace acceptance requires a currently verified buyer email');
+
+  // Confirming the address again reopens the same quote: the refusal withheld a
+  // sale, it did not consume the buyer's preview.
+  const issued = await issueEmailVerificationToken(tx, { userId: f.buyer.id });
+  await consumeEmailVerificationToken(tx, { token: issued.token });
+  expect((await validateCheckoutQuoteForAcceptance(tx, f.buyer.id, quote.id)).quote.id).toBe(quote.id);
+}));
 it('quotes successfully while the producer clock leads PostgreSQL', async () => rehearsal(async tx => {
   const f = await setup(tx); enableForTest();
   // `evaluatedAt` is stamped from the producer clock and compared against the
@@ -2058,8 +2116,11 @@ it('retains declaration provenance on a sealed order and on historical reads aft
   expect(await acceptMarketplaceQuote(f.buyer.id, request, client)).toMatchObject({ order: { id: order.id }, created: false });
   await expect(acceptMarketplaceQuote(f.buyer.id, acceptance(pending.id), client)).rejects.toMatchObject({ status: 409 });
   expect(await tx.order.count({ where: { checkoutQuoteId: pending.id } })).toBe(0);
+  // The scope withdrawal removes the current applicable selection for PHYSICAL,
+  // so the history-aware basis guard refuses before it compares the recorded
+  // generation. The withdrawn scope still cannot create a new order.
   await rejected(tx, () => tx.$executeRaw`INSERT INTO "Order" ("id", "userId", "origin", "checkoutQuoteId")
-    VALUES (${randomUUID()}, ${f.buyer.id}, 'MARKETPLACE', ${pending.id})`, 'Scoped pricing declaration generation changed');
+    VALUES (${randomUUID()}, ${f.buyer.id}, 'MARKETPLACE', ${pending.id})`, 'Scoped pricing selection is inconsistent for acceptance');
 }));
 it('rejects missing, legacy, or invalid declaration writes without weakening quote seals', async () => rehearsal(async tx => {
   const f = await declaredQuoteFixture(tx);
@@ -2115,6 +2176,7 @@ it('shortens a coded preview to promotion expiry and checks expiry after locking
 
 it.each(['withdraw', 'suspend', 'category', 'metadata', 'pricing', 'control', 'expiry'] as const)('rejects unconsumed %s changes with safe fresh-review recovery and no economic writes', async change => rehearsal(async tx => {
   const f = await setup(tx); enableForTest(); await stageOrdersOnlyInsideRollback(tx);
+  if (change === 'control') await releasedControl(tx, f.admin.id);
   const quote = await createCheckoutQuote(tx, f.buyer.id, f.input);
   const request = acceptance(quote.id);
   const saved = await tx.checkoutQuote.findUniqueOrThrow({ where: { id: quote.id } });
@@ -2131,7 +2193,7 @@ it.each(['withdraw', 'suspend', 'category', 'metadata', 'pricing', 'control', 'e
       destinations: [{ billingCountry: 'GB', shippingCountry: 'GB', postcode: 'SW1A 1AA' }], reason: 'Synthetic new price',
       acknowledgeWarnings: true, acknowledgeManualQuotes: true, hardLimitOverrideReason: null }, f.selected.client);
   }
-  if (change === 'control') await updateMarketplaceControls(tx, f.admin.id, { expectedRevision: 0, catalogEnabled: false, listingsEnabled: false,
+  if (change === 'control') await updateMarketplaceControls(tx, f.admin.id, { expectedRevision: 1, catalogEnabled: false, listingsEnabled: false,
     checkoutEnabled: false, productionEnabled: false, reason: 'Synthetic shutdown configuration' }, { commercialConfigurationApproved: false, storageRetentionVerified: false });
   if (change === 'expiry') { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date(Date.parse(quote.expiresAt))); }
   for (let retry = 0; retry < 2; retry++) {
@@ -2153,6 +2215,40 @@ it.each(['withdraw', 'suspend', 'category', 'metadata', 'pricing', 'control', 'e
     expect(await tx.order.count({ where: { userId: f.buyer.id } })).toBe(1);
     expect(await tx.paymentAttempt.count({ where: { orderId: accepted.order.id } })).toBe(0);
   }
+}));
+
+it('keeps an unchanged digital quote acceptable across a production-only control change and a shipping-only repricing', async () => rehearsal(async tx => {
+  const f = await setup(tx); enableForTest();
+  await releasedControl(tx, f.admin.id);
+  const digitalInput = { ...f.input, basket: { version: 1, lines: [f.digital] }, shippingAddress: null };
+  const quote = await createCheckoutQuote(tx, f.buyer.id, digitalInput);
+  expect((await tx.checkoutQuote.findUniqueOrThrow({ where: { id: quote.id } })).snapshot)
+    .toMatchObject({ controlDependencies: { checkoutEnabled: true, productionEnabled: null } });
+  // Production authority never gates a digital-only basket.
+  await updateMarketplaceControls(tx, f.admin.id, { expectedRevision: 1, catalogEnabled: true, listingsEnabled: true,
+    checkoutEnabled: true, productionEnabled: false, reason: 'Synthetic production-only withdrawal' },
+    { commercialConfigurationApproved: false, storageRetentionVerified: false });
+  // Shipping alone is not a digital economic dependency.
+  const draft = structuredClone(f.selected.draft); draft.configuration.shipping.packagingCostPence = 25;
+  await savePricingDraft(tx, f.admin.id, { profileId: f.selected.profile.id, expectedRevision: 2, name: f.selected.profile.name, draft, reason: 'Synthetic shipping-only repricing' });
+  const { version } = await publishPricingVersion(tx, f.admin.id, f.selected.profile.id, { expectedRevision: 3, approved: true, evidenceReference: 'Synthetic shipping-only change' });
+  await activateScopedPricingVersion(f.admin.id, f.selected.profile.id, { expectedRevision: 4, versionId: version.id, formats: ['PHYSICAL'],
+    expectedGenerations: { PHYSICAL: 1 }, destinations: [{ billingCountry: 'GB', shippingCountry: 'GB', postcode: 'SW1A 1AA' }],
+    reason: 'Synthetic shipping-only activation', acknowledgeWarnings: true, acknowledgeManualQuotes: true, hardLimitOverrideReason: null }, f.selected.client);
+  expect((await validateCheckoutQuoteForAcceptance(tx, f.buyer.id, quote.id)).quote.id).toBe(quote.id);
+  expect(await readCheckoutQuote(tx, f.buyer.id, quote.id)).toEqual(quote);
+}));
+
+it('invalidates a mixed basket when the production authority it depends on is withdrawn', async () => rehearsal(async tx => {
+  const f = await setup(tx); enableForTest();
+  await releasedControl(tx, f.admin.id);
+  const quote = await createCheckoutQuote(tx, f.buyer.id, f.input);
+  expect((await tx.checkoutQuote.findUniqueOrThrow({ where: { id: quote.id } })).snapshot)
+    .toMatchObject({ controlDependencies: { checkoutEnabled: true, productionEnabled: true } });
+  await updateMarketplaceControls(tx, f.admin.id, { expectedRevision: 1, catalogEnabled: true, listingsEnabled: true,
+    checkoutEnabled: true, productionEnabled: false, reason: 'Synthetic production-only withdrawal' },
+    { commercialConfigurationApproved: false, storageRetentionVerified: false });
+  await expect(validateCheckoutQuoteForAcceptance(tx, f.buyer.id, quote.id)).rejects.toMatchObject({ code: 'QUOTE_REVIEW_REQUIRED' });
 }));
 
 it('keeps actual quote hard limits even after an administrator overrides activation scenarios', async () => rehearsal(async tx => {

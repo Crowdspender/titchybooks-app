@@ -1,8 +1,53 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { format } from 'node:util';
 const send = vi.hoisted(() => vi.fn());
+const account = vi.hoisted(() => ({ findUnique: vi.fn(), update: vi.fn() }));
+vi.mock('@/lib/prisma', () => ({ prisma: { user: account } }));
+vi.mock('@/lib/rate-limit', () => ({ consumeRateLimit: async () => ({ allowed: true }), clientIp: () => 'synthetic' }));
 vi.mock('resend', () => ({ Resend: class { emails = { send }; } }));
-afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); send.mockReset(); vi.resetModules(); });
+afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); send.mockReset(); account.findUnique.mockReset(); account.update.mockReset(); vi.resetModules(); });
+it.each(['', ' ', 'http://remote.invalid', 'not-a-url'])('refuses welcome links without a safe origin: %s', async origin => {
+  vi.stubEnv('RESEND_API_KEY', 'test-only');
+  vi.stubEnv('NEXTAUTH_URL', origin);
+  const { sendWelcomeEmail } = await import('@/lib/email');
+  expect(await sendWelcomeEmail({ to: 'test@example.invalid', name: 'Test' })).toBe(false);
+  expect(send).not.toHaveBeenCalled();
+});
+
+it.each(['', ' ', 'http://remote.invalid', 'not-a-url'])('refuses reset token creation and email for origin %s without enumerating users', async origin => {
+  vi.stubEnv('RESEND_API_KEY', 'test-only');
+  vi.stubEnv('NEXTAUTH_URL', origin);
+  const { POST } = await import('@/app/api/auth/forgot-password/route');
+  for (const email of ['known@example.invalid', 'unknown@example.invalid']) {
+    const response = await POST(new Request('http://localhost/api/auth/forgot-password', { method: 'POST',
+      body: JSON.stringify({ email }) }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ success: true });
+  }
+  expect(account.findUnique).not.toHaveBeenCalled();
+  expect(account.update).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+});
+
+it('sends reset and welcome links only to the explicitly configured origin', async () => {
+  vi.stubEnv('RESEND_API_KEY', 'test-only');
+  vi.stubEnv('NEXTAUTH_URL', 'https://preview.example.invalid/path');
+  vi.stubEnv('VERCEL_ENV', 'preview');
+  vi.stubEnv('VERCEL_URL', 'preview.example.invalid');
+  account.findUnique.mockResolvedValue({ id: 'fixture-user' });
+  account.update.mockResolvedValue({});
+  send.mockResolvedValue({ data: { id: 'fixture' }, error: null });
+  const { POST } = await import('@/app/api/auth/forgot-password/route');
+  const response = await POST(new Request('http://localhost/api/auth/forgot-password', { method: 'POST',
+    body: JSON.stringify({ email: 'known@example.invalid' }) }));
+  expect(response.status).toBe(200);
+  expect(account.update).toHaveBeenCalledOnce();
+  expect(send.mock.calls[0][0].html).toMatch(/https:\/\/preview\.example\.invalid\/reset-password\?token=[a-f0-9]{64}/);
+  const { sendWelcomeEmail } = await import('@/lib/email');
+  expect(await sendWelcomeEmail({ to: 'test@example.invalid', name: 'Test' })).toBe(true);
+  expect(send.mock.calls[1][0].html).toContain('https://preview.example.invalid/login');
+});
+
 it('returns false for provider-reported errors without sending live email', async () => {
   vi.stubEnv('RESEND_API_KEY', 'test-only');
   send.mockResolvedValue({ data: null, error: { message: 'Rejected' } });

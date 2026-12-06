@@ -12,6 +12,16 @@ export class RehearsalRefused extends Error {
 }
 export function refuse(code: string): never { throw new RehearsalRefused(code); }
 export const sha256 = (bytes: string | Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+/** Every custody check spawns a real powershell.exe and this journal path performs
+ * fourteen of them. Idle, that costs about 0.4s per spawn (6.1s for the whole
+ * journey), but under the unit lane's own parallel load - 121 files across workers -
+ * a single spawn was observed exceeding the previous 5000ms cap and refusing a
+ * custody file that was in fact correctly protected, with the failing call moving
+ * between spawns from run to run. This cap absorbs spawn latency only: a genuinely
+ * hung PowerShell still exits non-zero or trips the timeout and still refuses with
+ * PRIVATE_ACL_REQUIRED / JOURNAL_RENAME_UNCONFIRMED, so the fail-closed property is
+ * unchanged and no ACL assertion is relaxed. */
+export const POWERSHELL_TIMEOUT_MS = 20_000;
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const identity = z.string().regex(/^[A-Za-z0-9_-]{1,160}$/);
 const milliseconds = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -101,7 +111,7 @@ export function assertOwnerOnlyAcl(path: string) {
   if (process.platform !== 'win32') refuse('WINDOWS_CUSTODY_NOT_VERIFIED');
   const quoted = path.replaceAll("'", "''");
   const script = `$ErrorActionPreference='Stop';$p='${quoted}';$s=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value;$a=Get-Acl -LiteralPath $p;if(!$a.AreAccessRulesProtected){exit 2};$o=$a.GetOwner([System.Security.Principal.SecurityIdentifier]).Value;if($o -ne $s){exit 3};foreach($r in $a.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])){if($r.IsInherited -or $r.AccessControlType -ne 'Allow' -or $r.IdentityReference.Value -notin @($s,'S-1-5-18','S-1-5-32-544')){exit 4}};exit 0`;
-  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { shell: false, windowsHide: true, timeout: 5_000, stdio: 'ignore' });
+  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { shell: false, windowsHide: true, timeout: POWERSHELL_TIMEOUT_MS, stdio: 'ignore' });
   if (result.status !== 0 || result.error) refuse('PRIVATE_ACL_REQUIRED');
 }
 /** Protect a newly created, still-empty custody file before writing any data. */
@@ -109,7 +119,7 @@ export function protectOwnerOnlyAcl(path: string) {
   if (process.platform !== 'win32') refuse('WINDOWS_CUSTODY_NOT_VERIFIED');
   const quoted = path.replaceAll("'", "''");
   const script = `$ErrorActionPreference='Stop';$p='${quoted}';$s=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value;$a=Get-Acl -LiteralPath $p;$a.SetAccessRuleProtection($true,$false);$a.SetOwner([System.Security.Principal.SecurityIdentifier]::new($s));foreach($r in @($a.Access)){$a.RemoveAccessRule($r)};foreach($id in @($s,'S-1-5-18','S-1-5-32-544')){$a.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new([System.Security.Principal.SecurityIdentifier]::new($id),'FullControl','Allow'))};Set-Acl -LiteralPath $p -AclObject $a`;
-  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { shell: false, windowsHide: true, timeout: 5_000, stdio: 'ignore' });
+  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { shell: false, windowsHide: true, timeout: POWERSHELL_TIMEOUT_MS, stdio: 'ignore' });
   if (result.status !== 0 || result.error) refuse('PRIVATE_ACL_REQUIRED');
 }
 /** MoveFileEx(WRITE_THROUGH) is the supported Windows equivalent of syncing the
@@ -125,7 +135,7 @@ public static class JournalMove {
 }
 '@;if(![JournalMove]::MoveFileEx($env:JOURNAL_SOURCE,$env:JOURNAL_DESTINATION,0x1 -bor 0x8)){throw [System.ComponentModel.Win32Exception]::new([Runtime.InteropServices.Marshal]::GetLastWin32Error())}`;
   const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-    shell: false, windowsHide: true, timeout: 5_000, stdio: 'ignore',
+    shell: false, windowsHide: true, timeout: POWERSHELL_TIMEOUT_MS, stdio: 'ignore',
     env: { ...process.env, JOURNAL_SOURCE: source, JOURNAL_DESTINATION: destination },
   });
   if (result.status !== 0 || result.error) refuse('JOURNAL_RENAME_UNCONFIRMED');

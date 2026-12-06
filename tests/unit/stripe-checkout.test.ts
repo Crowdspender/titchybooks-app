@@ -55,12 +55,23 @@ it.each([{ orderId: '', attemptId: 'attempt' }, { orderId: 'order', attemptId: '
   expect(() => buildMarketplaceCheckoutRequest({ ...identity, amountMinor: 199, idempotencyKey: 'frozen-key' })).toThrow();
   expect(sdk.create).not.toHaveBeenCalled();
 });
-it('reuses the exact stored marketplace request even when application URL or caller labels change', async () => {
+it.each(['', ' ', 'not-a-url', 'http://remote.invalid', 'https://user:secret@example.invalid'])
+('refuses new Checkout requests for unsafe canonical origin %s before provider I/O', async origin => {
+  vi.stubEnv('NEXTAUTH_URL', origin);
+  const { createCheckoutSession, buildMarketplaceCheckoutRequest } = await import('@/lib/stripe');
+  const input = { orderId: 'original-order', submissionTitle: 'Synthetic', currency: 'GBP' as const,
+    amountMinor: 199, idempotencyKey: 'frozen-key' };
+  await expect(createCheckoutSession(input)).rejects.toThrow('Application origin');
+  expect(() => buildMarketplaceCheckoutRequest({ ...input, attemptId: 'attempt' })).toThrow('Application origin');
+  expect(sdk.create).not.toHaveBeenCalled();
+});
+
+it.each(['http://localhost:9999', ''])('reuses the exact stored marketplace request when origin becomes %s', async origin => {
   const { buildMarketplaceCheckoutRequest, createCheckoutSession } = await import('@/lib/stripe');
   const request = buildMarketplaceCheckoutRequest({ orderId: 'marketplace-order', attemptId: 'marketplace-attempt',
     amountMinor: 1039, idempotencyKey: 'frozen-key', customerEmail: 'original@example.invalid' });
   const frozen = JSON.parse(JSON.stringify(request));
-  vi.stubEnv('NEXTAUTH_URL', 'http://localhost:9999');
+  vi.stubEnv('NEXTAUTH_URL', origin);
   await createCheckoutSession({ orderId: 'marketplace-order', submissionTitle: 'A newer unrelated title',
     amountMinor: 1039, currency: 'GBP', idempotencyKey: 'frozen-key', customerEmail: 'changed@example.invalid', providerRequest: frozen });
   expect(sdk.create).toHaveBeenCalledWith(frozen, { idempotencyKey: 'frozen-key' });

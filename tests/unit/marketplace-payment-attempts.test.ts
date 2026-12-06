@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Order, PaymentAttempt, Prisma } from '@prisma/client';
 import { syntheticMarketplaceOrder } from '../fixtures/marketplace-orders';
 import { buildMarketplaceCheckoutRequest, CheckoutSessionUnavailable } from '@/lib/stripe';
@@ -26,6 +26,7 @@ let order: Order;
 let attempts: PaymentAttempt[];
 let suspended: boolean;
 let enabled: boolean;
+let buyerVerified: boolean;
 let formatReady: Record<'DIGITAL' | 'PHYSICAL', boolean>;
 const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.JsonValue;
 function terminal(attempt: PaymentAttempt, status: 'EXPIRED' | 'FAILED' = 'EXPIRED') {
@@ -38,8 +39,16 @@ function terminal(attempt: PaymentAttempt, status: 'EXPIRED' | 'FAILED' = 'EXPIR
 beforeEach(() => {
   vi.resetAllMocks(); attempts = []; suspended = false; enabled = true; mocks.depth = 0;
   formatReady = { DIGITAL: true, PHYSICAL: true };
+  buyerVerified = true;
   mocks.dispatches = []; mocks.results = [];
-  mocks.tx.$queryRaw.mockResolvedValue([{ digest: 'a'.repeat(64) }]);
+  mocks.tx.$queryRaw.mockImplementation(async (query: TemplateStringsArray | Prisma.Sql) => {
+    const sql = ('strings' in query ? query.strings : query).join('');
+    // Verified-buyer admission reads the account's current-address proof; the
+    // buyer row lock and the frozen request address read the same account.
+    if (sql.includes('emailVerifiedAt')) return [{ verified: buyerVerified }];
+    if (sql.includes('FROM "User"')) return [{ id: 'buyer', email: 'buyer@example.invalid' }];
+    return [{ digest: 'a'.repeat(64) }];
+  });
   mocks.tx.checkoutCancellationRequest.findUnique.mockResolvedValue(null);
   mocks.tx.paymentAttemptDispatch.create.mockImplementation(async ({ data }) => {
     const marker = { id: `dispatch-${mocks.dispatches.length}`, ...data }; mocks.dispatches.push(marker); return marker;
@@ -318,4 +327,66 @@ it('validates persisted terms without rebuilding from today\'s environment', () 
     idempotencyKey: 'frozen', providerRequest: json(buildMarketplaceCheckoutRequest({ orderId: order.id, attemptId: id,
       amountMinor: order.expectedMinorAmount!, idempotencyKey: 'frozen' })) } as PaymentAttempt;
   vi.stubEnv('NEXTAUTH_URL', 'http://localhost:9999'); expect(validMarketplaceAttemptTerms(order, attempt)).toBe(true);
+});
+
+describe('verified buyer admission', () => {
+  it('refuses preparation for an unverified buyer without freezing any provider request', async () => {
+    buyerVerified = false;
+    await expect(preparePaymentAttempt(order.id, 'Ignored', 'caller-supplied@example.invalid'))
+      .rejects.toMatchObject({ code: 'BUYER_EMAIL_UNVERIFIED', status: 403 });
+    expect(mocks.tx.paymentAttempt.create).not.toHaveBeenCalled();
+    expect(mocks.tx.order.update).not.toHaveBeenCalled();
+    expect(mocks.account).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+  it('builds the frozen provider request from the verified address, never a caller-supplied one', async () => {
+    const attempt = await preparePaymentAttempt(order.id, 'Ignored', 'attacker-substituted@example.invalid');
+    expect(JSON.stringify(attempt.providerRequest)).toContain('buyer@example.invalid');
+    expect(JSON.stringify(attempt.providerRequest)).not.toContain('attacker-substituted@example.invalid');
+  });
+  it('refuses issuance for an unverified buyer and leaves the attempt retryable', async () => {
+    const attempt = await preparePaymentAttempt(order.id, 'Ignored');
+    buyerVerified = false;
+    await expect(issuePaymentAttempt(attempt.id)).rejects.toMatchObject({ code: 'BUYER_EMAIL_UNVERIFIED' });
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.dispatches).toHaveLength(0);
+    expect(attempt.status).toBe('PREPARED');
+    expect(attempt.requestStartedAt).toBeNull();
+    expect(order.paymentHold).toBe(false);
+  });
+  it('withholds a payable URL when the address changes mid-flight but retains the session and dispatch', async () => {
+    const attempt = await preparePaymentAttempt(order.id, 'Ignored');
+    mocks.create.mockImplementationOnce(async () => {
+      // The buyer loses verification while the provider request is in flight.
+      buyerVerified = false;
+      return { sessionId: 'cs_mid_flight', url: 'https://checkout.stripe.com/synthetic' };
+    });
+    await expect(issuePaymentAttempt(attempt.id)).rejects.toMatchObject({ code: 'BUYER_EMAIL_UNVERIFIED' });
+    // Recording a provider result and publishing a payable URL are separate:
+    // the observed session, the dispatch record and the attempt's canonical
+    // session id are all retained, and only the order pointer is withheld.
+    expect(attempt.sessionId).toBe('cs_mid_flight');
+    expect(attempt.status).toBe('OPEN');
+    expect(order.stripeSessionId).toBeNull();
+    expect(order.paymentHold).toBe(false);
+    expect(order.paymentState).not.toBe('REVIEW');
+    expect(mocks.results).toEqual([{ dispatchId: 'dispatch-0', outcome: 'OBSERVED', sessionId: 'cs_mid_flight' }]);
+  });
+  it('resumes the same retained session after verification instead of minting a successor', async () => {
+    const attempt = await preparePaymentAttempt(order.id, 'Ignored');
+    mocks.create.mockImplementationOnce(async () => {
+      buyerVerified = false;
+      return { sessionId: 'cs_mid_flight', url: 'https://checkout.stripe.com/synthetic' };
+    });
+    await expect(issuePaymentAttempt(attempt.id)).rejects.toMatchObject({ code: 'BUYER_EMAIL_UNVERIFIED' });
+    expect(mocks.create).toHaveBeenCalledOnce();
+
+    buyerVerified = true;
+    order = { ...order, stripeSessionId: 'cs_mid_flight' };
+    expect(await issuePaymentAttempt(attempt.id)).toMatchObject({ sessionId: 'cs_mid_flight', attemptId: attempt.id });
+    // No second provider session was created and no successor attempt exists.
+    expect(mocks.create).toHaveBeenCalledOnce();
+    expect(attempts).toHaveLength(1);
+    expect(mocks.retrieve).toHaveBeenCalled();
+  });
 });

@@ -3,6 +3,7 @@ import type { MarketplaceListing, PricingProfileVersion, Prisma } from '@prisma/
 import { listingMetadata, listingMetadataSchema } from '@/lib/marketplace/listings';
 import { PERSONAL_USE_LICENSE } from '@/lib/marketplace/license';
 import { pricingActivationEvidence } from '@/lib/marketplace/pricing/profiles';
+import { projectContinuity } from '@/lib/marketplace/pricing/continuity';
 import type { PricingSalesFormat, ScopedPricingDeclaration, ScopedPricingState } from '@/lib/marketplace/pricing/scopes';
 import * as admission from '@/lib/marketplace/readiness-admission';
 import { digest } from '@/lib/pricing/offer';
@@ -100,6 +101,10 @@ it.each([
 });
 
 describe('checkout quote service requires the scoped pricing basis for fresh sales', () => {
+  // Verified-email admission is a new-sale gate. Acceptance reads the account's
+  // current-address proof; every other operation must be unaffected by it.
+  let buyerVerified = true;
+  beforeEach(() => { buyerVerified = true; });
   async function fixture() {
     const service = await vi.importActual<typeof import('@/lib/marketplace/checkout-quotes')>('@/lib/marketplace/checkout-quotes');
     const gate = vi.spyOn(admission, 'requireMarketplaceSalesAdmission').mockResolvedValue();
@@ -125,38 +130,74 @@ describe('checkout quote service requires the scoped pricing basis for fresh sal
     const current: ScopedPricingState[] = formats.map(format => ({ profileId: version.profileId, versionId: version.id,
       eventId: `synthetic-${format}`, format, generation: 1, action: 'ACTIVATE', activationEvidence: evidence }));
     const facts = { current, events: current.map(row => ({ ...row, createdAt })), fences: formats, versions: [version] };
+    // Continuity authority is projected from every currently active scoped version,
+    // exactly as a governed activation establishes it. Nothing is ever backfilled,
+    // so a pair nobody has activated simply has no row and fails closed.
+    const activeScoped = () => facts.current.filter(row => row.action === 'ACTIVATE')
+      .map(row => ({ profileId: row.profileId, format: row.format, version: facts.versions.find(candidate => candidate.id === row.versionId)! }));
+    const dependencyStates = () => {
+      const projection = projectContinuity(activeScoped());
+      return [...projection.digests.entries()].map(([id, contentDigest]) => {
+        const [dependencyKey, scope] = id.split('/');
+        return { dependencyKey, scope, generation: 0, eventId: `synthetic-${id}`, active: projection.active.get(id) === true, contentDigest };
+      });
+    };
+    type RecordedDependency = { quoteId: string; dependencyKey: string; scope: string; generation: number; contentDigest: string };
+    const recorded: RecordedDependency[] = [];
+    let issuedQuotes = 0;
     type CheckoutQuoteData = Prisma.CheckoutQuoteUncheckedCreateInput & { evaluatedAt: Date };
     const tx = {
       $executeRaw: vi.fn().mockResolvedValue(1), $queryRaw: vi.fn(async (query: TemplateStringsArray | Prisma.Sql, selected?: readonly string[]) => {
         const sql = ('strings' in query ? query.strings : query).join('');
+        // The coordinated-write handshake reads the installed schema protocol.
+        if (sql.includes('SchemaProtocol')) return [{ version: 2 }];
         if (sql.includes('FROM "PricingScopeEvent"')) return facts.events.filter(row => selected?.includes(row.eventId));
+        // Continuity reads every live activation, independent of the basket.
+        if (sql.includes(`e."action" = 'ACTIVATE'`)) {
+          return facts.current.filter(row => row.action === 'ACTIVATE')
+            .map(row => ({ profileId: row.profileId, format: row.format, versionId: row.versionId }));
+        }
+        if (sql.includes('PricingDependencyState')) return dependencyStates();
         if (sql.includes('PricingScopeState')) return facts.current.filter(row => selected?.includes(row.format));
         if (sql.includes('PricingScopeFence')) return facts.fences.filter(format => selected?.includes(format)).map(format => ({ format, revision: 1 }));
+        // Verified-buyer admission reads the account's current-address proof.
+        if (sql.includes('emailVerifiedAt')) return [{ verified: buyerVerified }];
         return [{ id: 'buyer' }];
       }),
       marketplaceControl: { findUnique: vi.fn().mockResolvedValue({ revision: 9 }) },
       marketplaceListing: { findMany: vi.fn().mockResolvedValue([product]) },
       pricingProfile: { findMany: vi.fn().mockResolvedValue([{ activeVersion: version }]) },
-      pricingProfileVersion: { findMany: vi.fn(async () => facts.versions) },
-      checkoutQuote: { create: vi.fn(async ({ data }: { data: CheckoutQuoteData }) => ({ ...data, id: 'opaque-quote', profileVersion: version })),
+      pricingProfileVersion: { findMany: vi.fn(async ({ where }: { where?: { id?: { in?: string[] } } } = {}) =>
+        where?.id?.in ? facts.versions.filter(candidate => where.id!.in!.includes(candidate.id)) : facts.versions) },
+      // Historical reconstruction reads the retained immutable event chain at the
+      // quote's own timepoint, newest generation first per (profileId, format).
+      pricingScopeEvent: { findMany: vi.fn(async ({ where }: { where: { format: { in: string[] }; createdAt: { lte: Date } } }) =>
+        facts.events.filter(row => where.format.in.includes(row.format) && row.createdAt <= where.createdAt.lte)
+          .map(row => ({ id: row.eventId, profileId: row.profileId, format: row.format, action: row.action, versionId: row.versionId, generation: row.generation }))
+          .sort((a, b) => (a.profileId < b.profileId ? -1 : a.profileId > b.profileId ? 1 : a.format < b.format ? -1 : a.format > b.format ? 1 : b.generation - a.generation))) },
+      checkoutQuote: { create: vi.fn(async ({ data }: { data: CheckoutQuoteData }) => ({ ...data, id: issuedQuotes++ === 0 ? 'opaque-quote' : `opaque-quote-${issuedQuotes}`, profileVersion: version })),
         findFirst: vi.fn() },
+      checkoutQuoteDependency: {
+        create: vi.fn(async ({ data }: { data: RecordedDependency }) => { recorded.push(data); return data; }),
+        findMany: vi.fn(async ({ where }: { where: { quoteId: string } }) => recorded.filter(row => row.quoteId === where.quoteId)) },
       order: { findFirst: vi.fn().mockResolvedValue(null) },
     };
     const client = tx as unknown as Prisma.TransactionClient;
     const dto = await service.createCheckoutQuote(client, 'buyer', { ...input(), code: null });
     const issued = await tx.checkoutQuote.create.mock.results[0].value as Awaited<ReturnType<typeof tx.checkoutQuote.create>>;
-    const snapshot = issued.snapshot as { version: number; pricingDeclaration: ScopedPricingDeclaration };
+    const snapshot = issued.snapshot as { version: number; pricingDeclaration: ScopedPricingDeclaration; controlDependencies: unknown };
     const declaration = snapshot.pricingDeclaration;
     const withSnapshot = (replacement: unknown) => ({ ...issued, snapshot: replacement, snapshotDigest: digest(replacement) });
     tx.checkoutQuote.findFirst.mockResolvedValue(issued);
     gate.mockClear(); tx.$queryRaw.mockClear(); tx.pricingProfileVersion.findMany.mockClear();
-    return { service, client, tx, dto, issued, snapshot, declaration, facts, withSnapshot, gate, quoteGate, version };
+    return { service, client, tx, dto, issued, snapshot, declaration, facts, withSnapshot, gate, quoteGate, version, formats, createdAt };
   }
   it('issues and accepts the exact version 2 basis with no global pricing lookup', async () => {
     const f = await fixture();
     expect(f.snapshot).toMatchObject({ version: 2, pricingDeclaration: { profileVersionId: f.version.id,
       formats: ['DIGITAL', 'PHYSICAL'], selections: [{ eventId: 'synthetic-DIGITAL' }, { eventId: 'synthetic-PHYSICAL' }] } });
     expect(f.issued.snapshotDigest).toBe(digest(f.snapshot));
+    expect(f.issued.evidenceSchemaVersion).toBe(2);
     const args = [f.client, ['DIGITAL', 'PHYSICAL'], f.version.configuration, PERSONAL_USE_LICENSE];
     expect(f.quoteGate.mock.calls).toEqual([args]);
     expect(f.quoteGate.mock.invocationCallOrder[0]).toBeLessThan(f.tx.checkoutQuote.create.mock.invocationCallOrder[0]);
@@ -222,12 +263,29 @@ describe('checkout quote service requires the scoped pricing basis for fresh sal
     await expect(f.service.validateCheckoutQuoteForAcceptance(f.client, 'buyer', f.dto.id)).rejects.toThrow();
     expect(f.gate).not.toHaveBeenCalled();
   });
-  it('accepts exact current and historical provenance but rejects same-composite review changes', async () => {
+  it('keeps a quote across a later same-composite reactivation but invalidates a relevant content change', async () => {
     const f = await fixture();
     expect(await f.service.validateCheckoutQuoteForAcceptance(f.client, 'buyer', f.dto.id)).toMatchObject({ pricingDeclaration: f.declaration });
     expect(f.gate.mock.calls).toEqual([[f.client, ['DIGITAL', 'PHYSICAL']]]);
-    f.facts.current[0] = { ...f.facts.current[0], generation: 2, eventId: 'synthetic-DIGITAL-new' };
-    await expect(f.service.validateCheckoutQuoteForAcceptance(f.client, 'buyer', f.dto.id)).rejects.toMatchObject({ status: 409 });
+    // A later reactivation of the same composite records new provenance, but it does
+    // not move any dependency generation or digest this basket depends on, so the
+    // quote survives. Historical reconstruction still reads the retained chain at the
+    // quote's own timepoint and therefore still sees the original review.
+    f.facts.events.push({ ...f.facts.current[0], eventId: 'synthetic-DIGITAL-new', generation: 2,
+      createdAt: new Date(f.issued.evaluatedAt.getTime() + 60_000) });
+    f.facts.current[0] = { ...f.facts.current[0], eventId: 'synthetic-DIGITAL-new', generation: 2 };
+    expect(await f.service.validateCheckoutQuoteForAcceptance(f.client, 'buyer', f.dto.id)).toMatchObject({ snapshotVersion: 2 });
+    // A relevant content change does move the applicable digests, so the recorded
+    // evidence no longer describes live continuity and the quote must be refused.
+    const changed = syntheticMarketplacePricing();
+    changed.digital.basePence += 1;
+    const replacement = { ...f.version, id: 'synthetic-price-v2', number: 2, configuration: changed, configurationDigest: digest(changed) };
+    f.facts.versions = [...f.facts.versions, replacement];
+    f.facts.current = f.facts.current.map(row => ({ ...row, versionId: replacement.id,
+      activationEvidence: pricingActivationEvidence(replacement, { versionId: replacement.id, expectedRevision: 2, formats: f.formats,
+        destinations: [pricingInput().destination], reason: 'Synthetic replacement review', acknowledgeWarnings: true,
+        acknowledgeManualQuotes: true, hardLimitOverrideReason: null }, f.createdAt) }));
+    await expect(f.service.validateCheckoutQuoteForAcceptance(f.client, 'buyer', f.dto.id)).rejects.toMatchObject({ code: 'QUOTE_REVIEW_REQUIRED' });
     expect(await f.service.readCheckoutQuote(f.client, 'buyer', f.dto.id)).toEqual(f.dto);
   });
   it('checks expiry after loading current scoped pricing and propagates serialization errors', async () => {
@@ -238,15 +296,50 @@ describe('checkout quote service requires the scoped pricing basis for fresh sal
     await expect(f.service.validateCheckoutQuoteForAcceptance(f.client, 'buyer', f.dto.id)).rejects.toBe(serializationFailure);
     f.tx.checkoutQuote.findFirst.mockResolvedValue({ ...f.issued, expiresAt: expired });
     await expect(f.service.validateCheckoutQuoteForAcceptance(f.client, 'buyer', f.dto.id)).rejects.toThrow('expired');
-    expect(f.tx.pricingProfileVersion.findMany).toHaveBeenCalledTimes(2);
+    // Historical provenance, current applicable selection, then the continuity
+    // projection — the second attempt stops at the current-selection clock.
+    expect(f.tx.pricingProfileVersion.findMany).toHaveBeenCalledTimes(3);
   });
-  it('retains the global control seal and both readiness barriers for declared quotes', async () => {
-    const f = await fixture(); f.tx.marketplaceControl.findUnique.mockResolvedValueOnce({ revision: 10 });
+  it('seals acceptance against the applicable control authority and keeps both readiness barriers', async () => {
+    const f = await fixture();
+    expect(f.snapshot).toMatchObject({ version: 2, controlDependencies: { checkoutEnabled: false, productionEnabled: false,
+      releaseApprovedAt: null, releaseApprovedById: null, releaseReference: null } });
+    // A revision bump that leaves every applicable fact unchanged is not a review event.
+    f.tx.marketplaceControl.findUnique.mockResolvedValueOnce({ revision: 10, checkoutEnabled: false, productionEnabled: false });
+    expect(await f.service.validateCheckoutQuoteForAcceptance(f.client, 'buyer', f.dto.id)).toMatchObject({ snapshotVersion: 2 });
+    expect(f.tx.pricingProfileVersion.findMany).toHaveBeenCalledTimes(3);
+    // A mixed basket depends on production authority, so withdrawing it must invalidate.
+    f.tx.marketplaceControl.findUnique.mockResolvedValueOnce({ revision: 11, checkoutEnabled: false, productionEnabled: true });
+    await expect(f.service.validateCheckoutQuoteForAcceptance(f.client, 'buyer', f.dto.id)).rejects.toMatchObject({ code: 'QUOTE_REVIEW_REQUIRED' });
+    f.tx.pricingProfileVersion.findMany.mockClear();
+    // Checkout authority gates every sale, so granting it after issuance must invalidate.
+    f.tx.marketplaceControl.findUnique.mockResolvedValueOnce({ revision: 12, checkoutEnabled: true, productionEnabled: false });
     await expect(f.service.validateCheckoutQuoteForAcceptance(f.client, 'buyer', f.dto.id)).rejects.toMatchObject({ code: 'QUOTE_REVIEW_REQUIRED' });
     expect(f.tx.pricingProfileVersion.findMany).not.toHaveBeenCalled();
     f.quoteGate.mockRejectedValueOnce(new MarketplaceUnavailable('checkout'));
     await expect(f.service.validateCheckoutQuoteForAcceptance(f.client, 'buyer', f.dto.id)).rejects.toMatchObject({ status: 503 });
-    expect(f.tx.pricingProfileVersion.findMany).toHaveBeenCalledOnce();
+  });
+  it('never lets a production-only control change invalidate a digital quote', async () => {
+    const f = await fixture();
+    f.facts.fences = ['DIGITAL'];
+    f.facts.current = f.facts.current.filter(row => row.format === 'DIGITAL');
+    await f.service.createCheckoutQuote(f.client, 'buyer', { ...input(), code: null, basket: { version: 1, lines: [digital] }, shippingAddress: null });
+    const issued = await f.tx.checkoutQuote.create.mock.results[1].value as Awaited<ReturnType<typeof f.tx.checkoutQuote.create>>;
+    f.tx.checkoutQuote.findFirst.mockResolvedValue(issued);
+    expect((issued.snapshot as { controlDependencies: unknown }).controlDependencies).toEqual({ checkoutEnabled: false, productionEnabled: null,
+      releaseApprovedAt: null, releaseApprovedById: null, releaseReference: null });
+    f.tx.marketplaceControl.findUnique.mockResolvedValueOnce({ revision: 10, productionEnabled: true });
+    expect(await f.service.validateCheckoutQuoteForAcceptance(f.client, 'buyer', issued.id)).toMatchObject({ snapshotVersion: 2 });
+    f.tx.marketplaceControl.findUnique.mockResolvedValueOnce({ revision: 11, productionEnabled: true, releaseReference: 'Synthetic release' });
+    await expect(f.service.validateCheckoutQuoteForAcceptance(f.client, 'buyer', issued.id)).rejects.toMatchObject({ code: 'QUOTE_REVIEW_REQUIRED' });
+  });
+  it('requires a fresh review when a quote predates recorded control dependencies', async () => {
+    const f = await fixture();
+    const { controlDependencies: _recorded, ...terms } = f.snapshot;
+    void _recorded;
+    f.tx.checkoutQuote.findFirst.mockResolvedValue(f.withSnapshot({ ...terms, version: 2 }));
+    expect(await f.service.readCheckoutQuote(f.client, 'buyer', f.dto.id)).toEqual(f.dto);
+    await expect(f.service.validateCheckoutQuoteForAcceptance(f.client, 'buyer', f.dto.id)).rejects.toMatchObject({ code: 'QUOTE_REVIEW_REQUIRED' });
   });
   it('does not persist a quote when the exact policies fail the final gate', async () => {
     const f = await fixture();
@@ -266,5 +359,33 @@ describe('checkout quote service requires the scoped pricing basis for fresh sal
       await expect(work).rejects.toMatchObject({ code: 'QUOTE_REVIEW_REQUIRED', message: expect.stringContaining('expired') });
       expect(f.tx.checkoutQuote.create).toHaveBeenCalledOnce();
     } finally { vi.useRealTimers(); }
+  });
+  it('refuses new acceptance for an unverified buyer without touching the quote or pricing', async () => {
+    const f = await fixture();
+    buyerVerified = false;
+    const quoteGateCalls = f.quoteGate.mock.calls.length;
+    await expect(f.service.validateCheckoutQuoteForAcceptance(f.client, 'buyer', f.dto.id))
+      .rejects.toMatchObject({ code: 'BUYER_EMAIL_UNVERIFIED', status: 403 });
+    expect(f.tx.order.findFirst).not.toHaveBeenCalled();
+    expect(f.tx.pricingProfileVersion.findMany).not.toHaveBeenCalled();
+    expect(f.gate).not.toHaveBeenCalled();
+    expect(f.quoteGate.mock.calls.length).toBe(quoteGateCalls);
+  });
+  it('keeps browsing, quote creation and quote reads available to an unverified buyer', async () => {
+    buyerVerified = false;
+    const f = await fixture();
+    expect(f.dto).toMatchObject({ id: 'opaque-quote' });
+    expect(await f.service.readCheckoutQuote(f.client, 'buyer', f.dto.id)).toEqual(f.dto);
+    expect(await f.service.createCheckoutQuote(f.client, 'buyer', { ...input(), code: null })).toMatchObject({ id: 'opaque-quote-2' });
+  });
+  it('gates acceptance on the account holding a verified current address, not on a stale verification', async () => {
+    const f = await fixture();
+    // The service never trusts a caller-supplied flag; only the stored revision
+    // agreement decides, and a mismatch reads as unverified.
+    buyerVerified = false;
+    await expect(f.service.validateCheckoutQuoteForAcceptance(f.client, 'buyer', f.dto.id))
+      .rejects.toMatchObject({ code: 'BUYER_EMAIL_UNVERIFIED' });
+    buyerVerified = true;
+    expect(await f.service.validateCheckoutQuoteForAcceptance(f.client, 'buyer', f.dto.id)).toMatchObject({ snapshotVersion: 2 });
   });
 });

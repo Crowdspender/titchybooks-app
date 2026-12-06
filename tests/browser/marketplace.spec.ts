@@ -4,7 +4,9 @@ import { BASKET_STORAGE_KEY } from '@/lib/marketplace/basket-storage';
 import { checkoutRecoveryKey } from '@/lib/marketplace/checkout-storage';
 import { hash } from 'bcryptjs';
 import { db, createUser, cleanupFixtures, trackFixtureRateLimit } from '../fixtures/database';
+import { attachVirtualAuthenticator, enrollPasskey, elevateWithPasskey, activateGovernedPrivileges } from '../fixtures/auth-governance';
 import { syntheticMarketplacePricing, pricingInput } from '../fixtures/marketplace-pricing';
+import { issueEmailVerificationToken } from '@/lib/auth/email-verification';
 
 const password = 'Isolated-marketplace-password-42!';
 async function login(page: Page, role: 'USER' | 'ADMIN') {
@@ -76,7 +78,7 @@ for (const width of [390, 1440]) {
     await page.screenshot({ path: info.outputPath(`author-finance-${width}.png`), fullPage: true });
     await page.goto('/admin/marketplace/finance'); await expect(page).toHaveURL(/\/dashboard$/);
   });
-  test(`admin finance rejects unconfirmed writes and current-role revocation at ${width}px`, async ({ page }, info) => {
+  test(`admin finance requires a granted capability and a real passkey elevation at ${width}px`, async ({ page }, info) => {
     await page.setViewportSize({ width, height: 1000 });
     const user = await login(page, 'ADMIN'); trackFixtureRateLimit(`marketplace:mutation:${user.id}`);
     await page.goto('/admin/marketplace/finance');
@@ -85,23 +87,53 @@ for (const width of [390, 1440]) {
     await expect(page.getByRole('main').getByLabel('Approved physical hold days')).toHaveValue('');
     const overview = await page.request.get('/api/admin/marketplace/finance'); expect(overview.status()).toBe(200);
     expect(overview.headers()['cache-control']).toContain('private, no-store');
-    const body = { action: 'POLICY', confirmed: false, data: { digitalHoldDays: 0, physicalHoldDays: 0, evidenceReference: 'Unconfirmed synthetic test only' } };
     const origin = { Origin: new URL(page.url()).origin };
-    // Step-up is enforced before the body is parsed, so the unconfirmed-write
-    // rejection below is only reachable once the operator has confirmed their
-    // password. Assert the refusal FIRST: without it the 400 would pass for the
-    // wrong reason and the step-up control would be untested here.
-    expect((await page.request.post('/api/admin/marketplace/finance', { headers: origin, data: body })).status()).toBe(403);
-    expect((await page.request.post('/api/admin/marketplace/step-up', { headers: origin, data: { password: 'Not-the-operator-password-42!' } })).status()).toBe(403);
-    expect((await page.request.post('/api/admin/marketplace/step-up', { headers: origin, data: { password } })).status()).toBe(200);
-    expect((await page.request.post('/api/admin/marketplace/finance', { headers: origin, data: body })).status()).toBe(400);
-    expect((await page.request.post('/api/admin/marketplace/finance', { headers: { Origin: 'https://untrusted.example.invalid' }, data: { ...body, confirmed: true } })).status()).toBe(403);
+    // A fully formed mutation that the service refuses only because the order does
+    // not exist: it exercises admission end to end without writing anything, so
+    // the allowed and denied branches are both observable in one lane run.
+    const reconcile = { action: 'RECONCILE_ORDER', confirmed: true, orderId: 'unknown-order' };
+    const unconfirmed = { action: 'POLICY', confirmed: false, data: { digitalHoldDays: 0, physicalHoldDays: 0, evidenceReference: 'Unconfirmed synthetic test only' } };
+    // Denied first: an account bound to no governed identity holds no capability,
+    // so nothing below could pass for the wrong reason.
+    expect((await page.request.post('/api/admin/marketplace/finance', { headers: origin, data: reconcile })).status()).toBe(403);
+    // Password re-entry is not a second factor and the retired payload has no
+    // fallback: validation rejects it outright rather than downgrading it.
+    expect((await page.request.post('/api/admin/marketplace/step-up', { headers: origin, data: { password } })).status()).toBe(400);
+
+    const authenticator = await attachVirtualAuthenticator(page);
+    try {
+      const passkey = await enrollPasskey(page);
+      expect(passkey.status).toBe('PENDING');
+      // Enrollment grants nothing: a pending credential cannot even obtain an
+      // elevation challenge, and the mutation stays refused.
+      expect((await page.request.post('/api/admin/marketplace/step-up', { headers: origin, data: { action: 'OPTIONS' } })).status()).toBe(403);
+      expect((await page.request.post('/api/admin/marketplace/finance', { headers: origin, data: reconcile })).status()).toBe(403);
+
+      await activateGovernedPrivileges({ accountId: user.id, credential: passkey, capabilities: ['FINANCIAL_EXECUTION'] });
+      // A granted capability is still not authority: the fifteen-minute window has
+      // not been opened, and only a verified assertion opens one.
+      expect((await page.request.post('/api/admin/marketplace/finance', { headers: origin, data: reconcile })).status()).toBe(403);
+
+      const elevation = await elevateWithPasskey(page);
+      expect(elevation.verified).toBe(true);
+      expect(elevation.expiresInMs).toBe(15 * 60_000);
+
+      // Admitted: the request now reaches the service, which refuses it on its own
+      // terms rather than on authorization.
+      expect((await page.request.post('/api/admin/marketplace/finance', { headers: origin, data: reconcile })).status()).toBe(404);
+      // Request validation still runs after admission.
+      expect((await page.request.post('/api/admin/marketplace/finance', { headers: origin, data: unconfirmed })).status()).toBe(400);
+    } finally {
+      await authenticator.detach();
+    }
+
+    expect((await page.request.post('/api/admin/marketplace/finance', { headers: { Origin: 'https://untrusted.example.invalid' }, data: reconcile })).status()).toBe(403);
     expect((await page.request.get('/api/admin/marketplace/finance?orderId=unknown-order')).status()).toBe(404);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.screenshot({ path: info.outputPath(`admin-finance-${width}.png`), fullPage: true });
     await db.user.update({ where: { id: user.id }, data: { role: 'USER' } });
     expect((await page.request.get('/api/admin/marketplace/finance')).status()).toBe(403);
-    expect((await page.request.post('/api/admin/marketplace/finance', { headers: { Origin: new URL(page.url()).origin }, data: { ...body, confirmed: true } })).status()).toBe(403);
+    expect((await page.request.post('/api/admin/marketplace/finance', { headers: { Origin: new URL(page.url()).origin }, data: reconcile })).status()).toBe(403);
     await page.reload(); await expect(page).toHaveURL(/\/dashboard$/);
   });
   test(`authenticated checkout stays gated and retains original recovery at ${width}px`, async ({ page }, info) => {
@@ -125,12 +157,32 @@ for (const width of [390, 1440]) {
     await expect(page.getByRole('heading', { name: 'Resolve your original request.' })).toBeVisible();
     expect(requests).toEqual([]);
     await page.getByRole('button', { name: 'Recover original request' }).click();
+    // Denied branch first. Owner decision M04-5 gates acceptance and payment on a
+    // verified current address, and explicitly extends that to retries, so an
+    // unverified buyer is refused here before the replay read is reached. This is
+    // an admission gate on the buyer's identity, not one of the new-sales gates
+    // the replay ordering protects, so it does not strand an accepted request.
+    await expect(page.getByRole('main').getByRole('alert')).toContainText('Verify the email address on this account before continuing.');
+    expect(await db.checkoutQuote.count({ where: { buyerId: user.id } })).toBe(0);
+    expect(await db.order.count({ where: { userId: user.id } })).toBe(0);
+    // Now verify the current address and retry. The raw token is never stored —
+    // only its SHA-256 — so the lane issues it through the real service and
+    // confirms it through the real route. Only the external email transport is
+    // absent in this offline lane; no verification is stubbed.
+    const issued = await db.$transaction(tx => issueEmailVerificationToken(tx, { userId: user.id }));
+    const confirmed = await page.request.post('/api/account/security/email', {
+      headers: { Origin: new URL(page.url()).origin },
+      data: { action: 'CONFIRM', token: issued.token },
+    });
+    expect(confirmed.status()).toBe(200);
+    expect((await confirmed.json()).verified).toBe(true);
+    await page.getByRole('button', { name: 'Recover original request' }).click();
     // Exact replay is resolved before the new-sales gates so a genuinely
     // accepted request can never be stranded by a closure. A synthetic recovery
     // reference therefore fails on the replay read itself, not on the gate.
     await expect(page.getByRole('main').getByRole('alert')).toContainText('Quote not found');
     await expect(page.getByRole('button', { name: 'Recover original request' })).toBeEnabled();
-    expect(requests).toHaveLength(1); expect(requests[0]).toContain('/api/marketplace/checkout');
+    expect(requests).toHaveLength(2); expect(requests[1]).toContain('/api/marketplace/checkout');
     expect(await page.evaluate(key => JSON.parse(sessionStorage.getItem(key)!), key)).toEqual(saved);
     expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)!), BASKET_STORAGE_KEY)).toEqual(basket);
     expect(await db.checkoutQuote.count({ where: { buyerId: user.id } })).toBe(0);

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { PrismaClient, type UserRole } from '@prisma/client';
+import { Prisma, PrismaClient, type UserRole } from '@prisma/client';
 import { testEnvironment } from '../../scripts/test-environment.mts';
 import { SEED_RECIPES, elementSeeds, pageSeeds, type SeedRecipe } from '../../prisma/seed-recipes';
 import { createEmptySubmissionPageSeeds } from '@/lib/editor/validation';
@@ -80,6 +80,41 @@ export async function createAiReadyTemplate(userId: string, recipe: SeedRecipe =
   });
   return template;
 }
+/**
+ * The subset of `ids` that holds retained authentication, audit or continuity
+ * rows, and therefore cannot be deleted.
+ *
+ * These tables refuse deletion by database trigger and their foreign keys
+ * restrict account deletion, so an account holding any of them stays behind in
+ * this disposable, invocation-owned qualification database. Signing in at all
+ * creates a retained AuthSession row, so this is the normal case for any fixture
+ * that authenticated. Exported so a suite can assert that nothing *deletable*
+ * leaked rather than assuming every fixture identity disappears.
+ */
+export async function retainedUserIds(
+  tx: Prisma.TransactionClient,
+  ids: readonly string[],
+): Promise<string[]> {
+  if (ids.length === 0) return [];
+  const retained = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+    SELECT u."id" FROM "User" u
+     WHERE u."id" IN (${Prisma.join([...ids])})
+       AND (EXISTS (SELECT 1 FROM "AuthSession" s WHERE s."userId" = u."id")
+         OR EXISTS (SELECT 1 FROM "WebAuthnCredential" c WHERE c."userId" = u."id")
+         OR EXISTS (SELECT 1 FROM "WebAuthnChallenge" ch WHERE ch."userId" = u."id")
+         OR EXISTS (SELECT 1 FROM "EmailVerificationToken" vt WHERE vt."userId" = u."id")
+         OR EXISTS (SELECT 1 FROM "AuthElevation" e WHERE e."userId" = u."id")
+         OR EXISTS (SELECT 1 FROM "AuthPrincipalAccount" pa WHERE pa."accountId" = u."id")
+         OR EXISTS (SELECT 1 FROM "AuthGrantEvent" ge WHERE ge."actorId" = u."id")
+         OR EXISTS (SELECT 1 FROM "AuthRecoveryRequest" rr WHERE rr."subjectUserId" = u."id")
+         OR EXISTS (SELECT 1 FROM "AuthRecoveryApproval" ra WHERE ra."approverUserId" = u."id")
+         OR EXISTS (SELECT 1 FROM "SecurityAuditEvent" se
+                     WHERE se."actorUserId" = u."id" OR se."subjectUserId" = u."id")
+         OR EXISTS (SELECT 1 FROM "PricingDependencyEvent" pe WHERE pe."actorId" = u."id"))
+  `);
+  return retained.map(row => row.id);
+}
+
 export async function cleanupFixtures() {
   if (!users.length && !paymentEvents.length && !rateLimitKeys.length) return;
   testEnvironment();
@@ -87,7 +122,27 @@ export async function cleanupFixtures() {
     // Exact identities registered by this process only; shared/unknown buckets survive.
     const ownedKeys = [...rateLimitKeys,
       ...users.flatMap(id => ['submission:user', 'quote:user', 'order:user', 'order-request:user', 'pay:user', 'ai-book:user', 'payment-review:admin'].map(prefix => `${prefix}:${id}`)),
-      ...fixtureEmails.flatMap(email => [`login:${email}`, `forgot:email:${email}`])];
+      ...fixtureEmails.flatMap(email => [`login:${email}`, `forgot:email:${email}`]),
+      // Account-scoped security-ceremony buckets for the fixture identities above.
+      ...users.flatMap(id => [
+        `webauthn:account:${id}`, `security:factors:${id}`, `security:sessions:${id}`,
+        `security:elevation:${id}`, `recovery:subject:${id}`, `verification:account:${id}`,
+      ]),
+      // Privileged-mutation buckets for the same identities. A step-up gated
+      // route consumes one of these before it does any admission work, so a
+      // suite that exercises those routes repeatedly would otherwise spend an
+      // earlier test's budget and fail on a rate limit instead of on behaviour.
+      ...users.flatMap(id => [`privileged:mutation:${id}`, `pricing-config:put:${id}`]),
+      // Coarse client buckets. trustedClientKey() returns "ip:untrusted" for every
+      // request this lane makes (no platform forwarding header is present), so
+      // these are single fixed keys rather than identities — but they are still
+      // owned by this invocation: the qualification database is disposable and
+      // created for this run alone. Leaving them behind would make a second run
+      // inside the fifteen-minute window fail on the flood cap instead of on
+      // behaviour, which is exactly the false failure a repeatable lane must not
+      // produce. They are named explicitly so no other bucket is ever touched.
+      'webauthn:ip:ip:untrusted', 'verification:ip:ip:untrusted', 'recovery:ip:ip:untrusted',
+      'privileged:flood:ip:untrusted'];
     await tx.rateLimitBucket.deleteMany({ where: { bucketKey: { in: ownedKeys } } });
     // Approval tests register private, unqualified editions. Qualified/sold
     // records remain protected and must be tested using transaction rollback.
@@ -110,7 +165,16 @@ export async function cleanupFixtures() {
     await tx.submission.updateMany({ where: { userId: { in: users } }, data: { templateId: null } });
     await tx.submission.deleteMany({ where: { userId: { in: users } } });
     await tx.asset.deleteMany({ where: { userId: { in: users } } });
-    await tx.user.deleteMany({ where: { id: { in: users } } });
+    // Authentication, audit and continuity rows are retained by database trigger
+    // and refuse deletion, and their foreign keys restrict account deletion. An
+    // account that holds any of them is therefore removed from the deletion set:
+    // its deletable data is still cleared above, and the account row itself stays
+    // behind in this disposable, invocation-owned qualification database. See
+    // retainedUserIds() above for the predicate and for why this is the normal
+    // case for any fixture that authenticated.
+    const retainedIds = new Set(await retainedUserIds(tx, users));
+    const deletable = users.filter(id => !retainedIds.has(id));
+    await tx.user.deleteMany({ where: { id: { in: deletable } } });
   });
   users.length = 0;
   paymentEvents.length = 0;

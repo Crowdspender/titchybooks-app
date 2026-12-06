@@ -43,6 +43,7 @@ yarn-error.log*
 # Local test/build run transcripts (verbose, machine-specific, regenerable).
 /integration-run.log
 /build-check.log
+/test-unit-run.txt
 
 # env files (can opt-in for committing if needed)
 .env*

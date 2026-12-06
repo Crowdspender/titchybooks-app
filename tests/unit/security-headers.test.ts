@@ -105,6 +105,16 @@ describe('browser lane artifact', () => {
     expect(buildCall).toContain("NODE_ENV: 'production'");
   });
 
+  it('keeps one fresh production build in CI and installs Chromium in both jobs', () => {
+    const workflow = readFileSync(join(process.cwd(), '.github', 'workflows', 'ci.yml'), 'utf8');
+    const [main, restore] = workflow.split('\n  restore:');
+    expect(main.match(/run: npm run test:browser/g)).toHaveLength(1);
+    expect(main).not.toMatch(/scripts\/test-db\.ts build|run: npm run build/);
+    expect(main).toContain('npx playwright install --with-deps chromium');
+    expect(restore).toContain('npx playwright install --with-deps chromium');
+    expect(restore.indexOf('playwright install')).toBeLessThan(restore.indexOf('scripts/test-db.ts restore'));
+  });
+
   it('leaves the lane NODE_ENV itself unchanged, so Playwright still runs in test mode', () => {
     // The override is scoped to the build invocation only.
     expect(browserBlock).toContain("run('node_modules/@playwright/test/cli.js', ['test'");

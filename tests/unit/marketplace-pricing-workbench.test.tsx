@@ -41,7 +41,6 @@ const props = {
     revision: 5,
     name: "Synthetic draft",
     draft,
-    activeVersionId: null,
   },
   versions: [{
     id: "version",
@@ -55,6 +54,25 @@ const props = {
   }],
   scenarios: [],
   evaluatedAt: "2030-01-01T00:00:00.000Z",
+  scopedStates: [],
+  scopedAvailable: true,
+};
+const scopedProps = {
+  ...props,
+  scopedStates: [
+    {
+      format: "DIGITAL" as const,
+      generation: 3,
+      action: "ACTIVATE" as const,
+      versionId: "version",
+    },
+    {
+      format: "PHYSICAL" as const,
+      generation: 1,
+      action: "DEACTIVATE" as const,
+      versionId: "other-version",
+    },
+  ],
 };
 const button = (name: string) => screen.getByRole("button", { name });
 const confirmation = () =>
@@ -150,7 +168,7 @@ it("sends exact-version activation choices without accepting client calculation 
     { target: { value: "Synthetic reviewed exception" } },
   );
   confirm();
-  fireEvent.click(button("Activate selected version"));
+  fireEvent.click(button("Activate selected scopes"));
   await waitFor(() => expect(router.refresh).toHaveBeenCalled());
   expect(payload()).toMatchObject({
     action: "ACTIVATE",
@@ -158,6 +176,7 @@ it("sends exact-version activation choices without accepting client calculation 
       versionId: "version",
       expectedRevision: 5,
       formats: ["DIGITAL", "PHYSICAL"],
+      expectedGenerations: { DIGITAL: 0, PHYSICAL: 0 },
       hardLimitOverrideReason: "Synthetic reviewed exception",
       acknowledgeWarnings: true,
       acknowledgeManualQuotes: false,
@@ -166,10 +185,72 @@ it("sends exact-version activation choices without accepting client calculation 
   expect(payload().data.destinations).toHaveLength(2);
   expect(payload().data).not.toHaveProperty("activationEvidence");
 });
+it("sends the exact reviewed-format generations and never a legacy whole-profile decision", async () => {
+  render(<MarketplacePricingWorkbench {...scopedProps} />);
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: "Digital pricing reviewed" }),
+  );
+  fireEvent.click(
+    screen.getByRole("checkbox", {
+      name: "Physical pricing and shipping reviewed",
+    }),
+  );
+  confirm();
+  fireEvent.click(button("Activate selected scopes"));
+  await waitFor(() => expect(router.refresh).toHaveBeenCalled());
+  expect(payload().data).toMatchObject({
+    formats: ["DIGITAL", "PHYSICAL"],
+    expectedGenerations: { DIGITAL: 3, PHYSICAL: 1 },
+  });
+});
+it("refuses to re-activate a scope that already runs the selected version", () => {
+  render(<MarketplacePricingWorkbench {...scopedProps} />);
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: "Digital pricing reviewed" }),
+  );
+  confirm();
+  expect(disabled(button("Activate selected scopes"))).toBe(true);
+  expect(request).not.toHaveBeenCalled();
+});
+it("withdraws only currently active scopes with their generations and no legacy revision", async () => {
+  render(<MarketplacePricingWorkbench {...scopedProps} />);
+  confirm();
+  fireEvent.click(button("Withdraw active scopes"));
+  await waitFor(() => expect(router.refresh).toHaveBeenCalled());
+  expect(payload()).toEqual({
+    action: "DEACTIVATE",
+    profileId: "profile",
+    data: {
+      formats: ["DIGITAL"],
+      expectedGenerations: { DIGITAL: 3 },
+      reason: "Synthetic reviewed inputs",
+    },
+  });
+});
+it("blocks scoped decisions when retained scope state cannot be read", () => {
+  render(
+    <MarketplacePricingWorkbench {...scopedProps} scopedAvailable={false} />,
+  );
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: "Digital pricing reviewed" }),
+  );
+  confirm();
+  expect(disabled(button("Activate selected scopes"))).toBe(true);
+  expect(disabled(button("Withdraw active scopes"))).toBe(true);
+  expect(screen.getByText(/Scoped pricing state could not be read/))
+    .toBeTruthy();
+  expect(request).not.toHaveBeenCalled();
+});
+it("offers no withdrawal when the profile has no active scope", () => {
+  render(<MarketplacePricingWorkbench {...props} />);
+  confirm();
+  expect(disabled(button("Withdraw active scopes"))).toBe(true);
+  expect(request).not.toHaveBeenCalled();
+});
 it("requires a reviewed format and clears consent when that choice changes", () => {
   render(<MarketplacePricingWorkbench {...props} />);
   confirm();
-  expect(disabled(button("Activate selected version"))).toBe(true);
+  expect(disabled(button("Activate selected scopes"))).toBe(true);
   expect(
     disabled(screen.getByLabelText("Activation test postcodes (one per line)")),
   ).toBe(true);
@@ -178,12 +259,12 @@ it("requires a reviewed format and clears consent when that choice changes", () 
   );
   expect((confirmation() as HTMLInputElement).checked).toBe(false);
   fireEvent.click(confirmation());
-  expect(disabled(button("Activate selected version"))).toBe(false);
+  expect(disabled(button("Activate selected scopes"))).toBe(false);
   fireEvent.click(
     screen.getByRole("checkbox", { name: "Digital pricing reviewed" }),
   );
   expect((confirmation() as HTMLInputElement).checked).toBe(false);
-  expect(disabled(button("Activate selected version"))).toBe(true);
+  expect(disabled(button("Activate selected scopes"))).toBe(true);
   expect(request).not.toHaveBeenCalled();
 });
 it("sends digital-only qualification with no shipping destinations or dormant-format approval", async () => {
@@ -206,7 +287,7 @@ it("sends digital-only qualification with no shipping destinations or dormant-fo
     screen.getByRole("checkbox", { name: "Digital pricing reviewed" }),
   );
   confirm();
-  fireEvent.click(button("Activate selected version"));
+  fireEvent.click(button("Activate selected scopes"));
   await waitFor(() => expect(router.refresh).toHaveBeenCalled());
   expect(payload().data).toMatchObject({
     formats: ["DIGITAL"],

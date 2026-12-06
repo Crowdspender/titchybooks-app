@@ -693,13 +693,35 @@ test('double-click edits text directly inside the canvas text box', async ({ pag
   await openDraft(page);
   await page.getByRole('button', { name: 'Add Text Box', exact: true }).click();
   const stage = page.locator('.konvajs-content');
-  const box = (await stage.boundingBox())!;
-  // The default text box starts at scene (72, 88) on a 700x1000 page; aim
-  // at the first line's glyphs because Konva hit-testing is pixel-based.
-  const textPoint = { x: box.x + box.width * 0.15, y: box.y + box.height * 0.105 };
   const inline = page.getByRole('textbox', { name: 'Edit text on page' });
   const railText = page.getByRole('textbox', { name: 'Element text', exact: true });
-  await page.mouse.dblclick(textPoint.x, textPoint.y);
+  // The default text box starts at scene (72, 88) on a 700x1000 page; aim
+  // at the first line's glyphs because Konva hit-testing is pixel-based.
+  // The stage is re-laid-out whenever the workspace around it reflows (the
+  // save-status label alone changes toolbar geometry), and this test mutates
+  // the scene several times between its three double-clicks, so the box is
+  // re-measured for each one instead of reusing a single measurement. In the
+  // full lane's first run against this candidate the third double-click,
+  // issued from a point measured before those mutations, never opened the
+  // editor: a click that lands off the shape leaves Konva with no recorded
+  // click-end shape, so its second click fires click without dblclick. The
+  // same sequence passed in isolation and again with the whole file, so the
+  // trigger is load-dependent and was not isolated further. Re-measuring and
+  // retrying is the remedy this file already applies to a single click, and
+  // no assertion below is relaxed.
+  async function dblclickText() {
+    for (let attempt = 0; ; attempt++) {
+      const current = (await stage.boundingBox())!;
+      await page.mouse.dblclick(current.x + current.width * 0.15, current.y + current.height * 0.105);
+      try {
+        await inline.waitFor({ state: 'visible', timeout: 2000 });
+        return;
+      } catch {
+        if (attempt >= 4) throw new Error('Canvas text element never became inline-editable');
+      }
+    }
+  }
+  await dblclickText();
   await expect(inline).toBeVisible();
   await expect(inline).toHaveValue('Add your story here');
   await inline.fill('Typed directly on the page');
@@ -713,20 +735,21 @@ test('double-click edits text directly inside the canvas text box', async ({ pag
   await expect(railText).toHaveValue('Typed directly on the page');
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
   // Escape cancels without touching the stored text.
-  await page.mouse.dblclick(textPoint.x, textPoint.y);
+  await dblclickText();
   await expect(inline).toBeVisible();
   await inline.fill('Discarded edit');
   await inline.press('Escape');
   await expect(inline).toHaveCount(0);
   await expect(railText).toHaveValue('Add your story here');
   // Clicking away (blur) commits the edit.
-  await page.mouse.dblclick(textPoint.x, textPoint.y);
+  await dblclickText();
   await expect(inline).toBeVisible();
   await inline.fill('Committed by blur');
+  const box = (await stage.boundingBox())!;
   await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.9);
   await expect(inline).toHaveCount(0);
   // The background click also deselects; reselect to inspect the commit.
-  await page.mouse.click(textPoint.x, textPoint.y);
+  await page.mouse.click(box.x + box.width * 0.15, box.y + box.height * 0.105);
   await expect(railText).toHaveValue('Committed by blur');
   // Ending the inline session must bring the resize controls back: dragging
   // the top-left Transformer anchor resizes the box instead of moving it.

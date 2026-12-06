@@ -1,6 +1,11 @@
 import { defineConfig, devices } from '@playwright/test';
 import { applyTestEnvironment, testEnvironment } from './scripts/test-environment.mts';
 
+// testEnvironment() already declares the lane's isolated LOCAL WebAuthn
+// configuration and synthetic approval roots. They live there rather than here
+// because scripts/test-db.ts spawns `next start` with an environment rebuilt from
+// testEnvironment() alone: values added only to this config never reach the
+// server under test, and a ceremony would then fail closed with a 503.
 const env = testEnvironment();
 applyTestEnvironment(env);
 export default defineConfig({

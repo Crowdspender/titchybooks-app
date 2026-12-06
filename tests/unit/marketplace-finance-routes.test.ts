@@ -5,11 +5,61 @@ import { GET as earnings } from '@/app/api/marketplace/earnings/route';
 import { GET as finance, POST as action } from '@/app/api/admin/marketplace/finance/route';
 import { MarketplaceAdminRequired } from '@/lib/marketplace/control';
 import { SubmissionError } from '@/lib/editor/submission-store';
+import { AUTH_CAPABILITIES, capabilitiesForAction, type ProtectedSurface } from '@/lib/auth/capabilities';
 
 const m = vi.hoisted(() => ({ auth: vi.fn(), user: vi.fn(), rate: vi.fn(), transaction: vi.fn(), author: vi.fn(),
   overview: vi.fn(), order: vi.fn(), adminAuthor: vi.fn(), reserveRefund: vi.fn(), resolveRefund: vi.fn(), issue: vi.fn(),
   reconcile: vi.fn(), external: vi.fn(), reconcileOrder: vi.fn(), policy: vi.fn(), release: vi.fn(), reservePayout: vi.fn(), physical: vi.fn(), constraints: vi.fn(),
   unknown: vi.fn(), payoutResult: vi.fn(), requireAdmin: vi.fn(), loss: vi.fn(), cancel: vi.fn(), checkoutRequest: vi.fn(), checkoutRecover: vi.fn() }));
+// Elevation itself cannot be exercised for real in this lane: it needs a live
+// session-registry row, a stored credential and a genuine WebAuthn assertion,
+// which only the integration lane provides. What IS real here is the
+// server-owned action-to-capability map, so a branch added to the route without
+// a capability entry still fails closed, and the per-action denial cases below
+// are driven by that map rather than by a hand-written allowlist.
+const elevation = vi.hoisted(() => ({ session: true, fresh: true, capabilities: new Set<string>() }));
+vi.mock('@/lib/marketplace/step-up-guard', async () => {
+  const { SubmissionError: Base } = await vi.importActual<typeof import('@/lib/editor/submission-store')>('@/lib/editor/submission-store');
+  const { capabilitiesForAction } = await vi.importActual<typeof import('@/lib/auth/capabilities')>('@/lib/auth/capabilities');
+  class StepUpRequiredError extends Base {
+    constructor(message = 'Confirm with your passkey to continue with this action') { super(403, message); }
+  }
+  class CapabilityDeniedError extends Base {
+    constructor(message = 'You are not authorized for this action') { super(403, message); }
+  }
+  const admission = async (surface: ProtectedSurface, requested: string | null | undefined) => {
+    if (!elevation.session || !elevation.fresh) throw new StepUpRequiredError();
+    const required = capabilitiesForAction(surface, requested);
+    if (required === null || required.some(capability => !elevation.capabilities.has(capability))) {
+      throw new CapabilityDeniedError();
+    }
+    return {
+      principalId: 'governed-principal', capabilities: required,
+      session: { sessionId: 'registered-session', userId: 'signed-in', privileged: true,
+        authenticatedAt: new Date(), expiresAt: new Date(Date.now() + 3_600_000),
+        passwordEpoch: 1, sessionEpoch: 1, recoveryEpoch: 0 },
+      elevation: { elevationId: 'fresh-elevation', credentialRecordId: 'credential',
+        issuedAt: new Date(), expiresAt: new Date(Date.now() + 900_000) },
+      environment: 'LOCAL' as const,
+    };
+  };
+  return {
+    StepUpRequiredError,
+    CapabilityDeniedError,
+    requireElevatedCapability: async (input: { surface: ProtectedSurface; action: string | null | undefined }) =>
+      admission(input.surface, input.action),
+    reassertElevatedAuthorization: async (_tx: unknown, _authorization: unknown, surface: ProtectedSurface, requested: string | null | undefined) =>
+      { await admission(surface, requested); },
+    reassertElevatedAuthorizationNow: async (_authorization: unknown, surface: ProtectedSurface, requested: string | null | undefined) =>
+      { await admission(surface, requested); },
+    elevatedRefusalResponse: (error: unknown) =>
+      error instanceof Base ? Response.json({ error: error.message }, { status: error.status }) : null,
+    consumePrivilegedMutationLimit: async () => undefined,
+    privilegedFloodKey: () => 'ip:untrusted',
+    resolveActorSession: async () => null,
+  };
+});
+vi.mock('next/headers', () => ({ cookies: async () => ({ get: () => undefined }), headers: async () => new Headers() }));
 vi.mock('@/auth', () => ({ auth: m.auth }));
 vi.mock('@/lib/prisma', () => ({ prisma: { user: { findUnique: m.user }, $transaction: m.transaction } }));
 vi.mock('@/lib/rate-limit', () => ({ consumeRateLimit: m.rate }));
@@ -48,6 +98,7 @@ beforeEach(() => {
   Object.values(m).forEach(mock => mock.mockReset()); inside = false;
   m.auth.mockResolvedValue({ user: { id: 'signed-in', role: 'ADMIN' } });
   m.user.mockResolvedValue({ id: 'signed-in', role: 'ADMIN' }); m.rate.mockResolvedValue({ allowed: true });
+  elevation.session = true; elevation.fresh = true; elevation.capabilities = new Set<string>(AUTH_CAPABILITIES);
   m.transaction.mockImplementation(async work => { inside = true; try { return await work(tx); } finally { inside = false; } });
   m.author.mockResolvedValue({ earnedPence: '9007199254740993123', entries: [], page: 1 });
   m.overview.mockResolvedValue({ refunds: [], payouts: [], policies: [], page: 1 });
@@ -67,6 +118,10 @@ beforeEach(() => {
   m.external.mockImplementation(async () => { expect(inside).toBe(false); return { refund: { id: 'external', resolution: { status: 'SUCCEEDED' }, providerRequest: 'never-spread' }, created: true }; });
   m.reconcileOrder.mockImplementation(async () => { expect(inside).toBe(false); });
   m.loss.mockImplementation(async () => { expect(inside).toBe(false); return { loss: { id: 'loss', evidence: 'never-spread', allocations: ['never-spread'] }, created: true }; });
+  // Defaults so the per-branch admission matrix can reach a 200 without
+  // restating every service result; individual cases still override them.
+  m.checkoutRequest.mockResolvedValue({ request: { id: 'retained-request', orderId: 'original-order', resolution: null }, created: true });
+  m.checkoutRecover.mockResolvedValue({ id: 'retained-request', orderId: 'original-order', status: 'PENDING_RECOVERY', created: false });
 });
 function privateResponse(response: Response) {
   expect(response.headers.get('Cache-Control')).toBe('private, no-store, max-age=0');
@@ -314,4 +369,84 @@ it('records confirmed manual results and unknown observations without issuing mo
 it.each([earnings, finance])('rate-limits private finance reads %#', async handler => {
   m.rate.mockResolvedValue({ allowed: false }); const response = await handler(get());
   expect(response.status).toBe(429); privateResponse(response); expect(m.transaction).not.toHaveBeenCalled();
+});
+
+// Authorization is per action branch, not per route: every finance action needs
+// both an allowed case and a denied case, and the denial must happen before any
+// service runs.
+const FINANCE_BRANCHES = [
+  ['CANCEL_ORDER', { action: 'CANCEL_ORDER', confirmed: true, orderId: 'original-order',
+    data: { kind: 'UNPAID_CLOSED', requestKey: 'original-cancellation-key', reason: 'Reviewed unstarted cancellation' } }, 'FINANCIAL_EXECUTION'],
+  ['REQUEST_CHECKOUT_CANCELLATION', { action: 'REQUEST_CHECKOUT_CANCELLATION', confirmed: true, orderId: 'original-order',
+    data: { requestKey: 'original-checkout-key', reason: 'Reviewed started checkout cancellation' } }, 'FINANCIAL_EXECUTION'],
+  ['RECOVER_CHECKOUT_CANCELLATION', { action: 'RECOVER_CHECKOUT_CANCELLATION', confirmed: true, requestId: 'retained-request' }, 'FINANCIAL_EXECUTION'],
+  ['RESERVE_REFUND', { action: 'RESERVE_REFUND', confirmed: true, orderId: 'original-order', data: refundData }, 'FINANCIAL_APPROVAL'],
+  ['ISSUE_REFUND', { action: 'ISSUE_REFUND', confirmed: true, refundId: 'refund' }, 'FINANCIAL_EXECUTION'],
+  ['RECONCILE_REFUND', { action: 'RECONCILE_REFUND', confirmed: true, refundId: 'refund' }, 'FINANCIAL_EXECUTION'],
+  ['EXTERNAL_REFUND', { action: 'EXTERNAL_REFUND', confirmed: true, orderId: 'original-order',
+    data: { providerRefundId: 're_observed', fingerprint: 'a'.repeat(64), reason: 'Reviewed money already returned', allocation: { mode: 'FULL' } } }, 'FINANCIAL_EXECUTION'],
+  ['DISPUTE_LOSS', { action: 'DISPUTE_LOSS', confirmed: true, orderId: 'original-order',
+    data: { providerDisputeId: 'dp_original', fingerprint: 'a'.repeat(64), reason: 'Reviewed original dispute loss', allocation: { mode: 'FULL' } } }, 'FINANCIAL_EXECUTION'],
+  ['MANUAL_REFUND_RESULT', { action: 'MANUAL_REFUND_RESULT', confirmed: true, refundId: 'refund',
+    data: { status: 'SUCCEEDED', reference: 'Actual reconciled transfer' } }, 'FINANCIAL_EXECUTION'],
+  ['RECONCILE_ORDER', { action: 'RECONCILE_ORDER', confirmed: true, orderId: 'original-order' }, 'FINANCIAL_EXECUTION'],
+  ['POLICY', { action: 'POLICY', confirmed: true,
+    data: { digitalHoldDays: 7, physicalHoldDays: 14, evidenceReference: 'Reviewed policy evidence' } }, 'FINANCIAL_APPROVAL'],
+  ['RELEASE_DIGITAL', { action: 'RELEASE_DIGITAL', confirmed: true, orderItemId: 'item', policyId: 'policy' }, 'FINANCIAL_APPROVAL'],
+  ['RELEASE_PHYSICAL', { action: 'RELEASE_PHYSICAL', confirmed: true, orderItemId: 'physical-item', policyId: 'selected-policy',
+    physicalDeliveryEventId: 'delivery-proof' }, 'FINANCIAL_APPROVAL'],
+  ['RESERVE_PAYOUT', { action: 'RESERVE_PAYOUT', confirmed: true, authorId: 'author', data: payoutData }, 'FINANCIAL_APPROVAL'],
+  ['PAYOUT_UNKNOWN', { action: 'PAYOUT_UNKNOWN', confirmed: true, payoutId: 'payout',
+    explanation: 'Transfer outcome needs reconciliation' }, 'FINANCIAL_EXECUTION'],
+  ['PAYOUT_RESULT', { action: 'PAYOUT_RESULT', confirmed: true, payoutId: 'payout',
+    data: { status: 'PAID', externalReference: 'verified-transfer', explanation: 'Actual transfer reconciled', paidAt: '2026-01-02T12:00:00Z' } }, 'FINANCIAL_EXECUTION'],
+] as const;
+
+const EFFECTS = [m.issue, m.reconcile, m.external, m.loss, m.reconcileOrder, m.reserveRefund, m.resolveRefund,
+  m.policy, m.release, m.physical, m.reservePayout, m.unknown, m.payoutResult, m.cancel, m.checkoutRequest,
+  m.checkoutRecover, m.requireAdmin, m.order, m.adminAuthor, m.overview, m.author];
+const noEffect = () => expect(EFFECTS.some(effect => effect.mock.calls.length > 0)).toBe(false);
+
+it('maps every finance branch to exactly its required capability and denies unmapped actions', () => {
+  for (const [name, , capability] of FINANCE_BRANCHES) {
+    expect(capabilitiesForAction('marketplace/finance', name)).toEqual([capability]);
+  }
+  expect(capabilitiesForAction('marketplace/finance', 'NOT_A_REAL_ACTION')).toBeNull();
+  expect(capabilitiesForAction('marketplace/finance', null)).toBeNull();
+});
+
+it.each(FINANCE_BRANCHES)('admits %s with a fresh elevation and its required capability', async (_name, body) => {
+  const response = await action(post(body));
+  expect(response.status).toBe(200); privateResponse(response);
+});
+
+it.each(FINANCE_BRANCHES)('refuses %s when the elevation is not fresh', async (_name, body) => {
+  elevation.fresh = false;
+  const response = await action(post(body));
+  expect(response.status).toBe(403); privateResponse(response); noEffect();
+});
+
+it.each(FINANCE_BRANCHES)('refuses %s without a registered session', async (_name, body) => {
+  elevation.session = false;
+  const response = await action(post(body));
+  expect(response.status).toBe(403); privateResponse(response); noEffect();
+});
+
+it.each(FINANCE_BRANCHES)('refuses %s when its required capability is not granted', async (_name, body, capability) => {
+  elevation.capabilities = new Set<string>(AUTH_CAPABILITIES.filter(entry => entry !== capability));
+  const response = await action(post(body));
+  expect(response.status).toBe(403); privateResponse(response); noEffect();
+});
+
+it('refuses a finance action when the elevation lapses between admission and the mutation', async () => {
+  // The reassert inside the transaction is the last boundary before the effect.
+  // The elevation is live at route entry and lapses immediately before the
+  // transaction body, so the action must still be withheld.
+  m.transaction.mockImplementationOnce(async work => {
+    elevation.fresh = false; inside = true;
+    try { return await work(tx); } finally { inside = false; }
+  });
+  const response = await action(post({ action: 'RESERVE_REFUND', confirmed: true, orderId: 'original-order', data: refundData }));
+  expect(response.status).toBe(403); privateResponse(response);
+  expect(m.reserveRefund).not.toHaveBeenCalled();
 });
