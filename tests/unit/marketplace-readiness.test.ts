@@ -24,10 +24,14 @@ const input = { controls, env, evidence, capabilities, now };
 describe('marketplace release gates', () => {
   it('cannot activate unfinished code with environment flags and saved approvals', () => {
     const result = marketplaceReadiness(controls, evidence, env, now);
-    for (const gate of Object.values(result)) {
-      expect(gate.ready).toBe(false);
-      expect(gate.blockers).toContain('BUILD_NOT_READY');
+    // Checkout is the only capability that has reached its regression evidence in
+    // this build. Every other capability stays refused however the environment
+    // flags and the saved release approval look.
+    for (const capability of ['catalog', 'listings', 'production'] as MarketplaceCapability[]) {
+      expect(result[capability].ready).toBe(false);
+      expect(result[capability].blockers).toContain('BUILD_NOT_READY');
     }
+    expect(result.checkout).toEqual({ ready: true, blockers: [] });
   });
   it('evaluates fully configured synthetic capabilities without claiming provider verification', () => {
     for (const gate of Object.values(evaluateMarketplaceReadiness(input))) {

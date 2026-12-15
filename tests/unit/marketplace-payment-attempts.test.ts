@@ -15,10 +15,28 @@ const mocks = vi.hoisted(() => ({
     paymentAttemptDispatchResult: { findUnique: vi.fn(), create: vi.fn() } },
   dispatches: [] as Record<string, unknown>[], results: [] as Record<string, unknown>[],
   create: vi.fn(), account: vi.fn(), retrieve: vi.fn(), depth: 0,
+  // The launch record binds the pricing and listings the buyer accepted, so both
+  // payment stages re-check admission against the accepted quote's own stored
+  // basis rather than against today's listing or pricing state. This file is
+  // about issuance mechanics, so the basis is supplied here; the real
+  // `acceptedQuoteAdmissionBasis` and the digest comparison it feeds are
+  // exercised unmocked in tests/unit/marketplace-launch-admission.test.ts.
+  quoteBasis: { readable: true, quoteIds: [] as (string | null)[] },
 }));
 vi.mock('@/lib/prisma', () => ({ prisma: { ...mocks.tx, $transaction: async (work: (tx: unknown) => unknown) => {
   mocks.depth++; try { return await work(mocks.tx); } finally { mocks.depth--; }
 } } }));
+vi.mock('@/lib/marketplace/checkout-quotes', () => ({
+  acceptedQuoteAdmissionBasis: async (_tx: unknown, checkoutQuoteId: string | null) => {
+    mocks.quoteBasis.quoteIds.push(checkoutQuoteId);
+    return mocks.quoteBasis.readable
+      ? { pricing: { domain: 'titchybooks:pricing-dependencies:v1', engineVersion: 1, formats: ['DIGITAL'],
+          references: [{ kind: 'SHARED_ECONOMICS', componentDigest: 'a'.repeat(64) },
+            { kind: 'DIGITAL_ECONOMICS', componentDigest: 'b'.repeat(64) }] },
+        license: { id: 'personal-use' }, listingDigests: ['c'.repeat(64)] }
+      : null;
+  },
+}));
 vi.mock('@/lib/stripe', async original => ({ ...await original<typeof import('@/lib/stripe')>(),
   createCheckoutSession: mocks.create, retrieveStripeAccountContext: mocks.account, retrieveOrderCheckoutSession: mocks.retrieve,
 }));
@@ -38,6 +56,7 @@ function terminal(attempt: PaymentAttempt, status: 'EXPIRED' | 'FAILED' = 'EXPIR
 }
 beforeEach(() => {
   vi.resetAllMocks(); attempts = []; suspended = false; enabled = true; mocks.depth = 0;
+  mocks.quoteBasis.readable = true; mocks.quoteBasis.quoteIds = [];
   formatReady = { DIGITAL: true, PHYSICAL: true };
   buyerVerified = true;
   mocks.dispatches = []; mocks.results = [];
@@ -327,6 +346,28 @@ it('validates persisted terms without rebuilding from today\'s environment', () 
     idempotencyKey: 'frozen', providerRequest: json(buildMarketplaceCheckoutRequest({ orderId: order.id, attemptId: id,
       amountMinor: order.expectedMinorAmount!, idempotencyKey: 'frozen' })) } as PaymentAttempt;
   vi.stubEnv('NEXTAUTH_URL', 'http://localhost:9999'); expect(validMarketplaceAttemptTerms(order, attempt)).toBe(true);
+});
+
+it('admits attempt creation and issuance revalidation against the accepted quote basis', async () => {
+  const attempt = await preparePaymentAttempt(order.id, 'Ignored');
+  await issuePaymentAttempt(attempt.id);
+  // Both payment stages resolve the basis from the order's own accepted quote.
+  expect(mocks.quoteBasis.quoteIds.length).toBeGreaterThan(0);
+  expect(mocks.quoteBasis.quoteIds.every(id => id === order.checkoutQuoteId)).toBe(true);
+  // Neither stage may fall back to a basis-free admission: the launch record's
+  // pricing binding is only checked when a basis is actually supplied.
+  const admissions = vi.mocked(admission.requireMarketplaceSalesAdmission).mock.calls;
+  expect(admissions.length).toBeGreaterThan(0);
+  for (const [, , input] of admissions) {
+    expect(input).toEqual({ basis: expect.objectContaining({ listingDigests: ['c'.repeat(64)] }) });
+  }
+});
+it('holds an order whose accepted quote basis is unreadable instead of guessing one', async () => {
+  mocks.quoteBasis.readable = false;
+  await expect(preparePaymentAttempt(order.id, 'Ignored')).rejects.toMatchObject({ code: 'PAYMENT_REVIEW_REQUIRED' });
+  expect(attempts).toHaveLength(0);
+  expect(mocks.account).not.toHaveBeenCalled();
+  expect(admission.requireMarketplaceSalesAdmission).not.toHaveBeenCalled();
 });
 
 describe('verified buyer admission', () => {

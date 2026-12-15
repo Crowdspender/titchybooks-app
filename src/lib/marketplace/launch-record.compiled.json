@@ -1,0 +1,17 @@
+{
+  "schema": "titchybooks:digital-launch-record:v1",
+  "recordId": null,
+  "scope": "DIGITAL_SALES",
+  "environment": null,
+  "releaseSha": null,
+  "appointmentManifestDigest": null,
+  "beneficiaryAccountId": null,
+  "signerAccountIds": [],
+  "issuedAt": null,
+  "expiresAt": null,
+  "pricingDigest": null,
+  "approvedListingDigests": [],
+  "technicalEvidence": [],
+  "retentionEvidence": [],
+  "approvals": []
+}

@@ -190,7 +190,8 @@ describe('checkout quote service requires the scoped pricing basis for fresh sal
     const withSnapshot = (replacement: unknown) => ({ ...issued, snapshot: replacement, snapshotDigest: digest(replacement) });
     tx.checkoutQuote.findFirst.mockResolvedValue(issued);
     gate.mockClear(); tx.$queryRaw.mockClear(); tx.pricingProfileVersion.findMany.mockClear();
-    return { service, client, tx, dto, issued, snapshot, declaration, facts, withSnapshot, gate, quoteGate, version, formats, createdAt };
+    return { service, client, tx, dto, issued, snapshot, declaration, facts, withSnapshot, gate, quoteGate, version, formats, createdAt,
+      listingDigest: digest(listingMetadata(listing)) };
   }
   it('issues and accepts the exact version 2 basis with no global pricing lookup', async () => {
     const f = await fixture();
@@ -198,7 +199,9 @@ describe('checkout quote service requires the scoped pricing basis for fresh sal
       formats: ['DIGITAL', 'PHYSICAL'], selections: [{ eventId: 'synthetic-DIGITAL' }, { eventId: 'synthetic-PHYSICAL' }] } });
     expect(f.issued.snapshotDigest).toBe(digest(f.snapshot));
     expect(f.issued.evidenceSchemaVersion).toBe(2);
-    const args = [f.client, ['DIGITAL', 'PHYSICAL'], f.version.configuration, PERSONAL_USE_LICENSE];
+    // The final quote gate also carries the approved metadata digests of every
+    // listing in the basket, so the launch record's allowlist is checked here.
+    const args = [f.client, ['DIGITAL', 'PHYSICAL'], f.version.configuration, PERSONAL_USE_LICENSE, [f.listingDigest]];
     expect(f.quoteGate.mock.calls).toEqual([args]);
     expect(f.quoteGate.mock.invocationCallOrder[0]).toBeLessThan(f.tx.checkoutQuote.create.mock.invocationCallOrder[0]);
     expect(await f.service.validateCheckoutQuoteForAcceptance(f.client, 'buyer', f.dto.id)).toMatchObject({ snapshotVersion: 2, pricingDeclaration: f.declaration });
@@ -266,7 +269,7 @@ describe('checkout quote service requires the scoped pricing basis for fresh sal
   it('keeps a quote across a later same-composite reactivation but invalidates a relevant content change', async () => {
     const f = await fixture();
     expect(await f.service.validateCheckoutQuoteForAcceptance(f.client, 'buyer', f.dto.id)).toMatchObject({ pricingDeclaration: f.declaration });
-    expect(f.gate.mock.calls).toEqual([[f.client, ['DIGITAL', 'PHYSICAL']]]);
+    expect(f.gate.mock.calls).toEqual([[f.client, ['DIGITAL', 'PHYSICAL'], { code: null }]]);
     // A later reactivation of the same composite records new provenance, but it does
     // not move any dependency generation or digest this basket depends on, so the
     // quote survives. Historical reconstruction still reads the retained chain at the

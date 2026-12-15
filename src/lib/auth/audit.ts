@@ -43,8 +43,14 @@ export interface SecurityAuditInput {
 
 // Keys whose values must never reach the audit table: credentials, bearer
 // material, full assertions, raw contact data and provider payloads.
+//
+// `clientData`, `authenticatorData` and `privateKey` are WebAuthn assertion and
+// enrolment material. They are not covered by `assertion` or `signature`, so
+// without them an audit caller could retain the raw authenticator response —
+// which carries the challenge, the origin and the user handle — or a private key
+// under a key name the filter did not recognise.
 const FORBIDDEN_EVIDENCE_KEY =
-  /password|secret|token|assertion|signature|authorization|cookie|email|address|phone|card|iban|payload|challenge/i;
+  /password|secret|token|assertion|signature|authorization|cookie|email|address|phone|card|iban|payload|challenge|clientData|authenticatorData|privateKey/i;
 const MAX_EVIDENCE_STRING = 256;
 const MAX_EVIDENCE_DEPTH = 3;
 const MAX_EVIDENCE_KEYS = 24;

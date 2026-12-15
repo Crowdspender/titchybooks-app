@@ -298,25 +298,113 @@ export function assertBootstrapContent(
       held.push(binding.capability);
     }
 
-    if (overlaps(held, INCIDENT_CAPABILITIES) && held.length > INCIDENT_CAPABILITIES.length) {
-      throw new BootstrapError(
-        "INCIDENT_SEPARATION",
-        "Incident authority is recovery-only and may not be combined with another capability.",
-      );
-    }
-    if (held.includes("INCIDENT_OWNER_APPROVAL") && held.includes("INCIDENT_SECURITY_APPROVAL")) {
-      throw new BootstrapError(
-        "INCIDENT_SEPARATION",
-        "Incident owner and incident security authority must be held by different identities.",
-      );
-    }
-    if (overlaps(held, RECOVERY_APPROVAL_CAPABILITIES) && overlaps(held, FINANCIAL_CAPABILITIES)) {
-      throw new BootstrapError(
-        "APPROVAL_SEPARATION",
-        "A recovery approver may not also hold financial or pricing authority.",
-      );
-    }
+    assertCapabilitySeparation(held);
   }
+}
+
+/** Strict incident/financial capability separation.
+ *
+ * Shared by the incremental manifest check and by `assertResultingAuthority`,
+ * which folds already-active grants into the same rule. The incident test is
+ * `held.length > 1` rather than `held.length > INCIDENT_CAPABILITIES.length`:
+ * a single incident capability is recovery-only and may never be combined with
+ * anything, including another incident capability, so an incident authority
+ * cannot accumulate the rest of the incident set one manifest at a time. */
+function assertCapabilitySeparation(held: readonly AuthCapability[]): void {
+  if (overlaps(held, INCIDENT_CAPABILITIES) && held.length > 1) {
+    throw new BootstrapError(
+      "INCIDENT_SEPARATION",
+      "Incident authority is recovery-only and may not be combined with another capability.",
+    );
+  }
+  if (held.includes("INCIDENT_OWNER_APPROVAL") && held.includes("INCIDENT_SECURITY_APPROVAL")) {
+    throw new BootstrapError(
+      "INCIDENT_SEPARATION",
+      "Incident owner and incident security authority must be held by different identities.",
+    );
+  }
+  if (overlaps(held, RECOVERY_APPROVAL_CAPABILITIES) && overlaps(held, FINANCIAL_CAPABILITIES)) {
+    throw new BootstrapError(
+      "APPROVAL_SEPARATION",
+      "A recovery approver may not also hold financial or pricing authority.",
+    );
+  }
+}
+
+/**
+ * Validate the resulting authority, not just this manifest's incremental list.
+ *
+ * A manifest can be internally consistent and still produce an identity that
+ * breaks separation, because the accounts it names may already hold grants from
+ * an earlier revision. This folds every already-active grant into the same
+ * separation rule, and it does so under row locks taken in a fixed order.
+ *
+ * The locks are the concurrency protection, and they are why this function
+ * returns the clock it validated against: activation writes its grants after
+ * this call, inside the same transaction, while still holding the principal
+ * lock. Explicit revocation takes the same `AuthPrincipal` row `FOR UPDATE`
+ * before it reads or writes any grant, so a revocation cannot read a grant set,
+ * report success, and then have an activation insert a surviving active grant
+ * underneath it — and an activation cannot read a stale grant set and write
+ * grants a concurrent revocation has already withdrawn.
+ *
+ * Ordering is account, then principal, then grant, all ascending, so two
+ * activations touching overlapping identities cannot deadlock.
+ */
+async function assertResultingAuthority(
+  tx: Prisma.TransactionClient,
+  content: BootstrapManifestContent,
+  clock?: Date,
+): Promise<Date> {
+  const accounts = content.principals.flatMap((binding) => binding.accounts).sort();
+  await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ANY(${accounts}::text[]) ORDER BY "id" FOR UPDATE`;
+  const aliases = await tx.authPrincipalAccount.findMany({ where: { accountId: { in: accounts } } });
+  const principalIds = [...new Set(aliases.map((alias) => alias.principalId))].sort();
+  await tx.$queryRaw`SELECT "id" FROM "AuthPrincipal" WHERE "id" = ANY(${principalIds}::text[]) ORDER BY "id" FOR UPDATE`;
+  await tx.$queryRaw`SELECT "id" FROM "AuthGrant" WHERE "principalId" = ANY(${principalIds}::text[]) ORDER BY "id" FOR UPDATE`;
+  const now = clock ?? new Date();
+  const grants = await tx.authGrant.findMany({
+    where: {
+      principalId: { in: principalIds },
+      revokedAt: null,
+      OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+    },
+  });
+  const resulting = new Map<string, Set<AuthCapability>>();
+  for (const [index, binding] of content.principals.entries()) {
+    const ids = new Set(
+      aliases
+        .filter((alias) => binding.accounts.includes(alias.accountId))
+        .map((alias) => alias.principalId),
+    );
+    if (ids.size > 1) {
+      throw new BootstrapError(
+        "PRINCIPAL_CONFLICT",
+        "The named accounts already belong to different governed identities.",
+        409,
+      );
+    }
+    const id = [...ids][0] ?? `new:${index}`;
+    const held =
+      resulting.get(id) ??
+      new Set(grants.filter((grant) => grant.principalId === id).map((grant) => grant.capability));
+    for (const requested of binding.capabilities) {
+      const existing = grants.find(
+        (grant) => grant.principalId === id && grant.capability === requested.capability,
+      );
+      if (existing && (existing.expiresAt?.toISOString() ?? null) !== requested.expiresAt) {
+        throw new BootstrapError(
+          "GRANT_EXPIRY_CONFLICT",
+          "Changing grant validity requires an explicit audited replacement.",
+          409,
+        );
+      }
+      held.add(requested.capability);
+    }
+    resulting.set(id, held);
+  }
+  for (const held of resulting.values()) assertCapabilitySeparation([...held]);
+  return now;
 }
 
 export interface BootstrapApprovalSignature {
@@ -524,7 +612,9 @@ export async function activateBootstrapManifest(
   tx: Prisma.TransactionClient,
   input: { manifestId: string; correlationId: string; now?: Date },
 ): Promise<ActivatedBootstrapManifest> {
-  const now = input.now ?? new Date();
+  // Reassigned by assertResultingAuthority: activation validates against one
+  // clock, taken after the locks, never against the instant the caller entered.
+  let now = input.now ?? new Date();
 
   const rows = await tx.$queryRaw<LockedManifest[]>`
     SELECT "id", "environment"::text AS "environment", "revision", "manifestDigest", "content",
@@ -594,9 +684,17 @@ export async function activateBootstrapManifest(
     }
   }
 
+  // Revalidate the resulting authority, not only this manifest's own list: the
+  // accounts named here may already hold grants from an earlier revision, and
+  // activation is the authority-bearing step. This runs under the principal and
+  // grant row locks that serialize activation against explicit revocation, and
+  // it returns the clock it validated against, so the content re-check and every
+  // grant write below use one consistent instant.
+  now = await assertResultingAuthority(tx, content, input.now);
+  assertBootstrapContent(content, config, now);
+
   // Free the single active slot for any grant whose validity has elapsed.
   await revokeExpiredGrants(tx, now);
-
   const principalIds: string[] = [];
   const activatedCredentials: string[] = [];
   const grantedCapabilities: Array<{ principalId: string; capability: AuthCapability }> = [];
@@ -747,9 +845,21 @@ export async function activateBootstrapManifest(
           capability: capabilityBinding.capability,
           revokedAt: null,
         },
-        select: { id: true },
+        select: { id: true, expiresAt: true },
       });
-      if (existingGrant) continue;
+      if (existingGrant) {
+        // Activation adds to the governed set; it never silently rewrites an
+        // existing grant's validity. Changing it requires an explicit audited
+        // replacement, which this path deliberately does not perform.
+        if ((existingGrant.expiresAt?.toISOString() ?? null) !== capabilityBinding.expiresAt) {
+          throw new BootstrapError(
+            "GRANT_EXPIRY_CONFLICT",
+            "Changing grant validity requires an explicit audited replacement.",
+            409,
+          );
+        }
+        continue;
+      }
 
       const expiresAt =
         capabilityBinding.expiresAt === null ? null : new Date(capabilityBinding.expiresAt);

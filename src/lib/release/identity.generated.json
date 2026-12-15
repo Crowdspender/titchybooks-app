@@ -1,0 +1,7 @@
+{
+  "schema": "titchybooks:release-identity:v1",
+  "commitSha": null,
+  "sourceTreeDirty": true,
+  "generatedAt": null,
+  "generator": "scripts/build-release-identity.mts"
+}

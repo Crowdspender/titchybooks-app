@@ -6,9 +6,9 @@ import { digest } from '@/lib/pricing/offer';
 import { checkoutInputDigest, normalizeCheckoutInput, type CheckoutInput } from './checkout-input';
 import { listingMetadata } from './listings';
 import { PERSONAL_USE_LICENSE, personalLicenseSchema } from './license';
-import { requireMarketplaceQuoteAdmission, requireMarketplaceSalesAdmission } from './readiness-admission';
+import { requireMarketplaceQuoteAdmission, requireMarketplaceSalesAdmission, type MarketplaceAdmissionBasis } from './readiness-admission';
 import { calculateMarketplace, customerPricing, requireCheckoutEconomics, type MarketplaceCalculation } from './pricing/engine';
-import { lockPricingConfiguration } from './pricing/profiles';
+import { lockPricingConfiguration, pricingDependencyVector } from './pricing/profiles';
 import { MAX_BASKET_LINES, pricingIdentity } from './pricing/schema';
 import { createScopedPricingDeclaration, readScopedPricingDeclaration, requireHistoryAwareScopedPricingDeclaration,
   scopedPricingDeclarationSchema, selectedScopedPricingVersion, type PricingSalesFormat } from './pricing/scopes';
@@ -151,7 +151,11 @@ export async function createCheckoutQuote(tx: Prisma.TransactionClient, buyerId:
   await declareCommerceProtocol(tx);
   const control = await lockContext(tx, buyerId);
   const formats = basketFormats(input);
-  await requireMarketplaceSalesAdmission(tx, formats);
+  // Release first, before any per-basket work. The preflight cannot supply a
+  // pricing basis because the basket is not priced yet, so it passes the
+  // selection code and the digest is established from the locked configuration
+  // inside the same fence the sale will use.
+  await requireMarketplaceSalesAdmission(tx, formats, { code: input.code });
   const products = await resolveProducts(tx, input);
   const selected = await selectedScopedPricingVersion(tx, formats, input.code, () => new Date());
   const now = new Date(selected.evaluatedAt);
@@ -160,7 +164,8 @@ export async function createCheckoutQuote(tx: Prisma.TransactionClient, buyerId:
   const snapshot = { version: 2, products, calculation, license: PERSONAL_USE_LICENSE,
     controlDependencies: applicableControlDependencies(control, formats),
     pricingDeclaration: createScopedPricingDeclaration(selected) };
-  await requireMarketplaceQuoteAdmission(tx, formats, selected.configuration, snapshot.license);
+  await requireMarketplaceQuoteAdmission(tx, formats, selected.configuration, snapshot.license,
+    products.map(product => product.metadataDigest));
   quoteTime(now, selected.previewExpiresAt);
   const quote = await tx.checkoutQuote.create({ data: { buyerId, profileVersionId: selected.version.id, controlRevision: control?.revision ?? 0,
     input: json(input), inputDigest: checkoutInputDigest(buyerId, input), snapshot: json(snapshot), snapshotDigest: digest(snapshot),
@@ -212,7 +217,7 @@ export async function validateCheckoutQuoteForAcceptance(tx: Prisma.TransactionC
   }
   const saved = await ownedQuote(tx, buyerId, quoteId);
   const formats = basketFormats(saved.input);
-  await requireMarketplaceSalesAdmission(tx, formats);
+  await requireMarketplaceSalesAdmission(tx, formats, { code: saved.input.code });
   if (saved.snapshotVersion !== 2 || !saved.pricingDeclaration || !saved.license) changed();
   const products = await resolveProducts(tx, saved.input);
   // Capability-scoped invalidation only: an unrelated capability change must not
@@ -238,7 +243,40 @@ export async function validateCheckoutQuoteForAcceptance(tx: Prisma.TransactionC
     if (error instanceof SubmissionError && error.status === 409 && !(error instanceof CheckoutQuoteReviewRequired)) changed();
     throw error;
   });
-  await requireMarketplaceQuoteAdmission(tx, formats, saved.quote.profileVersion.configuration, saved.license);
+  await requireMarketplaceQuoteAdmission(tx, formats, saved.quote.profileVersion.configuration, saved.license,
+    products.map(product => product.metadataDigest));
   acceptanceTime();
   return saved;
+}
+
+/** The admission basis of an already accepted quote.
+ *
+ * Payment attempt creation and issuance revalidation must check the launch
+ * record against exactly what the buyer accepted, never against today's listing
+ * state or today's winning pricing profile: sold terms remain authoritative
+ * after listing withdrawal or pricing-profile expiry. The configuration comes
+ * from the quote's own immutable profile version and the listings from its
+ * sealed snapshot, so a withdrawn listing still resolves to the digest the
+ * record approved and a re-priced profile cannot silently re-open a sale the
+ * record never approved.
+ *
+ * Returns null when the order has no accepted quote or its retained basis is
+ * unreadable. The caller must then refuse rather than guess a basis. */
+export async function acceptedQuoteAdmissionBasis(tx: Prisma.TransactionClient,
+  checkoutQuoteId: string | null): Promise<MarketplaceAdmissionBasis | null> {
+  if (!checkoutQuoteId) return null;
+  const quote = await tx.checkoutQuote.findUnique({ where: { id: checkoutQuoteId },
+    include: { profileVersion: { select: { configuration: true, configurationDigest: true } } } });
+  if (!quote || quote.profileVersion.configurationDigest !== digest(quote.profileVersion.configuration)) return null;
+  let snapshot: z.infer<typeof snapshotSchema>;
+  let input: CheckoutInput;
+  try {
+    snapshot = snapshotSchema.parse(quote.snapshot);
+    input = normalizeCheckoutInput(quote.input);
+  } catch { return null; }
+  if (snapshot.version !== 2 || !snapshot.license) return null;
+  try {
+    return { pricing: pricingDependencyVector(quote.profileVersion.configuration, basketFormats(input)),
+      license: snapshot.license, listingDigests: snapshot.products.map(product => product.metadataDigest) };
+  } catch { return null; }
 }

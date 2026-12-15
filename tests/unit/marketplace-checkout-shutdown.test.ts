@@ -861,7 +861,12 @@ describe('incident-wide review and explicit resumption request', () => {
     expect(report).toMatchObject({ incidentId: incident.id, generation: '7', formats: incident.formats, localCounts: evidence,
       evidence: 'LOCAL_ONLY', localCoverage: 'BOUNDED_CENSUS', discoveryVerified: false, historicalClosureIsCurrent: false,
       resumptionAuthorized: false, blockers: expect.arrayContaining(['ACCOUNT_WIDE_DISCOVERY_UNVERIFIED', 'LOCAL_CHECKOUT_REVIEW_REQUIRED',
-        'LOCAL_PAYMENT_REVIEW_REQUIRED', 'SCOPED_READINESS_RECHECK_REQUIRED', 'BUILD_NOT_READY']) });
+        'LOCAL_PAYMENT_REVIEW_REQUIRED', 'SCOPED_READINESS_RECHECK_REQUIRED', 'RESUMPTION_NOT_QUALIFIED']) });
+    // BUILD_NOT_READY is no longer reported: this build does implement checkout,
+    // so the review must not claim the build itself is the reason an incident
+    // cannot be resumed. Resumption stays refused by RESUMPTION_NOT_QUALIFIED and
+    // resumptionAuthorized: false regardless.
+    expect(report.blockers).not.toContain('BUILD_NOT_READY');
     expect(f.db.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(f.db.$queryRaw.mock.invocationCallOrder[0]);
     expect(f.query('INSERT')).toHaveLength(0); expectNoProvider();
   });

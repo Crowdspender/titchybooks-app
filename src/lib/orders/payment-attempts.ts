@@ -11,6 +11,7 @@ import { hasMarketplaceTerminalProof, validMarketplaceAttemptTerms } from '@/lib
 import { MarketplaceUnavailable, stripeMarketplaceConfigurationBlockers } from '@/lib/marketplace/readiness';
 import { lockPricingConfiguration } from '@/lib/marketplace/pricing/profiles';
 import { requireMarketplaceSalesAdmission } from '@/lib/marketplace/readiness-admission';
+import { acceptedQuoteAdmissionBasis } from '@/lib/marketplace/checkout-quotes';
 import { buildMarketplaceCheckoutRequest, buildCheckoutRequest, CheckoutSessionUnavailable, createCheckoutSession, retrieveOrderCheckoutSession, retrieveStripeAccountContext, stripeLivemode, type CheckoutSessionResult } from '@/lib/stripe';
 import { BuyerEmailUnverifiedError, requireVerifiedBuyer } from '@/lib/auth/email-verification';
 
@@ -35,9 +36,17 @@ async function requireMarketplaceIssuance(tx: Prisma.TransactionClient, order: O
   await lockAssetReferences(tx);
   const items = await tx.orderItem.findMany({ where: { orderId: order.id } });
   try { marketplaceOrderView({ ...order, items }); } catch { throw new PaymentReviewRequired(); }
+  // The launch record binds the pricing the buyer accepted and the listings in
+  // the basket, so admission is checked against the accepted quote's own stored
+  // basis. Sold terms stay authoritative after listing withdrawal or
+  // pricing-profile expiry, and a re-priced profile must not silently re-open a
+  // sale the record never approved. An order whose accepted basis is unreadable
+  // has nothing to admit, so it is held for review rather than guessed at.
+  const basis = await acceptedQuoteAdmissionBasis(tx, order.checkoutQuoteId);
+  if (!basis) throw new PaymentReviewRequired();
   // Release first: a marketplace that cannot sell must answer the same way for
   // every buyer, so its closed state never depends on per-account verification.
-  await requireMarketplaceSalesAdmission(tx, items.map(item => item.format));
+  await requireMarketplaceSalesAdmission(tx, items.map(item => item.format), { basis });
   // The buyer is the immutable order user, never a session, JWT or acting
   // administrator: an administrator issuing on a buyer's behalf cannot substitute
   // their own verified address. Holding the row also stops an address change from
@@ -61,7 +70,10 @@ async function requireMarketplaceIssuance(tx: Prisma.TransactionClient, order: O
         (saved.id !== latest?.id && !hasMarketplaceTerminalProof(saved))) throw new PaymentReviewRequired();
   }
   if (attempt && !validMarketplaceAttemptTerms(order, attempt)) throw new PaymentReviewRequired();
-  await requireMarketplaceSalesAdmission(tx, items.map(item => item.format));
+  // Issuance revalidation. This is the last gate before a payable URL is
+  // published, so it re-checks the record against the same accepted basis
+  // rather than trusting the earlier admission in this transaction.
+  await requireMarketplaceSalesAdmission(tx, items.map(item => item.format), { basis });
 }
 function requireMarketplaceAccount(order: Pick<Order, 'origin'>, context: { accountId: string; livemode: boolean }) {
   if (order.origin === 'MARKETPLACE' && (stripeMarketplaceConfigurationBlockers(process.env).length ||

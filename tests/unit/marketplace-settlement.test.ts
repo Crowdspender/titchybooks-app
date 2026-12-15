@@ -197,7 +197,14 @@ it('recovers a signed historical payment while fresh mixed checkout is unavailab
   const admissionTx = { $queryRaw: async () => [], $executeRaw: async () => 0,
     marketplaceControl: { findUnique: async () => null } } as unknown as Prisma.TransactionClient;
   const gates = await readMarketplaceAdmission(admissionTx);
-  for (const scope of ['DIGITAL_SALES', 'PHYSICAL_SALES'] as const) {
+  // No launch record is compiled into this build and no custody authority is
+  // configured, so nothing is admitted. Digital sales are refused because the
+  // record cannot be verified; physical sales and production are refused
+  // structurally, before any evidence is considered.
+  expect(gates.DIGITAL_SALES).toMatchObject({ ready: false,
+    blockers: expect.arrayContaining(['TRUST_UNAVAILABLE', 'COMMERCIAL_CONFIGURATION_UNAPPROVED', 'STORAGE_RETENTION_UNVERIFIED']) });
+  expect(gates.DIGITAL_SALES.blockers).not.toContain('BUILD_NOT_READY');
+  for (const scope of ['PHYSICAL_SALES', 'PRODUCTION'] as const) {
     expect(gates[scope]).toMatchObject({ ready: false, blockers: expect.arrayContaining(['BUILD_NOT_READY']) });
   }
 

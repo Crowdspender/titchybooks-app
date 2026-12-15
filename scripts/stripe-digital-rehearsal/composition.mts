@@ -30,7 +30,11 @@ function replaceOnce(source: string, old: string, next: string) {
 export function patchSource(name: string, source: string) {
   let result = source; const areas: string[] = [];
   if (name === 'src/lib/marketplace/readiness.ts') {
-    result = replaceOnce(result, '  catalog: false,\n  listings: false,\n  checkout: false,\n  production: false,', '  catalog: true,\n  listings: false,\n  checkout: true,\n  production: false,');
+    // The release build already implements checkout, so the staged rehearsal only
+    // has to open the catalog capability. The substitution is still exact: it
+    // refuses to stage against any other capability vector, and re-applying it to
+    // its own output must fail, so patch drift is still detected.
+    result = replaceOnce(result, '  catalog: false,\n  listings: false,\n  checkout: true,\n  production: false,', '  catalog: true,\n  listings: false,\n  checkout: true,\n  production: false,');
     areas.push('build-capabilities');
     result = replaceOnce(result, '/^sk_(test|live)_[A-Za-z0-9]+$/', '/^rk_test_[A-Za-z0-9]+$/');
     result = replaceOnce(result, "return key.startsWith(`sk_${mode}_`) ? [] : ['STRIPE_MODE_MISMATCH'];", "return mode === 'test' && key.startsWith('rk_test_') ? [] : ['STRIPE_MODE_MISMATCH'];");

@@ -30,6 +30,20 @@ vi.mock('@/lib/stripe', () => ({
   retrieveStripeAccountContext: mocks.account, retrieveOrderCheckoutSession: mocks.retrieve,
   CheckoutSessionUnavailable: class extends Error {},
 }));
+// Both payment stages check the launch record against the accepted quote's own
+// stored basis, so this file must supply one to reach the release gate at all.
+// This file is about order-origin compatibility and release gating; the real
+// `acceptedQuoteAdmissionBasis` and the digest comparison it feeds are exercised
+// unmocked in tests/unit/marketplace-launch-admission.test.ts. A plain function
+// is used because `vi.resetAllMocks()` would wipe a `vi.fn` implementation.
+vi.mock('@/lib/marketplace/checkout-quotes', () => ({
+  acceptedQuoteAdmissionBasis: async () => ({
+    pricing: { domain: 'titchybooks:pricing-dependencies:v1', engineVersion: 1, formats: ['DIGITAL'],
+      references: [{ kind: 'SHARED_ECONOMICS', componentDigest: 'a'.repeat(64) },
+        { kind: 'DIGITAL_ECONOMICS', componentDigest: 'b'.repeat(64) }] },
+    license: { id: 'personal-use' }, listingDigests: ['c'.repeat(64)],
+  }),
+}));
 
 beforeEach(() => {
   vi.resetAllMocks();
